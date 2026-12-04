@@ -52,6 +52,16 @@ class LockedTestAlreadyOpened(RuntimeError):
     """The locked test is opened once (D-31)."""
 
 
+_opened_locked_tests: set[frozenset[str]] = set()
+"""The locked portions opened so far, each as the set of its take IDs. A locked
+portion is opened once, whichever `Split` of the same takes it comes from."""
+
+
+def _forget_opened_locked_tests() -> None:
+    """Clear the record of opened locked portions. For tests only."""
+    _opened_locked_tests.clear()
+
+
 def _held_out(name: str, reserved: Mapping[str, str]) -> dict[str, Portion]:
     portions = {key: Portion(value) for key, value in reserved.items()}
     for key, portion in portions.items():
@@ -223,15 +233,25 @@ class Split:
 def split_takes(takes: Iterable[Take], *, portions: Reservations) -> Split:
     """Split the takes into portions by the reservations, checking every boundary.
 
-    Raises `PortionOverlap` when a take is listed twice, when a declared portion
-    disagrees with the rules, when a source track would land in two portions, or
-    when a held-out position would hold a take of another portion.
+    Raises `PortionOverlap` when a take is listed twice, when a take is at a
+    position that is neither a training position nor reserved, when a declared
+    portion disagrees with the rules, when a source track would land in two
+    portions, when a held-out position would hold a take of another portion, or
+    when a validation take is recorded on a different-day test day.
     """
     takes = list(takes)
     assigned: dict[str, Portion] = {}
     for take in takes:
         if take.take_id in assigned:
             raise PortionOverlap(f"take {take.take_id!r} is listed more than once")
+        if not TRAINING_POSITION.fullmatch(take.position) and (
+            take.position not in portions.positions
+        ):
+            raise PortionOverlap(
+                f"take {take.take_id!r} is at position {take.position!r}, which is neither "
+                "a training position (T0 to T8) nor reserved for validation or locked_test: "
+                "a held-out position belongs to exactly one held-out portion"
+            )
         portion = portions.portion_of(take)
         if take.portion is not None and take.portion is not portion:
             raise PortionOverlap(
@@ -259,6 +279,23 @@ def split_takes(takes: Iterable[Take], *, portions: Reservations) -> Split:
                 f"{assigned[take.take_id]}: a held-out position holds only its own portion"
             )
 
+    training_days = {
+        t.day for t in takes if assigned[t.take_id] is Portion.TRAINING and t.day is not None
+    }
+    locked_days = {
+        t.day for t in takes if assigned[t.take_id] is Portion.LOCKED_TEST and t.day is not None
+    }
+    for take in takes:
+        if (
+            assigned[take.take_id] is Portion.VALIDATION
+            and take.day in locked_days
+            and take.day not in training_days
+        ):
+            raise PortionOverlap(
+                f"validation take {take.take_id!r} is recorded on day {take.day}, a "
+                "different-day test day: no choice is tuned to that day"
+            )
+
     def of(portion: Portion) -> tuple[Take, ...]:
         return tuple(t for t in takes if assigned[t.take_id] is portion)
 
@@ -280,9 +317,11 @@ def open_locked_test(split: Split, *, frozen_choices: FrozenChoices) -> Comparis
         raise ValueError("the frozen choices name no committed record")
     if len(set(frozen_choices.methods)) != len(frozen_choices.methods):
         raise ValueError(f"a method is named twice in {frozen_choices.methods}")
-    if split._opened:
+    locked_ids = frozenset(t.take_id for t in split._locked_test)
+    if split._opened or locked_ids in _opened_locked_tests:
         raise LockedTestAlreadyOpened("this locked test has been opened already")
     split._opened = True
+    _opened_locked_tests.add(locked_ids)
 
     reservations = split._reservations
     training_days = {t.day for t in split.training if t.day is not None}

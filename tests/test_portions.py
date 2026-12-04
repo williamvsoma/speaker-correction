@@ -13,9 +13,18 @@ from speaker_correction.portions import (
     PortionOverlap,
     Reservations,
     Take,
+    _forget_opened_locked_tests,
     open_locked_test,
     split_takes,
 )
+
+
+@pytest.fixture(autouse=True)
+def fresh_locked_test_record():
+    # each test opens the generated takes' locked test anew
+    _forget_opened_locked_tests()
+    yield
+    _forget_opened_locked_tests()
 
 RESERVED = Reservations(
     positions={"H1": "validation", "H2": "locked_test"},
@@ -132,6 +141,24 @@ def test_a_take_with_no_reservation_against_it_is_training():
     assert ids(split.training) == ["t1"]
 
 
+def test_a_take_at_an_unreserved_held_out_position_is_rejected():
+    # H3 is not in the position plan: it is not a training position and has no portion
+    takes = [take("t1", source="track-a"), take("x1", source="track-a", position="H3",
+                                                  excerpt="track-a:30")]
+
+    with pytest.raises(PortionOverlap, match="x1.*H3"):
+        split_takes(takes, portions=RESERVED)
+
+
+def test_a_point_outside_the_volume_is_rejected_unless_reserved():
+    outside = [take("o1", position="outside", kind="sweep")]
+
+    with pytest.raises(PortionOverlap, match="o1.*outside"):
+        split_takes(outside, portions=RESERVED)
+    reserved = Reservations(positions={"outside": "locked_test"})
+    assert split_takes(outside, portions=reserved).locked_test_count == 1
+
+
 def test_a_declared_portion_that_matches_the_rules_is_kept():
     takes = [take("v1", source="track-v", position="H1", portion="validation")]
 
@@ -194,6 +221,29 @@ def test_sweeps_may_play_at_every_position():
     assert split.locked_test_count == 1
 
 
+def test_no_validation_take_is_recorded_on_a_different_day_test_day():
+    takes = [
+        take("t1", source="track-a", position="T0", day="d1"),
+        take("v1", position="H1", kind="sweep", day="d2"),
+        take("l1", position="H2", kind="sweep", day="d2"),
+    ]
+
+    with pytest.raises(PortionOverlap, match="v1.*d2"):
+        split_takes(takes, portions=RESERVED)
+
+
+def test_validation_on_a_training_day_with_locked_takes_is_kept():
+    takes = [
+        take("t1", source="track-a", position="T0", day="d1"),
+        take("v1", position="H1", kind="sweep", day="d1"),
+        take("l1", position="H2", kind="sweep", day="d1"),
+    ]
+
+    split = split_takes(takes, portions=RESERVED)
+
+    assert ids(split.validation) == ["v1"]
+
+
 def test_a_take_listed_twice_is_rejected():
     takes = [take("t1", source="track-a"), take("t1", source="track-a", position="T1")]
 
@@ -247,6 +297,21 @@ def test_the_locked_test_is_opened_once():
 
     with pytest.raises(LockedTestAlreadyOpened):
         open_locked_test(split, frozen_choices=FROZEN)
+
+
+def test_the_same_locked_portion_is_opened_once_whichever_split_it_came_from():
+    open_locked_test(split_takes(generated_takes(), portions=RESERVED), frozen_choices=FROZEN)
+
+    again = split_takes(generated_takes(), portions=RESERVED)
+    with pytest.raises(LockedTestAlreadyOpened):
+        open_locked_test(again, frozen_choices=FROZEN)
+
+
+def test_a_different_locked_portion_can_still_be_opened():
+    open_locked_test(split_takes(generated_takes(), portions=RESERVED), frozen_choices=FROZEN)
+
+    other = split_takes([take("l9", source="track-l")], portions=RESERVED)
+    assert len(open_locked_test(other, frozen_choices=FROZEN).takes) == 1
 
 
 def test_opening_gives_every_method_the_same_comparison_batch():

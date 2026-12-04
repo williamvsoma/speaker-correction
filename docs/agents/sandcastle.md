@@ -1,0 +1,53 @@
+# Building with agents
+
+Work is tracked in GitHub issues. Each issue lists the issues it waits for under `## Blocked by`, and an issue an agent can do alone carries the label `ready-for-agent`.
+
+[Sandcastle](https://github.com/mattpocock/sandcastle) runs agents on those issues in sandboxes, in cycles. The loop is the code in `.sandcastle/`, adapted from the one in `williamvsoma/transaction-classifier`; `main.mts` describes it in full at its top.
+
+## A cycle
+
+1. **Land.** Pull requests you have released since the last cycle are merged, and what was stacked on them after it.
+2. **Plan.** An agent reads the open issues labelled `ready-for-agent` and the open pull requests, and lists the issues nothing blocks (`plan-prompt.md`). Only a real dependency blocks an issue; changing the same files does not. An issue that names an artifact it is checked against (a recording, a measurement) is left out until the file is in the repository at the path the issue gives.
+3. **Build.** Up to `MAX_PARALLEL_TICKETS` issues are worked at once, each in its own sandbox on the branch `sandcastle/issue-<number>`. An implementer writes the change (`implement-prompt.md`). A reviewer checks it against the issue's acceptance criteria and `CODING_STANDARDS.md` and gives a verdict: `approve`, `changes` or `human` (`review-prompt.md`). On `changes` a fixer applies the findings (`fix-prompt.md`) and the reviewer looks again, for at most `MAX_REVIEW_ROUNDS` rounds.
+4. **Deliver.** Each branch is pushed and gets a pull request whose description says `Closes #<number>`. An approved one is squash-merged once the check (`.github/workflows/checks.yml`, which runs `npm run check`) has passed on the commit to be merged. A failing check goes to a fixer with its output (`check-fix-prompt.md`). A branch that no longer merges is brought up to date by an agent (`update-prompt.md`).
+
+With nothing to do the run waits, looking at GitHub every few minutes without an agent. With less than 20% of the Claude subscription's 5-hour window or 5% of its weekly window left, it starts no new ticket until enough is left again.
+
+## What is left to you
+
+A sandbox has no audio interface: nothing an agent runs can play or record, and the prompts forbid trying. So:
+
+- A change to what the program computes or does must say under `Tried:` in its commits what was run and what was seen. The pull request repeats it under `Tried`.
+- An issue that can only be shown to work on the rig ends with the verdict `human`: the pull request is labelled `ready-for-human`, with the steps to try it under `Needs your input` at its top.
+- An approved pull request that lists anything under `Not tried` is held the same way.
+
+A held pull request is released by removing `ready-for-human` from it; a running Sandcastle merges it within a few minutes. To send it back for more work an agent can do, say in a comment on its issue what the second try is to do, and label the pull request `retry`. Meanwhile other issues are built on top of it and merged after it.
+
+```sh
+gh pr list --label ready-for-human
+gh pr view <pr> --json body --jq .body   # the ask, under "Needs your input"
+```
+
+## Running it
+
+Sandcastle runs from the branch the work should land on, in a checkout of its own with no uncommitted changes.
+
+```sh
+npm install
+cp .sandcastle/.env.example .sandcastle/.env   # then fill in the two tokens
+npm run sandcastle
+```
+
+`.sandcastle/.env` holds `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and `GH_TOKEN`; it is never committed. Pull requests and merges are made on the host with its own `git` and `gh` logins. Everything a run prints is also added to `.sandcastle/logs/run.log`. Stop it with Ctrl+C: it prints why each open pull request is still open.
+
+On the desktop at home the checkout is `~/selfhost/sandcastle/speaker-correction`, and the run is kept in a tmux session:
+
+```sh
+~/selfhost/sandcastle/speaker-correction/.sandcastle/at-home.sh   # starts it, or shows the one going; leave with Ctrl-b d
+```
+
+A change to the loop's own code (`.sandcastle/*.mts`) takes effect only after a restart; the run says so when a pull brings one. The prompts and the coding standards are read fresh for each agent.
+
+## Checks
+
+`npm run check` is the one check: the links between the Markdown files (`dev/links.mts`), the Sandcastle and dev tests, and the type check. The cloud check runs the same command. A change that brings a new kind of check (the first Python tests, a linter) adds it to `npm run check`.

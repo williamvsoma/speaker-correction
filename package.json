@@ -1,0 +1,21 @@
+{
+  "name": "speaker-correction",
+  "private": true,
+  "scripts": {
+    "sandcastle": "tsx .sandcastle/main.mts",
+    "check:links": "tsx dev/links.mts",
+    "test": "npm run test:sandcastle && npm run test:dev",
+    "test:sandcastle": "vitest run --config .sandcastle/vitest.config.mts",
+    "test:dev": "vitest run --config dev/vitest.config.mts",
+    "typecheck": "tsc -p .sandcastle && tsc -p dev",
+    "check": "npm run check:links && npm test && npm run typecheck"
+  },
+  "devDependencies": {
+    "@ai-hero/sandcastle": "^0.18.0",
+    "@types/node": "^24.19.4",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
+  }
+}

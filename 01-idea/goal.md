@@ -54,10 +54,10 @@ In scope:
 - Two speakers (stereo) in one room.
 - Correction learned from recordings made in that room.
 - Running locally on the connected computer, with low latency. A small physical box can come later (D-11).
+- A menu-bar icon on macOS that switches the correction on and off ([ADR 0002](../docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md)).
 
 Out of scope for now:
 
-- Building anything. This folder is planning only (D-10).
 - Subwoofers, surround and separate control of the drivers inside a speaker (N-05).
 - Correcting for a listener who moves around the room or reclines (R-15).
 

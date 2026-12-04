@@ -14,6 +14,17 @@ When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the 
 
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
 
+## Labels added by this project
+
+From [ADR 0003](../adr/0003-who-does-what.md):
+
+| Label                 | Meaning                                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------------------------- |
+| `ready-for-mac-agent` | Fully specified, for an agent session on the MacBook: code that builds only on macOS. No sound plays |
+| `tracker`             | One per roadmap stage. Holds the stage's exit test and its sub-issues. Carries no triage label       |
+
+`ready-for-human` on an issue means it needs William's hands or ears, or plays or records.
+
 ## On a pull request
 
 Sandcastle's pull requests use two labels (`docs/agents/sandcastle.md`):

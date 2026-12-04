@@ -16,6 +16,7 @@
 
 import { notTriedSection, untriedAsk, type NotTried } from "./description.mts";
 import { adopt, conflicts, contains, host, must, syncLocal, type Outcome } from "./stack.mts";
+import type { Claim } from "./claims.mts";
 
 export type Issue = {
   id: string;
@@ -117,6 +118,7 @@ export const landing = ({
   maxUpdateAttempts,
   fixCheck,
   maxCheckRounds,
+  claim = { take: async () => ({ ok: true }), release: async () => {} },
 }: {
   base: string;
   branchPrefix: string;
@@ -130,6 +132,10 @@ export const landing = ({
   // How many times the check may fail on one pull request before a person
   // is asked. Each failure before the last goes to the fixer.
   maxCheckRounds: number;
+  // Claims a pull request's issue before it is landed (claims.mts), so that
+  // another run does not land it at the same time. A pull request whose issue
+  // another run holds is left to that run.
+  claim?: { take(issue: string): Promise<Claim>; release(issue: string): Promise<void> };
 }): Landing => {
   const upstream = `origin/${base}`;
 
@@ -280,13 +286,25 @@ export const landing = ({
   // where it is. One that could not be landed is not tried again in this run.
   const notLanded = new Set<number>();
   const land = async (): Promise<void> => {
+    // Held by another run in this land: that run lands them.
+    const elsewhere = new Set<number>();
     for (;;) {
       const open = await github.openPullRequests();
       const next = open.find(
         (pr) =>
-          pr.into === base && !pr.waiting && !pr.sentBack && !notLanded.has(pr.number),
+          pr.into === base &&
+          !pr.waiting &&
+          !pr.sentBack &&
+          !notLanded.has(pr.number) &&
+          !elsewhere.has(pr.number),
       );
       if (next === undefined) return;
+      const id = issueOf(next).id;
+      const claimed = await claim.take(id);
+      if (!claimed.ok) {
+        elsewhere.add(next.number);
+        continue;
+      }
       try {
         await landOne(
           next,
@@ -295,6 +313,8 @@ export const landing = ({
       } catch (error) {
         notLanded.add(next.number);
         console.error(`  ✗ ${next.url} could not be landed: ${String(error)}`);
+      } finally {
+        await claim.release(id);
       }
     }
   };

@@ -91,3 +91,49 @@ def test_the_simulate_command_prints_one_finite_held_out_mse(capsys):
     name, value = lines[0].split()
     assert name == "held_out_mse"
     assert math.isfinite(float(value))
+
+
+def test_the_fit_rejects_a_signal_shorter_than_the_filter():
+    room = small_room()
+    with pytest.raises(ValueError, match="filter"):
+        speaker_correction.fit_linear(
+            room, generate_input(seed=5, frames=100), taps=200, lookahead=10
+        )
+
+
+def test_the_fit_rejects_a_signal_too_short_for_the_target():
+    room = small_room()
+    frames = room.travel_delay + 10
+    with pytest.raises(ValueError, match="target"):
+        speaker_correction.fit_linear(
+            room, generate_input(seed=5, frames=frames), taps=16, lookahead=10
+        )
+
+
+def test_the_held_out_error_rejects_a_signal_too_short_for_the_target():
+    room = small_room()
+    corrector = no_correction(lookahead=10)
+    with pytest.raises(ValueError, match="target"):
+        speaker_correction.held_out_error(
+            room, corrector, generate_input(seed=5, frames=room.travel_delay + 10)
+        )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--seconds", "0.01"],
+        ["--seconds", "0"],
+        ["--seconds", "-1"],
+        ["--sample-rate", "0"],
+        ["--sample-rate", "-48000"],
+    ],
+)
+def test_the_simulate_command_refuses_what_it_cannot_score(arguments, capsys):
+    with pytest.raises(SystemExit) as exit:
+        main(["simulate", *arguments])
+
+    assert exit.value.code != 0
+    output = capsys.readouterr()
+    assert "held_out_mse" not in output.out
+    assert "Traceback" not in output.err

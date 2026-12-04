@@ -110,6 +110,15 @@ def target(room: Room, signal: numpy.ndarray, lookahead: int) -> numpy.ndarray:
     return delayed
 
 
+def _check_target_reaches(room: Room, signal: numpy.ndarray, lookahead: int) -> None:
+    delay = room.travel_delay + lookahead
+    if signal.size <= delay:
+        raise ValueError(
+            f"a signal of {signal.size} samples is not longer than the target's delay "
+            f"({room.travel_delay} travel + {lookahead} lookahead), so the target is all zeros"
+        )
+
+
 def fit_linear(
     room: Room,
     signal: numpy.ndarray,
@@ -127,6 +136,12 @@ def fit_linear(
     """
     if not 0 <= lookahead < taps:
         raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
+    signal = numpy.asarray(signal, dtype=numpy.float64)
+    if signal.size < taps:
+        raise ValueError(
+            f"a fitting signal of {signal.size} samples is shorter than the filter ({taps} taps)"
+        )
+    _check_target_reaches(room, signal, lookahead)
     recorded = room.play(signal)
     wanted = target(room, signal, lookahead)
     autocorrelation = scipy.signal.correlate(recorded, recorded, method="fft")
@@ -141,5 +156,7 @@ def fit_linear(
 def held_out_error(room: Room, corrector: LinearCorrector, signal: numpy.ndarray) -> float:
     """Mean squared sample error of the corrected mic signal against the target,
     on an input that was not used to fit the corrector."""
+    signal = numpy.asarray(signal, dtype=numpy.float64)
+    _check_target_reaches(room, signal, corrector.lookahead)
     recorded = room.play(corrector.apply(signal))
     return float(numpy.mean((recorded - target(room, signal, corrector.lookahead)) ** 2))

@@ -36,7 +36,14 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
 
     if arguments.command == "simulate":
-        error = simulate(arguments.seed, arguments.seconds, arguments.sample_rate)
+        if not 0 < arguments.seconds < float("inf"):
+            simulate_parser.error(f"--seconds must be positive and finite, not {arguments.seconds}")
+        if arguments.sample_rate <= 0:
+            simulate_parser.error(f"--sample-rate must be positive, not {arguments.sample_rate}")
+        try:
+            error = simulate(arguments.seed, arguments.seconds, arguments.sample_rate)
+        except ValueError as problem:
+            simulate_parser.error(str(problem))
         print(f"held_out_mse {error:.6e}")
     return 0
 

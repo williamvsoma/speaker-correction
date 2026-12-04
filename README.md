@@ -1,8 +1,8 @@
 # Speaker correction
 
-Status: the specification is ready to break into issues. Nothing has been built.
+Status: building starts. The specification is being broken into issues ([ADR 0001](docs/adr/0001-building-starts-with-an-offline-python-system.md)).
 
-Last updated 2026-12-04, twentieth round
+Last updated 2026-12-04, twenty-first round
 
 ## The idea
 
@@ -20,6 +20,8 @@ The correction is learned from recordings. We play audio, record it with a measu
 - An [effort penalty](GLOSSARY.md#effort-penalty) caps boost and leaves nulls alone. Reserve headroom and check each processed file before it plays.
 - The proof of concept processes files ahead of time and starts with 250 ms of lookahead. Set the real-time limit when real-time playback is built.
 - Listener preference is a separate equaliser placed before the corrector.
+- The offline system is Python. The corrector that runs while music plays is Rust, with a menu-bar icon on macOS that switches it on and off.
+- Agents do everything that needs nothing from William. Only the MacBook plays and records.
 
 ## Where things are
 
@@ -35,6 +37,7 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [03-architecture/measurement.md](03-architecture/measurement.md) | Rig, mic positions, stimuli, and the repeatability floor |
 | [03-architecture/runtime.md](03-architecture/runtime.md) | Latency, compute, hardware and safety |
 | [docs/adr/decisions.md](docs/adr/decisions.md) | Agreed, on the table and rejected |
+| [docs/adr/](docs/adr/) | Numbered ADRs: decisions made from the twenty-first round on |
 | [04-decisions/open-questions.md](04-decisions/open-questions.md) | Questions that still need an answer, and how each gets one |
 | [04-decisions/assumptions.md](04-decisions/assumptions.md) | What the design takes as true without having checked |
 | [04-decisions/not-yet-considered.md](04-decisions/not-yet-considered.md) | Topics we have not discussed |
@@ -61,6 +64,7 @@ When something changes, update [docs/adr/decisions.md](docs/adr/decisions.md) fi
 
 ## Changes
 
+- Twenty-first round, 2026-12-04. Building starts. Agreed the Python offline system, the Rust corrector with a menu-bar toggle, who does which issue, where recordings live and how training runs ([ADRs 0001 to 0004](docs/adr/)).
 - Twentieth round, 2026-12-04. William confirmed the AudioBox iTwo and M7 and reported no audible increase in hiss at maximum interface output. Agreed the knob positions and 250 ms starting lookahead. Measuring SPL at the seat is the main at-home step left.
 - Nineteenth round, 2026-12-04. Retired three dormant proposals and agreed four procedure proposals. Sorted the rest as waiting for an experiment or the rig. Agreed to allow generous lookahead for the proof of concept.
 - Eighteenth round, 2026-12-04. William accepted the remaining proposals from the review as a package. The specification is ready to break into issues, starting with the experiment design and checks on what the rig can resolve.

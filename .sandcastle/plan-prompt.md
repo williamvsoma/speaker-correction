@@ -1,14 +1,24 @@
 # ISSUES
 
-Here are the open issues in the repo:
+Here are the open issues labelled for agents that GitHub records no open blocker for:
 
 <issues-json>
 
-!`gh issue list --state open --label ready-for-agent --limit 100 --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'`
+!`gh issue list --state open --label ready-for-agent --limit 1000 --json number,title,body,labels,comments,blockedBy --jq '[.[] | select([.blockedBy.nodes[] | select(.state == "OPEN")] | length == 0) | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'`
 
 </issues-json>
 
 The list above has already been filtered to issues ready for work.
+
+Here are the other open issues labelled for agents, without their text. Each is recorded on GitHub as blocked by the open issues in its `blocked_by`:
+
+<waiting-issues-json>
+
+!`gh issue list --state open --label ready-for-agent --limit 1000 --json number,title,blockedBy --jq '[.[] | {number, title, blocked_by: [.blockedBy.nodes[] | select(.state == "OPEN") | .number]} | select(.blocked_by | length > 0)]'`
+
+</waiting-issues-json>
+
+A waiting issue stays out of the plan and out of `left`, with one exception. When every issue in its `blocked_by` is built, as described below, nothing blocks it any more: read it with `gh issue view <number> --json number,title,body,labels,comments` and treat it as an issue from the first list.
 
 Here are the open pull requests:
 
@@ -58,7 +68,7 @@ Output your plan as a JSON object wrapped in `<plan>` tags:
 {"issues": [{"id": "42", "title": "Fix auth bug", "branch": "sandcastle/issue-42", "on": ""}, {"id": "43", "title": "Show the auth error", "branch": "sandcastle/issue-43", "on": "sandcastle/issue-40"}], "left": [{"id": "44", "title": "Log the auth error", "reason": "Blocked by #42, open with no pull request."}, {"id": "41", "title": "Rename the login page", "reason": "Built: pull request #120 is open."}, {"id": "45", "title": "The forward model fits the first recordings", "reason": "Needs information: names the first recordings without a path, and none are in the repository."}]}
 </plan>
 
-List under `left` every issue from the issue list above that is not under `issues`, with the reason in one short sentence: which open issues block it, the pull requests none of which holds the others, the open pull request that already builds it, or the artifact it needs information about (begin that reason with `Needs information:` and name the artifact and the path that was missing or empty). A person reads these reasons when the run stops.
+List under `left` every issue from the first issue list, and every waiting issue you read, that is not under `issues`, with the reason in one short sentence: which open issues block it, the pull requests none of which holds the others, the open pull request that already builds it, or the artifact it needs information about (begin that reason with `Needs information:` and name the artifact and the path that was missing or empty). A person reads these reasons when the run stops.
 
 Include only unblocked issues, ordered by which should start first: the ones built `on` an open pull request's branch come first, because their work already waits for the owner, and after them the ones that unblock the most other issues. Only the first few are started in one cycle. If every issue is blocked, the plan is empty: never include a blocked issue, however close to unblocked it looks. An issue waiting on one labelled `ready-for-human` that has no pull request stays waiting until that one is closed.
 

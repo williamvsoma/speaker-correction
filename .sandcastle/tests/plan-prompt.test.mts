@@ -70,4 +70,41 @@ describe("the planner's instructions", () => {
     expect(rule).toMatch(/blocks the issues that wait on it/);
     expect(prompt).toContain("labels: [.labels[].name]");
   });
+
+  // The issues are cut small and there are hundreds of them. The oldest are
+  // the foundation the others wait on, so a short list would hide exactly
+  // the ones that can start; and the text of every waiting issue would fill
+  // the planner's context each cycle.
+  describe("list the issues", () => {
+    const lists = prompt.split("\n").filter((line) => line.startsWith("!`gh issue list "));
+    const limit = (command: string): number => Number(/--limit (\d+)/.exec(command)?.[1] ?? 0);
+    const openBlockers = '.blockedBy.nodes[] | select(.state == "OPEN")';
+
+    test("in two lists: the ones GitHub records no open blocker for, and the ones that wait", () => {
+      expect(lists).toHaveLength(2);
+      for (const list of lists) {
+        expect(list).toContain("--state open --label ready-for-agent");
+        expect(limit(list)).toBeGreaterThanOrEqual(1000);
+        expect(list).toContain(openBlockers);
+      }
+    });
+
+    test("with the whole text of an issue only when no open issue blocks it", () => {
+      const [ready, waiting] = lists;
+
+      expect(ready).toContain("--json number,title,body,labels,comments,blockedBy");
+      expect(ready).toContain("| length == 0)");
+      expect(ready).toContain("{number, title, body, labels: [.labels[].name], comments: [.comments[].body]}");
+      expect(waiting).not.toMatch(/body|comments/);
+      expect(waiting).toContain("select(.blocked_by | length > 0)");
+    });
+
+    test("and plan a waiting issue once everything that blocks it is built", () => {
+      const rule = prompt.split("\n").find((line) => line.startsWith("A waiting issue stays out of the plan"));
+
+      expect(rule).toBeDefined();
+      expect(rule).toMatch(/every issue in its `blocked_by` is built/);
+      expect(rule).toContain("gh issue view <number> --json number,title,body,labels,comments");
+    });
+  });
 });

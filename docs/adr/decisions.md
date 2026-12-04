@@ -1,6 +1,6 @@
 # Decisions
 
-Last updated 2026-12-04, after the twentieth discussion round.
+Last updated 2026-12-04, after the twenty-first discussion round.
 
 ## Agreed
 
@@ -17,7 +17,7 @@ William and Claude have examined these items and agree.
 | D-07 | Lookback and lookahead are set independently. Lookahead is a fixed number. | Lookback costs compute only. Lookahead costs latency. |
 | D-08 | Training uses varied material: music, film, speech and multitones, at several volumes. Sweeps alone are not enough. | Distortion depends on level and on what plays together. |
 | D-09 | Nulls are not filled. The system must have a cap on boost. | Filling a null wastes power and can damage speakers. |
-| D-10 | No building yet. Planning continues in this folder until the hardware is set up. | |
+| D-10 | Building starts with the offline system in Python. Until the twenty-first round this item held building back while the plan was settled. | Amended by [ADR 0001](0001-building-starts-with-an-offline-python-system.md). |
 | D-11 | The system runs locally between the source and speakers, with low latency. For the proof of concept, the box is a program on the connected computer. It processes audio before it reaches the interface. A small physical box is a later idea. | |
 | D-12 | The loss weighting is based on published measurements of hearing. It is not tuned by hand. | The result depends on the loss, so the loss must be defensible. |
 | D-13 | The architecture of the neural part is chosen by testing all candidates and taking the best performer. Compute is recorded and does not restrict the comparison. | Find out what works before limiting it. |
@@ -119,6 +119,14 @@ The check in each row settles what remains.
 | R-22 | Rescale the corrector's input and output using the volume knob's gain ratio (formerly P-13). | Retired, not rejected on its merits. This only matters with variable analog gain. Gain is fixed for the proof of concept (D-21). Revisit if variable gain returns. See A-11. |
 
 ## Changes
+
+**Twenty-first round, 2026-12-04**
+
+- Amended D-10: building starts. Decisions from here on are numbered ADRs in this folder.
+- [ADR 0001](0001-building-starts-with-an-offline-python-system.md): the offline system is Python with PyTorch and `uv`, and every roadmap stage is cut into issues.
+- [ADR 0002](0002-rust-corrector-with-a-menu-bar-toggle.md): the listening-time corrector is Rust with a Swift menu-bar toggle, and BlackHole is the virtual audio device.
+- [ADR 0003](0003-who-does-what.md): agents do everything that needs nothing from William. Added the labels `ready-for-mac-agent` and `tracker`. Numbers from the rig are committed to `rig/measured.toml`.
+- [ADR 0004](0004-recordings-and-training-runs.md): recordings are FLAC outside the repository with a take manifest inside it. A job runner on the Linux host runs training. Nothing trains while a take is recorded.
 
 **Twentieth round, 2026-12-04**
 

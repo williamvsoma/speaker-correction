@@ -1,6 +1,6 @@
 # Roadmap
 
-Each stage has an exit test. A stage is done when its test passes. Nothing here has started (D-10).
+Each stage has an exit test. A stage is done when its test passes. Building starts with the issues cut from these stages ([ADR 0001](../docs/adr/0001-building-starts-with-an-offline-python-system.md)). Who does each issue is in [ADR 0003](../docs/adr/0003-who-does-what.md).
 
 ## Stage 0: settle the plan
 
@@ -79,7 +79,9 @@ Exit: record the validation comparisons, split test and probe results. Freeze th
 
 Set the real-time lookahead limit using the experiment and the uses to support (D-33, Q-28). Run the chosen corrector on the connected computer with headroom and bypass (D-11). Only the corrector plays to the interface (D-28); verify that the chosen way of enforcing this works. Stay below the Rokit's built-in limiter (D-22). Reconsider whether real-time playback needs a limiter (P-01). P-22 is agreed: an output check against invalid numbers and runaway output.
 
-Exit: stable playback for hours within the chosen real-time latency budget.
+Write the listening-time corrector in Rust and test each part against the Python system's output, sample for sample. Wrap it in a Swift menu-bar app whose icon switches the correction on and off. Music programs play to BlackHole, and the corrector reads from it ([ADR 0002](../docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md)).
+
+Exit: stable playback for hours within the chosen real-time latency budget, switched on and off from the menu bar.
 
 ## Stage 7: evaluation
 

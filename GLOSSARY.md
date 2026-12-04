@@ -218,3 +218,11 @@ A loud sound can hide a quieter sound close to it in frequency and time. A small
 ## Repeatability floor
 
 The difference between two recordings of the same signal with nothing changed. It comes from noise and room drift and shows how well the recordings can resolve a change under those conditions.
+
+## Take manifest
+
+The list, kept in the repository, of every recorded take: its file name and checksum, mic position, level, day, stimulus, and whether it belongs to training, validation or the locked test. The recordings themselves are kept outside the repository. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md).
+
+## Job runner
+
+A small program on the Linux desktop that runs queued training and simulation experiments on the GPU, outside the agents' sandboxes, and commits each result. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md).

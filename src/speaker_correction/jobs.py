@@ -8,6 +8,7 @@ it commits the result and the plot beside it, and nothing else. Pushing the
 commit to the branch Sandcastle reads is described in `docs/agents/job-runner.md`.
 """
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -32,7 +33,9 @@ def run_one(name: str, device: str, *, root: Path) -> str:
     """Run the pending experiment `name` in the checkout at `root` and commit its result.
 
     Returns the commit's hash. Raises `JobFailed`, with no commit made, when the
-    experiment already has a result (it is not pending) or does not finish with one.
+    experiment already has a result (it is not pending), does not finish with one,
+    or its result cannot be committed, in which case the collected result is
+    removed again so the experiment stays pending.
     """
     root = Path(root).resolve()
     results = result_folder(root, name)
@@ -48,9 +51,16 @@ def run_one(name: str, device: str, *, root: Path) -> str:
 
     paths = [str(p.relative_to(root)) for p in (results / plot for plot in PLOT_NAMES)]
     paths = [p for p in paths if (root / p).is_file()] + [str(result.relative_to(root))]
-    _git(root, "add", "--", *paths)
-    # Naming the paths commits only them, whatever else is staged in the checkout.
-    _git(root, "commit", "--quiet", "-m", f"Result of experiment {name}", "--", *paths)
+    try:
+        _git(root, "add", "--", *paths)
+        # Naming the paths commits only them, whatever else is staged in the checkout.
+        _git(root, "commit", "--quiet", "-m", f"Result of experiment {name}", "--", *paths)
+    except JobFailed as error:
+        # Without a commit the result must not stay behind: the experiment is
+        # pending again and the next run starts it afresh.
+        subprocess.run(["git", "reset", "-q", "--", *paths], cwd=root, capture_output=True)
+        shutil.rmtree(results, ignore_errors=True)
+        raise JobFailed(f"experiment {name!r} result not committed: {error}") from error
     return _git(root, "rev-parse", "HEAD")
 
 

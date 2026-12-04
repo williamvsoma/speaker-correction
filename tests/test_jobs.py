@@ -79,3 +79,24 @@ def test_the_command_reports_a_failed_job(checkout, git, monkeypatch, capsys):
 
     assert main(["jobs", "run-one", "fails", "--device", "cpu"]) == 1
     assert "no result committed" in capsys.readouterr().err
+
+
+def test_a_job_whose_commit_fails_leaves_the_experiment_pending(checkout, git):
+    before = git(checkout, "rev-parse", "HEAD")
+    hook = checkout / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("#!/bin/sh\necho refused by hook >&2\nexit 1\n")
+    hook.chmod(0o755)
+
+    with pytest.raises(JobFailed, match="refused by hook"):
+        run_one("tiny", "cpu", root=checkout)
+
+    assert git(checkout, "rev-parse", "HEAD") == before
+    assert not (checkout / "results" / "tiny").exists()
+    assert git(checkout, "diff", "--cached", "--name-only") == ""
+
+    hook.unlink()
+    commit = run_one("tiny", "cpu", root=checkout)
+
+    files = git(checkout, "show", "--name-only", "--format=", commit).splitlines()
+    assert sorted(files) == ["results/tiny/plot.png", "results/tiny/result.json"]

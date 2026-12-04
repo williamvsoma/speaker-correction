@@ -12,6 +12,7 @@ dependencies = [
 
 [project.scripts]
 precheck = "speaker_correction.precheck:main"
+speaker-correction = "speaker_correction.cli:main"
 
 [dependency-groups]
 dev = [

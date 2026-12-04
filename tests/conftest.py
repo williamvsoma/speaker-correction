@@ -64,11 +64,14 @@ output.mkdir(parents=True, exist_ok=True)
 """
 
 
-def add_experiment(root: Path, name: str, script: str) -> Path:
+def add_experiment(root: Path, name: str, script: str, job: str | None = None) -> Path:
+    """An experiment folder; with `job`, also its queue declaration `job.toml`."""
     folder = root / "experiments" / name
     folder.mkdir(parents=True)
     (folder / "run.py").write_text(script, encoding="utf-8")
     (folder / "config.toml").write_text(f'name = "{name}"\n', encoding="utf-8")
+    if job is not None:
+        (folder / "job.toml").write_text(job, encoding="utf-8")
     return folder
 
 
@@ -98,6 +101,25 @@ def make_checkout(root: Path) -> Path:
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
     return make_checkout(tmp_path / "checkout")
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    """A checkout declaring four jobs: one queued, one completed (its result
+    committed), one unqueued and one invalid. `tiny` has no job.toml."""
+    root = make_checkout(tmp_path / "repository")
+    add_experiment(root, "queued", SUCCEEDS, job="queued = true\n")
+    add_experiment(root, "completed", SUCCEEDS, job="queued = true\n")
+    add_experiment(root, "unqueued", SUCCEEDS, job="queued = false\n")
+    add_experiment(root, "invalid", SUCCEEDS, job='queued = "yes"\n')
+    run_git(root, "add", ".")
+    run_git(root, "commit", "--quiet", "-m", "Declare four jobs")
+    results = root / "results" / "completed"
+    results.mkdir(parents=True)
+    (results / "result.json").write_text('{"name": "completed", "metrics": {}}\n')
+    run_git(root, "add", "results")
+    run_git(root, "commit", "--quiet", "-m", "Result of experiment completed")
+    return root
 
 
 @pytest.fixture

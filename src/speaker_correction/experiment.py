@@ -74,7 +74,13 @@ def run_experiment(
         raise ExperimentFailed(
             f"experiment {name!r} has no script: experiments/{name}/run.py does not exist"
         )
-    config = Path(config) if config is not None else experiment_folder(root, name) / "config.toml"
+    # A named config is read from the current folder, as the output folder is:
+    # the script runs from the top of the checkout.
+    config = (
+        Path(config).resolve()
+        if config is not None
+        else experiment_folder(root, name) / "config.toml"
+    )
     if not config.is_file():
         raise ExperimentFailed(f"experiment {name!r} has no config: {config} does not exist")
     collect = output_dir is None

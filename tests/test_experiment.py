@@ -152,3 +152,14 @@ def test_the_command_runs_from_the_checkout_and_reports_a_failure(checkout, monk
 
     assert main(["experiment", "fails", "--device", "cpu"]) == 1
     assert "exited with status 1" in capsys.readouterr().err
+
+
+def test_a_relative_config_is_read_from_the_current_folder(checkout, monkeypatch):
+    mine = checkout / "experiments/mine.toml"
+    mine.write_text((checkout / "experiments/tiny/config.toml").read_text())
+    monkeypatch.chdir(checkout / "experiments")
+
+    assert main(["experiment", "tiny", "--device", "cpu", "--config", "mine.toml"]) == 0
+
+    result = json.loads((checkout / "results/tiny/result.json").read_text())
+    assert Path(result["arguments"]["config"]) == mine

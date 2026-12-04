@@ -46,6 +46,19 @@ On the desktop at home the checkout is `~/selfhost/sandcastle/speaker-correction
 ~/selfhost/sandcastle/speaker-correction/.sandcastle/at-home.sh   # starts it, or shows the one going; leave with Ctrl-b d
 ```
 
+### More than one machine
+
+Runs on several machines can work the issues side by side, each on a Claude subscription of its own, so each has its own usage windows. A run claims an issue on GitHub with its own label, `building:<runner>`, before it builds the issue or lands its pull request, and takes the label off once the pull request is merged or waits for you. Every run leaves alone an issue that carries another run's label. When two runs claim the same issue at once, the label GitHub recorded first wins and the other run takes its own off (`.sandcastle/claims.mts`).
+
+`<runner>` is the machine's host name, or what `SANDCASTLE_RUNNER` says in the environment. A run that is stopped takes its labels off; one that is killed leaves them, and takes them off when it is started again. A label left by a machine that will not run again is removed by hand:
+
+```sh
+gh issue list --label building:<runner>
+gh issue edit <issue> --remove-label building:<runner>
+```
+
+Every run has to have this code: a run from before it claims nothing and builds what the others hold.
+
 A change to the loop's own code (`.sandcastle/*.mts`) takes effect only after a restart; the run says so when a pull brings one. The prompts and the coding standards are read fresh for each agent.
 
 ## Checks

@@ -196,6 +196,39 @@ describe("a released pull request", () => {
     expect(succeeds(["rev-parse", "--verify", "--quiet", `refs/heads/${waiting.branch}`], repo.origin)).toBe(false);
   });
 
+  // Another run, on another machine, holds the issue (claims.mts): it is
+  // landing the pull request itself.
+  test("is left alone while another run holds its issue, and landed once it lets go", async () => {
+    const waiting = waitingPullRequest();
+    github.of(waiting.branch).waiting = false;
+    const held = new Set(["10"]);
+    const released: string[] = [];
+    const claimed = landing({
+      base: "main",
+      branchPrefix: "sandcastle/issue-",
+      github,
+      bringUpToDate: agent.bringUpToDate,
+      maxUpdateAttempts: 3,
+      fixCheck: fixer.fixCheck,
+      maxCheckRounds: 3,
+      claim: {
+        take: async (id) => (held.has(id) ? { ok: false, by: "big_boy" } : { ok: true }),
+        release: async (id) => {
+          released.push(id);
+        },
+      },
+    });
+
+    await claimed.land();
+    expect(github.merged()).toEqual([]);
+    expect(released).toEqual([]);
+
+    held.clear();
+    await claimed.land();
+    expect(github.merged()).toEqual([waiting.number]);
+    expect(released).toEqual(["10"]);
+  });
+
   test("a pull request still waiting holds back what is stacked on it", async () => {
     const waiting = waitingPullRequest();
     await buildAndDeliver(issue("12", waiting.branch), "a.txt", "3\n");

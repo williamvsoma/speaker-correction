@@ -1,0 +1,106 @@
+"""A checkout holding tiny CPU experiments, for the experiment command and the job runner.
+
+Each experiment's `run.py` is a few lines of plain Python: nothing trains, plays
+or records.
+"""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SUCCEEDS = """\
+import argparse, json, pathlib, tomllib
+parser = argparse.ArgumentParser()
+parser.add_argument("--config", required=True)
+parser.add_argument("--output-dir", required=True)
+parser.add_argument("--device", required=True)
+arguments = parser.parse_args()
+config = tomllib.loads(pathlib.Path(arguments.config).read_text())
+output = pathlib.Path(arguments.output_dir)
+output.mkdir(parents=True, exist_ok=True)
+(output / "plot.png").write_bytes(b"not really a png")
+(output / "checkpoint.pt").write_bytes(b"large and not committed")
+(output / "result.json").write_text(json.dumps({
+    "name": config["name"],
+    "metrics": {"error_db": -12.5},
+    "arguments": {
+        "config": arguments.config,
+        "output_dir": arguments.output_dir,
+        "device": arguments.device,
+    },
+}))
+"""
+
+FAILS_AFTER_WRITING = """\
+import argparse, json, pathlib, sys
+parser = argparse.ArgumentParser()
+for option in ("--config", "--output-dir", "--device"):
+    parser.add_argument(option)
+arguments = parser.parse_args()
+output = pathlib.Path(arguments.output_dir)
+output.mkdir(parents=True, exist_ok=True)
+(output / "result.json").write_text(json.dumps({"name": "fails", "metrics": {}}))
+sys.exit("ran out of memory")
+"""
+
+WRITES_NOTHING = """\
+import argparse
+parser = argparse.ArgumentParser()
+for option in ("--config", "--output-dir", "--device"):
+    parser.add_argument(option)
+parser.parse_args()
+"""
+
+WRITES_NO_METRICS = """\
+import argparse, json, pathlib
+parser = argparse.ArgumentParser()
+for option in ("--config", "--output-dir", "--device"):
+    parser.add_argument(option)
+arguments = parser.parse_args()
+output = pathlib.Path(arguments.output_dir)
+output.mkdir(parents=True, exist_ok=True)
+(output / "result.json").write_text(json.dumps({"name": "no-metrics"}))
+"""
+
+
+def add_experiment(root: Path, name: str, script: str) -> Path:
+    folder = root / "experiments" / name
+    folder.mkdir(parents=True)
+    (folder / "run.py").write_text(script, encoding="utf-8")
+    (folder / "config.toml").write_text(f'name = "{name}"\n', encoding="utf-8")
+    return folder
+
+
+def run_git(root: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", *arguments], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def make_checkout(root: Path) -> Path:
+    """A Git repository with one commit and the four experiments above."""
+    root.mkdir(parents=True, exist_ok=True)
+    run_git(root, "init", "--quiet", "--initial-branch=main")
+    run_git(root, "config", "user.name", "Job runner test")
+    run_git(root, "config", "user.email", "job-runner@example.invalid")
+    run_git(root, "config", "commit.gpgsign", "false")
+    (root / ".gitignore").write_text(".runs/\n", encoding="utf-8")
+    add_experiment(root, "tiny", SUCCEEDS)
+    add_experiment(root, "fails", FAILS_AFTER_WRITING)
+    add_experiment(root, "writes-nothing", WRITES_NOTHING)
+    add_experiment(root, "no-metrics", WRITES_NO_METRICS)
+    run_git(root, "add", ".")
+    run_git(root, "commit", "--quiet", "-m", "Queue the experiments")
+    return root
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    return make_checkout(tmp_path / "checkout")
+
+
+@pytest.fixture
+def git():
+    """Run git in a checkout and return what it prints."""
+    return run_git

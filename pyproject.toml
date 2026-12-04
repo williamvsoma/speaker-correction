@@ -10,6 +10,9 @@ dependencies = [
     "torch>=2.7",
 ]
 
+[project.scripts]
+precheck = "speaker_correction.precheck:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",

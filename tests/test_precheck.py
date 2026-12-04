@@ -1,0 +1,146 @@
+"""The playback pre-check refuses a signal whose stored samples exceed full scale
+(P-27, D-27). It never alters the signal and never plays or records audio."""
+
+import numpy
+import pytest
+import soundfile
+
+from speaker_correction.precheck import FULL_SCALE, main, precheck, precheck_file
+
+SAMPLE_RATE = 48000
+
+
+def tone(peak: float, frames: int = 4800) -> numpy.ndarray:
+    return peak * numpy.sin(2 * numpy.pi * 1000 * numpy.arange(frames) / SAMPLE_RATE)
+
+
+def test_samples_at_full_scale_play():
+    samples = tone(1.0)
+    samples[100] = FULL_SCALE
+    samples[200] = -FULL_SCALE
+
+    verdict = precheck(samples, SAMPLE_RATE)
+
+    assert verdict.plays
+    assert verdict.failures == ()
+
+
+def test_samples_below_full_scale_play():
+    assert precheck(tone(0.5), SAMPLE_RATE).plays
+
+
+def test_silence_plays():
+    assert precheck(numpy.zeros(480), SAMPLE_RATE).plays
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_a_sample_above_full_scale_of_either_sign_is_refused(sign):
+    samples = tone(0.5)
+    samples[1234] = sign * 2.0
+
+    verdict = precheck(samples, SAMPLE_RATE)
+
+    assert not verdict.plays
+    [failure] = verdict.failures
+    assert failure.limit == "sample peak"
+    assert failure.excess_db == pytest.approx(20 * numpy.log10(2.0))
+
+
+def test_a_sample_just_above_full_scale_is_refused():
+    samples = tone(0.5)
+    samples[10] = numpy.nextafter(FULL_SCALE, 2.0)
+
+    assert not precheck(samples, SAMPLE_RATE).plays
+
+
+@pytest.mark.parametrize("value", [numpy.nan, numpy.inf, -numpy.inf])
+def test_a_sample_that_is_not_a_finite_number_is_refused(value):
+    samples = tone(0.5)
+    samples[10] = value
+
+    verdict = precheck(samples, SAMPLE_RATE)
+
+    assert not verdict.plays
+    assert verdict.failures[0].limit == "finite samples"
+
+
+def test_a_sample_rate_that_is_not_positive_is_an_error():
+    with pytest.raises(ValueError):
+        precheck(tone(0.5), 0)
+
+
+def test_the_check_does_not_alter_the_samples():
+    samples = tone(0.5)
+    samples[3] = -3.0
+    before = samples.copy()
+
+    precheck(samples, SAMPLE_RATE)
+
+    numpy.testing.assert_array_equal(samples, before)
+
+
+def test_the_verdict_names_the_failure_in_words():
+    samples = tone(0.5)
+    samples[0] = 2.0
+
+    assert "sample peak" in str(precheck(samples, SAMPLE_RATE))
+
+
+def write_float_file(path, samples):
+    soundfile.write(path, samples, SAMPLE_RATE, subtype="FLOAT")
+
+
+def test_a_floating_point_file_with_a_sample_above_full_scale_is_refused(tmp_path):
+    path = tmp_path / "loud.wav"
+    samples = tone(0.5)
+    samples[2000] = -1.5
+    write_float_file(path, samples)
+
+    verdict = precheck_file(path)
+
+    assert not verdict.plays
+    assert verdict.failures[0].excess_db == pytest.approx(20 * numpy.log10(1.5), abs=1e-6)
+
+
+def test_a_floating_point_file_within_full_scale_plays(tmp_path):
+    path = tmp_path / "fine.wav"
+    write_float_file(path, tone(0.9))
+
+    assert precheck_file(path).plays
+
+
+def test_any_channel_of_a_file_above_full_scale_refuses_it(tmp_path):
+    path = tmp_path / "stereo.wav"
+    left = tone(0.5)
+    right = tone(0.5)
+    right[42] = 1.25
+    write_float_file(path, numpy.column_stack([left, right]))
+
+    assert not precheck_file(path).plays
+
+
+def test_checking_a_file_leaves_it_unchanged(tmp_path):
+    path = tmp_path / "loud.wav"
+    samples = tone(0.5)
+    samples[2000] = 3.0
+    write_float_file(path, samples)
+    before = path.read_bytes()
+
+    precheck_file(path)
+
+    assert path.read_bytes() == before
+
+
+def test_the_command_exits_1_and_names_a_refused_file(tmp_path, capsys):
+    fine = tmp_path / "fine.wav"
+    loud = tmp_path / "loud.wav"
+    write_float_file(fine, tone(0.5))
+    samples = tone(0.5)
+    samples[7] = 2.0
+    write_float_file(loud, samples)
+
+    assert main([str(fine)]) == 0
+    assert main([str(fine), str(loud)]) == 1
+    output = capsys.readouterr().out
+    assert f"{loud}: refused" in output
+    assert "sample peak exceeds its limit by 6.02 dB" in output

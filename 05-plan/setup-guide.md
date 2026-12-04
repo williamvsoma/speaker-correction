@@ -7,7 +7,7 @@ Last updated 2026-12-04, thirteenth round
 ## Speakers
 
 1. Place the two speakers and the seat in an equilateral triangle: the distance between the speakers equals the distance from each speaker to the listening position (A-12).
-2. Put the tweeters at seated ear height and aim them at the head. These speakers are uneven up and down, because the woofer and tweeter are stacked. Above or below the tweeter's height, their sound can partly cancel. See [vertical lobing](../02-concepts/glossary.md#vertical-lobing).
+2. Put the tweeters at seated ear height and aim them at the head. These speakers are uneven up and down, because the woofer and tweeter are stacked. Above or below the tweeter's height, their sound can partly cancel. See [vertical lobing](../GLOSSARY.md#vertical-lobing).
 3. Place left and right symmetrically: same height, same distance, same angle.
 4. Set the HF and LF switches on the back of each speaker to 0 dB and leave them there.
 5. Leave the rear gain knobs where William set them (D-21, P-18).
@@ -18,7 +18,7 @@ Last updated 2026-12-04, thirteenth round
 2. Turn software monitoring off. Otherwise the timing mic's signal reaches the speakers.
 3. Keep the AudioBox iTwo output knob at its upper stop (D-21, P-18).
 4. Send system alert sounds to the computer's own speakers, not the interface (D-28).
-5. For collection, have the measurement program hold the interface with [exclusive access](../02-concepts/glossary.md#exclusive-access), and mute the computer's own speakers (P-26).
+5. For collection, have the measurement program hold the interface with [exclusive access](../GLOSSARY.md#exclusive-access), and mute the computer's own speakers (P-26).
 6. Estimate the level at full scale from a quieter signal with the UMIK-1. See the [SPL measurement](../03-architecture/measurement.md#estimating-the-full-scale-level) (Q-06).
 
 ## The listening volume
@@ -62,8 +62,8 @@ This is Claude's mounting guidance, to test on the rig (P-11, D-19).
 ## Before each take
 
 1. Check that the computer's own speakers are still muted (P-26).
-2. Place the mics and leave the room. The [agent](../02-concepts/glossary.md#agent) runs the takes (P-25).
-3. When the agent says the mics need moving, re-enter only after the measurement program reports that playback has stopped. Move the mics, leave, and tell the agent to continue. The agent reaches William through [Remote Control](../02-concepts/glossary.md#remote-control) on his phone and asks an explicit question when the mics need moving (Q-23). Keep the computer awake.
+2. Place the mics and leave the room. The [agent](../GLOSSARY.md#agent) runs the takes (P-25).
+3. When the agent says the mics need moving, re-enter only after the measurement program reports that playback has stopped. Move the mics, leave, and tell the agent to continue. The agent reaches William through [Remote Control](../GLOSSARY.md#remote-control) on his phone and asks an explicit question when the mics need moving (Q-23). Keep the computer awake.
 4. Let the speakers and the room settle after moving the stand or leaving the room. No fixed waiting time is set yet.
 5. Claude suggests playing a short, quiet wake signal before the take. The speakers mute themselves after 30 minutes of silence and take a second or two to wake.
 6. Check the level against the ceiling with the UMIK-1's level reading (D-24). The range of test levels is open (Q-06).

@@ -44,7 +44,7 @@ loss = mean( (W * (y - d))² )  +  λ · mean( (V * u)² )
 
 Averaging over positions has a useful side effect. Where the positions agree, the correction is applied in full. Where they disagree, which is mostly at high frequencies, no single correction helps all of them, and the optimiser backs off on its own.
 
-Linear plus neural is better if it lowers recorded error on the locked test data by a [statistically significant](../02-concepts/glossary.md#statistical-significance) amount compared with linear alone (P-31, D-31). The decision sets no minimum gain in decibels.
+Linear plus neural is better if it lowers recorded error on the locked test data by a [statistically significant](../GLOSSARY.md#statistical-significance) amount compared with linear alone (P-31, D-31). The decision sets no minimum gain in decibels.
 
 Pair the comparison using the same excerpt, level and mic position for both methods (P-39). Count independent recordings as units. Neighbouring samples are related, and treating them as independent could make a tiny difference look significant. Report the size of the gain alongside its significance. A small gain can be significant if there is enough data.
 
@@ -88,7 +88,7 @@ William suggested finding a value with a clear basis or starting with a large va
 - **Measure the headroom.** During the level check at home, note the loudest clean peak reached and the loudest music peak William wants at the seat (D-22, Q-06). Subtract the wanted peak from the clean peak in decibels, then subtract the margin for peak growth (P-36). The result is the cap. Each dB of allowed boost takes one dB away from the maximum loudness of uncorrected music.
 - **Try a very large cap.** Train once with a very large allowed boost and inspect boost by frequency, as in the uncapped cross-feed run (D-26). If boost stays within the measured allowance, the cap is doing little and the exact value matters little. If boost is large, its frequency shows where to look.
 
-Claude expects two places to check. A narrow [null](../02-concepts/glossary.md#null) at one mic position can draw boost that makes other positions worse. Training across several positions should already discourage that. The run checks whether it does. The other place is the lowest bass, where the speakers produce little sound. The agreed bass target follows the speakers’ own roll-off (P-41).
+Claude expects two places to check. A narrow [null](../GLOSSARY.md#null) at one mic position can draw boost that makes other positions worse. Training across several positions should already discourage that. The run checks whether it does. The other place is the lowest bass, where the speakers produce little sound. The agreed bass target follows the speakers’ own roll-off (P-41).
 
 ### Frequency limits on boost
 
@@ -136,7 +136,7 @@ So the sensitivity can be measured. In simulation, train with each weighting and
 
 ### Masking
 
-[Masking](../02-concepts/glossary.md#masking) occurs when a loud sound hides a quieter sound nearby in frequency and time. A small error can disappear under a cymbal crash and be audible under a solo flute.
+[Masking](../GLOSSARY.md#masking) occurs when a loud sound hides a quieter sound nearby in frequency and time. A small error can disappear under a cymbal crash and be audible under a solo flute.
 
 | Loss | How it counts error |
 |---|---|
@@ -231,7 +231,7 @@ William notes that improving the linear part helps both systems. Claude distingu
 ## Training data
 
 - Takes with left alone, right alone and both together, for the acoustic sum test (D-16). Measure digital cross-feed separately (D-18).
-- Ordinary stereo music and passages that distinguish left and right. Include each channel alone and both channels in [opposite polarity](../02-concepts/glossary.md#opposite-polarity) so the one mic can help separate left errors from right errors (D-32).
+- Ordinary stereo music and passages that distinguish left and right. Include each channel alone and both channels in [opposite polarity](../GLOSSARY.md#opposite-polarity) so the one mic can help separate left errors from right errors (D-32).
 - Music, film, speech and multitones, at several levels below the Rokit's limiter (D-08, D-22).
 - Several mic positions inside the listening volume (D-06). Make long music takes at one or two positions and short takes with sweeps elsewhere (P-14).
 - Training recordings from more than one day (P-38).

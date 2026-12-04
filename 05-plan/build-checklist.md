@@ -55,7 +55,7 @@ Things to do and check when building the corrector and measuring the rig. Nothin
 ## Training
 
 - [ ] **Experiment design.** Reserve the training, validation and locked test portions before tuning (D-31). Use statistical significance to judge the neural gain (P-31). Pair the comparisons, count independent recordings and report the size of the gain alongside its significance (P-39). Use the same stereo target for every method (P-33).
-- [ ] **Stereo training sounds.** Include each channel alone and both channels in [opposite polarity](../02-concepts/glossary.md#opposite-polarity), alongside ordinary stereo (D-32). Record training data on more than one day (P-38).
+- [ ] **Stereo training sounds.** Include each channel alone and both channels in [opposite polarity](../GLOSSARY.md#opposite-polarity), alongside ordinary stereo (D-32). Record training data on more than one day (P-38).
 - [ ] **Simulation comparisons.** Test alignment, the loss and joint training through the model on known distortion. Compare the neural candidates, their context lengths and compute, and the error weightings. Use real recordings to check for a joint effect. The simulator assumes a linear room and independent speakers and would favour the agreed order. See [stage 1](roadmap.md#stage-1-simulation-p-09) and [the neural part](../03-architecture/corrector.md#neural-part) (P-09, P-03, D-13, D-14, Q-10).
 - [ ] **Linear start.** Check that the least-squares filters and zero neural correction give the linear baseline before joint training (P-05).
 - [ ] **Lookahead.** Start with 250 ms of lookahead for the offline runs. Train at several values and plot validation error against lookahead (D-33, Q-28).

@@ -43,7 +43,7 @@ Two ideas can be revisited if analog gain ever varies. One gives the network a r
 
 William confirmed that the interface's Mix knob stays fully at Playback. This keeps the mic inputs out of the speaker signal.
 
-[Sound pressure level (SPL)](../02-concepts/glossary.md#spl) is used for calibration only. There is no mic while listening. During calibration, a mic reading shows how loud a digital sample is at the seat. This feeds the loudness-based error weighting and safety limits.
+[Sound pressure level (SPL)](../GLOSSARY.md#spl) is used for calibration only. There is no mic while listening. During calibration, a mic reading shows how loud a digital sample is at the seat. This feeds the loudness-based error weighting and safety limits.
 
 ## When measuring
 

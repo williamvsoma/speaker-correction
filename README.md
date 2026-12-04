@@ -13,11 +13,11 @@ The correction is learned from recordings. We play audio, record it with a measu
 ## Design in brief
 
 - The project asks whether neural networks can improve correction beyond what a linear system achieves. The linear corrector is the baseline.
-- Four linear filters correct the room first. A neural stage then corrects each speaker from its full signal, cross-feed included. Both speakers pass separately through the same network. A [sum test](02-concepts/glossary.md#sum-test) on real recordings decides whether to add William's joint module.
+- Four linear filters correct the room first. A neural stage then corrects each speaker from its full signal, cross-feed included. Both speakers pass separately through the same network. A [sum test](GLOSSARY.md#sum-test) on real recordings decides whether to add William's joint module.
 - The linear filters handle everything a speaker and a room do that is linear: frequency response, phase, group delay, reflections and time alignment.
 - The neural stages handle distortion that depends on the signal and level at each speaker.
 - Run in simulation first. Then train through a model of the speakers and room fitted to real recordings. The loss compares samples at several mic positions inside the volume where the listener will sit.
-- An [effort penalty](02-concepts/glossary.md#effort-penalty) caps boost and leaves nulls alone. Reserve headroom and check each processed file before it plays.
+- An [effort penalty](GLOSSARY.md#effort-penalty) caps boost and leaves nulls alone. Reserve headroom and check each processed file before it plays.
 - The proof of concept processes files ahead of time and starts with 250 ms of lookahead. Set the real-time limit when real-time playback is built.
 - Listener preference is a separate equaliser placed before the corrector.
 
@@ -27,14 +27,14 @@ The correction is learned from recordings. We play audio, record it with a measu
 |---|---|
 | [01-idea/goal.md](01-idea/goal.md) | The goal, what success means, scope |
 | [01-idea/signal-chain.md](01-idea/signal-chain.md) | The signal path and the names used for each signal |
-| [02-concepts/glossary.md](02-concepts/glossary.md) | FIR filter, taps, linear and nonlinear, lookahead, and other terms |
+| [GLOSSARY.md](GLOSSARY.md) | FIR filter, taps, linear and nonlinear, lookahead, and other terms |
 | [03-architecture/corrector.md](03-architecture/corrector.md) | The linear and neural parts, and the model choice |
 | [03-architecture/cross-feed-cap.md](03-architecture/cross-feed-cap.md) | How the limit on cross-feed is set, enforced and tested |
 | [03-architecture/level-limits.md](03-architecture/level-limits.md) | The limits every signal is checked against before it plays, and where their values come from |
 | [03-architecture/training.md](03-architecture/training.md) | Target, loss, boost cap, and how to get a gradient through the room |
 | [03-architecture/measurement.md](03-architecture/measurement.md) | Rig, mic positions, stimuli, and the repeatability floor |
 | [03-architecture/runtime.md](03-architecture/runtime.md) | Latency, compute, hardware and safety |
-| [04-decisions/decisions.md](04-decisions/decisions.md) | Agreed, on the table and rejected |
+| [docs/adr/decisions.md](docs/adr/decisions.md) | Agreed, on the table and rejected |
 | [04-decisions/open-questions.md](04-decisions/open-questions.md) | Questions that still need an answer, and how each gets one |
 | [04-decisions/assumptions.md](04-decisions/assumptions.md) | What the design takes as true without having checked |
 | [04-decisions/not-yet-considered.md](04-decisions/not-yet-considered.md) | Topics we have not discussed |
@@ -50,14 +50,14 @@ The correction is learned from recordings. We play audio, record it with a measu
 
 Items are numbered so files can refer to each other.
 
-- `D-xx` and `P-xx` are labels. Each item’s current status is the section it sits in in [decisions.md](04-decisions/decisions.md).
+- `D-xx` and `P-xx` are labels. Each item’s current status is the section it sits in in [decisions.md](docs/adr/decisions.md).
 - `R-xx`: considered and rejected.
 - `Q-xx`: question, including closed questions kept for reference.
 - `A-xx`: assumption.
 - `N-xx`: not yet considered.
 - `H1` to `H4`: hypotheses to test.
 
-When something changes, update [04-decisions/decisions.md](04-decisions/decisions.md) first, then the file that describes the design.
+When something changes, update [docs/adr/decisions.md](docs/adr/decisions.md) first, then the file that describes the design.
 
 ## Changes
 
@@ -70,8 +70,8 @@ When something changes, update [04-decisions/decisions.md](04-decisions/decision
 - Fourteenth round, 2026-12-04. Agreed on linear room correction first, a shared network run separately for each speaker, and the sum test for adding a joint module. Agreed to train through a model fitted to recordings and use headroom and file peak checks in the proof of concept.
 - Thirteenth round, 2026-12-04. Agreed the starting level limits until measurements on William's own music replace them. Gathered the at-home and build-time to-dos into two checklists.
 - Twelfth round, 2026-12-04. Agreed that the playback function checks every signal before it plays: its peak against full scale, and its sustained level against what the loudest music reaches. Added a [level limits](03-architecture/level-limits.md) note with the exact check and starting values, which William had yet to read at that round. Kept the mic-based stop rule alongside the new check. Agreed on Remote Control for reaching William.
-- Eleventh round, 2026-12-04. Agreed that an [agent](02-concepts/glossary.md#agent) runs data collection with William out of the room, that the computer's own speakers are muted during collection, and a stop rule on mic level. Dropped the fixed list of test sounds. Kept one open proposal for a limit on sustained level.
-- Tenth round, 2026-12-04. Agreed to run the comparison on pre-processed files and keep the corrector and virtual device separate. Recorded William's plan for an [agent](02-concepts/glossary.md#agent) to run data collection unattended, with Claude's proposals to isolate the interface and fix the list of test sounds.
+- Eleventh round, 2026-12-04. Agreed that an [agent](GLOSSARY.md#agent) runs data collection with William out of the room, that the computer's own speakers are muted during collection, and a stop rule on mic level. Dropped the fixed list of test sounds. Kept one open proposal for a limit on sustained level.
+- Tenth round, 2026-12-04. Agreed to run the comparison on pre-processed files and keep the corrector and virtual device separate. Recorded William's plan for an [agent](GLOSSARY.md#agent) to run data collection unattended, with Claude's proposals to isolate the interface and fix the list of test sounds.
 - Ninth round, 2026-12-04. Agreed the output check. Proposed running the comparison on files processed ahead of time. Explained how reflections affect the cross-feed limit and what is parked about its lower edge.
 - Eighth round, 2026-12-04. Added a setup guide for the room. Agreed that the gain setting is the guard against an accidental full-scale signal and that only the corrector plays to the interface; rejected a separate software ceiling. Narrowed the remaining guard proposal to an output check. Agreed that cross paths are not built above the limit and accepted the short listening test if needed. Parked the room-based lower edge and recorded the level discussion.
 - Seventh round, 2026-12-04. Added an at-home checklist and proposed guards against an accidental full-scale signal. Replaced the limiter threshold search with a level check up to a chosen ceiling and agreed a hearing-safety rule. Agreed the cross-feed upper limit and to run the sensitivity check before any listening test, which is now a five-minute version.

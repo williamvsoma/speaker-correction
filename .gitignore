@@ -1,0 +1,8 @@
+.claude/worktrees/
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+*.tsbuildinfo
+.DS_Store
+.env

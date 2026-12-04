@@ -1,6 +1,6 @@
 # Level limits
 
-The playback function checks every signal before it plays (P-27). There are two kinds of limit. The peak limit is digital [full scale](../02-concepts/glossary.md#full-scale), which the gain setting already fixes (D-27). The sustained limits say how much power a test sound may hold over time in each driver's range. They are read off music: no test sound may load a driver harder than the loudest music does. [Measurement](measurement.md#level-limits-checked-before-playback-p-27) · [Evidence](../06-research/tweeter-sustained-level.md)
+The playback function checks every signal before it plays (P-27). There are two kinds of limit. The peak limit is digital [full scale](../GLOSSARY.md#full-scale), which the gain setting already fixes (D-27). The sustained limits say how much power a test sound may hold over time in each driver's range. They are read off music: no test sound may load a driver harder than the loudest music does. [Measurement](measurement.md#level-limits-checked-before-playback-p-27) · [Evidence](../06-research/tweeter-sustained-level.md)
 
 Status: the pre-check and the principle are agreed (P-27). In the thirteenth round William accepted the starting values and the recommendations as a package (P-28). The final values come from William's own music (Q-24).
 
@@ -11,11 +11,11 @@ Status: the pre-check and the principle are agreed (P-27). In the thirteenth rou
 | Woofer band, below 2.6 kHz | −11 dBFS | −14 dBFS | The average level of the quietest of 54 chart songs from 2024, which is the strict end of that sample. |
 | Tweeter band, above 2.6 kHz | −24 dBFS | −27 dBFS | The same music, less the 13 dB by which the average spectrum of 12,345 tracks puts the tweeter band below the whole. |
 
-Check [true peak](../02-concepts/glossary.md#true-peak) against full scale (P-35). The limit needs no further number here.
+Check [true peak](../GLOSSARY.md#true-peak) against full scale (P-35). The limit needs no further number here.
 
 How to read the table:
 
-- [dBFS](../02-concepts/glossary.md#dbfs) means decibels relative to full scale. The levels are [RMS levels](../02-concepts/glossary.md#rms-level), a measure of average power. On this scale a steady tone whose peaks touch full scale reads −3 dBFS.
+- [dBFS](../GLOSSARY.md#dbfs) means decibels relative to full scale. The levels are [RMS levels](../GLOSSARY.md#rms-level), a measure of average power. On this scale a steady tone whose peaks touch full scale reads −3 dBFS.
 - The values are for one speaker's signal, for music scaled so that its highest peak is at full scale.
 - Each number is the highest value the music reaches under that average. A test sound passes if it stays at or below all four.
 - The fast column is 3 dB above the slow column. That gap is the weakest part of the table. See [how sure](#how-sure-is-this).
@@ -44,16 +44,16 @@ The same small function does two jobs. Run on music, it produces the limits. Run
 
 For one speaker's signal:
 
-1. **Split the signal at 2.6 kHz.** This is the Rokit's [crossover](../02-concepts/glossary.md#crossover), the frequency where the speaker hands over from the woofer to the tweeter. The part below is the woofer band. The part above is the tweeter band. Use a gentle filter pair, with a slope of 12 dB per octave (a second-order Butterworth low-pass and high-pass).
+1. **Split the signal at 2.6 kHz.** This is the Rokit's [crossover](../GLOSSARY.md#crossover), the frequency where the speaker hands over from the woofer to the tweeter. The part below is the woofer band. The part above is the tweeter band. Use a gentle filter pair, with a slope of 12 dB per octave (a second-order Butterworth low-pass and high-pass).
 2. **Square each band's samples.** The square of the signal is proportional to the electrical power sent to the driver.
-3. **Pass each band's power through two [running averages](../02-concepts/glossary.md#running-average).** One has a [time constant](../02-concepts/glossary.md#time-constant) of 0.8 s and one of 20 s. Each is the simplest kind, a first-order average: it moves a fixed fraction of the way towards the present value at every sample, as a warm object approaches the temperature of its surroundings.
+3. **Pass each band's power through two [running averages](../GLOSSARY.md#running-average).** One has a [time constant](../GLOSSARY.md#time-constant) of 0.8 s and one of 20 s. Each is the simplest kind, a first-order average: it moves a fixed fraction of the way towards the present value at every sample, as a warm object approaches the temperature of its surroundings.
 4. **Note the highest value each average reaches.** That gives four numbers per signal. Express them in dBFS.
 
 **To set the limits:** scale each music excerpt so that its largest sample is at full scale. Run the function on each channel of each excerpt. Each limit is the highest value found over all excerpts and both channels. Use whole tracks, or excerpts of at least a minute, so that the slow average has time to settle.
 
 **To check a sound before it plays:** check true peak against full scale (P-35), then run the sustained level check on each speaker's signal. If any of the four values would exceed its limit, the sound is not played. The function reports which limit failed and by how many decibels. It never alters the sound. The averages carry on from one sound to the next and fall during silence, as a coil cools. So ten sweeps in a row are judged as one long sound, and a rest between sounds counts.
 
-The check applies to everything that plays, including music. The music the limits were read from passes by construction. The limits live in the design document, so the [agent](../02-concepts/glossary.md#agent) cannot change them (Q-22).
+The check applies to everything that plays, including music. The music the limits were read from passes by construction. The limits live in the design document, so the [agent](../GLOSSARY.md#agent) cannot change them (Q-22).
 
 ### Why these bands
 

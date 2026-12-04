@@ -52,14 +52,14 @@ class LockedTestAlreadyOpened(RuntimeError):
     """The locked test is opened once (D-31)."""
 
 
-_opened_locked_tests: set[frozenset[str]] = set()
-"""The locked portions opened so far, each as the set of its take IDs. A locked
-portion is opened once, whichever `Split` of the same takes it comes from."""
+_opened_locked_takes: set[str] = set()
+"""The IDs of every locked take handed out so far. A locked take is opened once,
+whichever `Split` it comes from, alone or among other takes."""
 
 
 def _forget_opened_locked_tests() -> None:
     """Clear the record of opened locked portions. For tests only."""
-    _opened_locked_tests.clear()
+    _opened_locked_takes.clear()
 
 
 def _held_out(name: str, reserved: Mapping[str, str]) -> dict[str, Portion]:
@@ -317,11 +317,17 @@ def open_locked_test(split: Split, *, frozen_choices: FrozenChoices) -> Comparis
         raise ValueError("the frozen choices name no committed record")
     if len(set(frozen_choices.methods)) != len(frozen_choices.methods):
         raise ValueError(f"a method is named twice in {frozen_choices.methods}")
-    locked_ids = frozenset(t.take_id for t in split._locked_test)
-    if split._opened or locked_ids in _opened_locked_tests:
+    locked_ids = {t.take_id for t in split._locked_test}
+    if split._opened:
         raise LockedTestAlreadyOpened("this locked test has been opened already")
+    already = locked_ids & _opened_locked_takes
+    if already:
+        raise LockedTestAlreadyOpened(
+            f"locked takes {sorted(already)} have been opened already: a locked take "
+            "is opened once (D-31)"
+        )
     split._opened = True
-    _opened_locked_tests.add(locked_ids)
+    _opened_locked_takes.update(locked_ids)
 
     reservations = split._reservations
     training_days = {t.day for t in split.training if t.day is not None}

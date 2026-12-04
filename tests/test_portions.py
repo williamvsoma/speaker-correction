@@ -307,6 +307,25 @@ def test_the_same_locked_portion_is_opened_once_whichever_split_it_came_from():
         open_locked_test(again, frozen_choices=FROZEN)
 
 
+def test_a_locked_take_already_opened_is_not_opened_again_in_a_smaller_portion():
+    open_locked_test(split_takes(generated_takes(), portions=RESERVED), frozen_choices=FROZEN)
+
+    fewer = [t for t in generated_takes() if t.take_id != "l2"]
+    with pytest.raises(LockedTestAlreadyOpened, match="l1"):
+        open_locked_test(split_takes(fewer, portions=RESERVED), frozen_choices=FROZEN)
+
+
+def test_a_method_named_twice_is_rejected():
+    split = split_takes(generated_takes(), portions=RESERVED)
+
+    with pytest.raises(ValueError, match="twice"):
+        open_locked_test(
+            split, frozen_choices=FrozenChoices(methods=("linear", "linear"), record="r.toml")
+        )
+    with pytest.raises(LockedTestClosed):
+        split.locked_test  # noqa: B018
+
+
 def test_a_different_locked_portion_can_still_be_opened():
     open_locked_test(split_takes(generated_takes(), portions=RESERVED), frozen_choices=FROZEN)
 

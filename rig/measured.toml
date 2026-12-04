@@ -1,0 +1,7 @@
+# Numbers measured on the rig (ADR 0003: docs/adr/0003-who-does-what.md).
+#
+# A rig issue ends by committing what it measured here: the ceiling, the
+# repeatability floor, the cube and speaker distances, the sustained limits.
+# Each key lands with the issue that measures it; none is guessed ahead of it.
+# Code reads a key with speaker_correction.rig.read_measured, naming a key in a
+# table with dots (for example "levels.listening_spl_db").

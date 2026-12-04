@@ -37,9 +37,11 @@ From the runner's checkout:
 
 ```sh
 git pull --ff-only
-uv run speaker-correction jobs run-one <name> --device cuda
+uv run speaker-correction jobs run-one <name> --device cpu
 git push origin HEAD:main
 ```
+
+The checkout has PyTorch's CPU build, so `--device cpu` is the device that works today. `--device cuda` works once the CUDA build is installed, which the later issue adds; before that a PyTorch experiment run with it fails.
 
 `jobs run-one` refuses an experiment that already has a result. Otherwise it runs the same command you can type by hand:
 
@@ -53,4 +55,4 @@ On the MacBook, `uv run speaker-correction experiment <name> --device mps` runs 
 
 ## How the result reaches Sandcastle
 
-Sandcastle builds every ticket from `main` and pulls `origin/main` into its checkout at each cycle. `git push origin HEAD:main` puts the result commit there. At the next cycle the planner finds `results/<name>/result.json` in the repository and gives the issue that reads it to an agent. If the push is refused because `main` moved, run `git pull --rebase` and push again. The result commit only adds files under `results/<name>/`, so it rebases cleanly.
+Sandcastle builds every ticket from `main` and pulls `origin/main` into its checkout at each cycle. `git push origin HEAD:main` puts the result commit there. At the next cycle the planner finds `results/<name>/result.json` in the repository and gives the issue that reads it to an agent. A push to `main` does not by itself start a cycle. A Sandcastle with nothing to do waits, and starts a new cycle only when something changes on GitHub: an issue labelled `ready-for-agent` is added or changes, an issue or pull request is closed, `ready-for-human` is removed, or `retry` is added (`.sandcastle/waiting.mts`). So after pushing, comment on the issue that reads the result, for example `gh issue comment <number> --body "Result of experiment <name> is on main."`. That issue is labelled `ready-for-agent`, so the comment changes it and Sandcastle starts a cycle within its look interval. A Sandcastle already running a cycle picks the result up at the next one. If the push is refused because `main` moved, run `git pull --rebase` and push again. The result commit only adds files under `results/<name>/`, so it rebases cleanly.

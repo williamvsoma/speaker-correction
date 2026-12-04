@@ -1,0 +1,10 @@
+# The take manifest (ADR 0004: docs/adr/0004-recordings-and-training-runs.md).
+#
+# Every recorded take, by ID. The recordings themselves are lossless FLAC in
+# ~/data/speaker-correction/ on each machine, outside the repository; each
+# [[take.input]] names its file relative to that folder, with its SHA-256
+# checksum. A take's portion is spelled training, validation or locked_test
+# (05-plan/experiment-design/portions.md).
+#
+# Entries are added by speaker_correction.takes.write_take and read with
+# speaker_correction.takes.load_take; they are not edited by hand.

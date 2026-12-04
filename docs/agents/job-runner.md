@@ -49,9 +49,46 @@ The checkout has PyTorch's CPU build, so `--device cpu` is the device that works
 uv run speaker-correction experiment <name> --device <device>
 ```
 
-That command runs `experiments/<name>/run.py` with `--config experiments/<name>/config.toml`, `--output-dir .runs/<name>` and the device, and collects the result into `results/<name>/`. `--config` and `--output-dir` can be given to the experiment command to run another configuration. When the run finishes, `jobs run-one` commits `results/<name>/result.json` and the plot beside it, and nothing else, as "Result of experiment `<name>`", and prints the commit's hash. If the run fails, it exits with status 1 and commits nothing.
+That command runs `experiments/<name>/run.py` with `--config experiments/<name>/config.toml`, `--output-dir .runs/<name>` and the device, and collects the result into `results/<name>/`. `--config` can be given to the experiment command to run another configuration. With `--output-dir <folder>` the script writes there, and `result.json` and the plot stay there: nothing is collected into `results/<name>/`, so a trial run never passes for the experiment's result. When the run finishes, `jobs run-one` commits `results/<name>/result.json` and the plot beside it, and nothing else, as "Result of experiment `<name>`", and prints the commit's hash. If the run fails, it exits with status 1 and commits nothing.
 
-On the MacBook, `uv run speaker-correction experiment <name> --device mps` runs the same experiment by hand. It collects the result but does not commit it.
+`--device` is `cpu`, `cuda` or `mps`. The command asks PyTorch first and stops with the reason when this machine lacks the device, for example `device 'cuda' is not available: this PyTorch (2.15.0+cpu) was built without CUDA. Available here: cpu`.
+
+## On the MacBook
+
+William can run the same experiment by hand on the MacBook, from the same script and `config.toml` ([ADR 0004](../adr/0004-recordings-and-training-runs.md)). No queue or runner is involved.
+
+Once, in a checkout of the repository:
+
+```sh
+uv sync
+```
+
+To start a run, from anywhere in the checkout:
+
+```sh
+git pull --ff-only
+uv run speaker-correction experiment <name> --device mps
+```
+
+It prints the path of the result when it finishes: `results/<name>/result.json`, with the plot beside it. Add `--output-dir <folder>` to keep the result and plot in that folder instead. The command commits nothing. Committing and pushing the result is up to you.
+
+To stop a run, press Ctrl-C in its terminal. The command says `stopped; no result collected` and the experiment counts as ended. A run stopped or failed leaves no `results/<name>/result.json`.
+
+### Quiet during a collection session
+
+Nothing may train on the MacBook while a take is recorded. A collection session holds the MacBook quiet with a quiet reservation in the checkout:
+
+```sh
+uv run speaker-correction experiment reserve-quiet --session <id>   # before the first take
+uv run speaker-correction experiment release-quiet --session <id>   # when the session ends
+```
+
+- `reserve-quiet` fails while an experiment is running in the checkout. Stop the run (Ctrl-C) and reserve again.
+- While it is held, `experiment <name>` refuses to start and names the session holding it, and so does `jobs run-one`. A launch at the same moment as the reservation either starts first, and the reservation fails, or is refused.
+- The reservation stays until `release-quiet` for the same session. It survives the collection program exiting, crashing or being cancelled, and it never expires. So the collection program releases it however the session ends, and if it could not, release it by hand with the session's id, which the refused launch prints.
+- `release-quiet` is safe to repeat: with nothing held it says `no quiet reservation was held`. Another session's id is refused.
+
+The reservation lives in `.runs/quiet-reservation.json`, which Git ignores. It holds the MacBook checkout quiet only. The desktop's job runner and Sandcastle are paused over SSH, as ADR 0004 says.
 
 ## How the result reaches Sandcastle
 

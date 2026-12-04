@@ -1,0 +1,220 @@
+# Glossary
+
+## Corrector
+
+The whole program that runs on the connected computer in the proof of concept. It takes two channels of music and sends two altered channels to the DAC, the device that turns digital samples into analog audio. It contains the linear filters and neural networks. The [forward model](#forward-model) simulates the speakers and room during training only.
+
+## FIR filter
+
+A filter where each output sample is a weighted sum of a fixed window of input samples:
+
+```
+out[n] = w0·in[n] + w1·in[n-1] + ... + w(N-1)·in[n-N+1]
+```
+
+FIR stands for finite impulse response: feed in a single click and the output is the list of weights, then silence. In machine-learning terms it is a 1-D convolution layer with one kernel, no bias and no activation. It works entirely in the time domain.
+
+## Tap
+
+One of the weights `w0 ... w(N-1)` in an FIR filter. The starting lookback of 500 ms at 48,000 samples per second gives 24,000 taps. This duration reflects how long bass can ring in a domestic room.
+
+## Linear
+
+A system is linear if doubling the input doubles the output, and if playing two sounds together gives the sum of what each gives alone. A linear system can change the level and timing of each frequency. It cannot create frequencies that were not in the input.
+
+Linear effects: frequency response, phase shift, group delay, pre-ringing, reflections, room modes, time-of-flight delay, and interference between two speakers. One FIR filter can describe all of them together.
+
+## Nonlinear
+
+Anything that breaks the rule above.
+
+- **Harmonic distortion:** a 50 Hz tone comes out with some 100 Hz and 150 Hz added.
+- **Intermodulation distortion:** two tones played together produce new tones at their sum and difference frequencies.
+- **Compression:** the speaker gets less efficient as it plays louder, mostly because the voice coil heats up.
+
+In a home system, nearly all of this comes from the speaker drivers. Air and the room are treated as linear at these levels. Any nonlinear behaviour is expected inside each speaker, in its driver, amplifier, limiter or port (A-01).
+
+## Impulse response
+
+What a mic records when the speaker plays a single click. It fully describes the linear behaviour of the path from DAC to mic. The mic signal is the input convolved with the impulse response, so a measured impulse response is an FIR filter that imitates the room.
+
+## Lookback and lookahead
+
+The corrector decides each output sample from a window of input samples.
+
+- **Lookback** is how far into the past the window reaches. It costs compute and memory, but no delay.
+- **Lookahead** is how far into the future it reaches. Files processed ahead of time already contain those samples. In real time, the corrector waits for those samples, which adds latency (D-33).
+
+The two are set independently (D-07).
+
+## Latency
+
+The delay from a sample entering the corrector to its sound leaving the speaker. It is the sum of lookahead, the audio buffer size, and the delay of the DAC. Compute time does not add to it as long as each buffer is finished before the next one is due.
+
+## Minimum phase
+
+A system whose phase follows from its level curve, once any fixed delay is removed. A minimum-phase system can be inverted with no lookahead. Rooms and multi-way speakers can have other phase shifts that need lookahead to correct.
+
+## Phase
+
+The timing of a wave within its cycle, measured in degrees. A shift of 180° moves it by half a cycle. A device can change the phase of some frequencies more than others.
+
+## All-pass filter
+
+A filter that changes [phase](#phase) by frequency while keeping the level of every frequency the same.
+
+## Vertical lobing
+
+Uneven sound level as you move above or below a speaker's axis, the line pointing straight out from it. When the woofer and tweeter are stacked, their sound travels different distances to an off-axis point and can partly cancel near the frequency where the crossover splits the signal between them.
+
+## Pre-ringing
+
+A faint oscillation before a sharp sound. It is a side effect of a filter that uses lookahead to correct phase. It is a linear effect.
+
+## Null
+
+A frequency at which sound cancels at a given spot, usually because a reflection arrives half a period after the direct sound. Sending more power into a null mostly sends more power into the cancellation. Nulls also move when the mic moves.
+
+## Fourier transform
+
+A change of representation from samples in time to levels and phases per frequency. For a block of samples it is exact and reversible. The waveform loss works directly on samples. A masking experiment could analyse short blocks by frequency band. The transform also helps inspect results and speed up FIR filtering.
+
+## Effort penalty
+
+A term in the loss that charges the corrector for the energy of its output. It is how the boost cap works. See [training.md](../03-architecture/training.md).
+
+## Forward model
+
+A simulation of the speakers and room. Given the signal sent to the DAC, it predicts what the mic will record. Route A trains the corrector through this model. The model is used only during training. See [training.md](../03-architecture/training.md).
+
+## TCN
+
+Temporal convolutional network: a stack of 1-D convolution layers with nonlinear activations between them. Dilated kernels let a few layers cover thousands of samples.
+
+## GRU
+
+Gated recurrent unit: a recurrent network that carries a small state vector from sample to sample.
+
+## Superposition
+
+The property of a linear system that the response to two inputs together is the sum of the responses to each alone. For two speakers it means the mic signal with both playing equals the left-only signal plus the right-only signal.
+
+## Sum test
+
+Record left alone, right alone and both together. Add the two aligned solo recordings and compare their sum with the recording of both. A reproducible difference above the noise floor for the three-take comparison calls for the joint module (D-14, D-16). Claude proposes repeating and interleaving the takes and checking timing and capture first. Distortion each speaker makes on its own is already in the solo recordings.
+
+## Shared weights
+
+Both speakers use the same learned numbers in one network. Each speaker's signal and any memory run separately. Errors from both speakers change the same numbers in training (D-30).
+
+## Held-out data
+
+Recordings kept out of training. Validation data helps choose settings and when to stop. The locked test portion is opened once after choices are frozen. It checks positions and kinds of sound kept out of training. The different-day result reflects the goal of correction that holds across days. Report it separately from the same-session result (D-31). See [training.md](../03-architecture/training.md#held-out-data).
+
+## Opposite polarity
+
+One channel carries a copy of the other with every sample's sign reversed. The two would sum to zero if they arrived at the same level and time. Together with solo-channel passages and ordinary stereo, this gives training information about the two speaker paths (D-32).
+
+## Statistical significance
+
+A difference larger than chance variation between recordings would plausibly produce under the test (P-31). A statistically significant gain can still be small.
+
+## Cross-feed
+
+Content from one channel played through the other channel's speaker. It can help cancel bass room modes and may shift a sound's apparent direction.
+
+## Phantom image
+
+The apparent position of a sound created by two speakers. Equal signals arriving together can make the sound seem to come from between them.
+
+## Minimum audible angle
+
+The smallest change in a sound's direction that a listener can detect. It depends on the sound and where it comes from.
+
+## Precedence effect
+
+When similar sounds from different directions arrive close together, the earlier arrival has more influence on where the listener hears the sound. The later arrival can still pull the apparent position towards itself.
+
+## Clock drift
+
+The DAC and the ADC each count samples with their own clock. If the clocks are separate, they tick at slightly different rates, and the played and recorded signals slide apart over time.
+
+## Transfer calibration
+
+Calibrating one mic by comparing it with a calibrated mic at the same spot.
+
+## SPL
+
+Sound pressure level: how loud the sound is at a point, in decibels on an absolute scale.
+
+## Full scale
+
+The largest sample value a digital signal can hold. Anything larger is cut off. With fixed analog gain, full scale sets the loudest sound the system can make.
+
+## True peak
+
+The highest point of the waveform reconstructed from the digital samples. It can fall between samples and exceed the highest stored sample. The playback check compares it with full scale (P-35).
+
+## Headroom
+
+The gap between a signal's peaks and [full scale](#full-scale). Leave enough of it in uncorrected music for the largest boost allowed and for peak growth (P-01, P-40). Claude notes that a filter can also raise peaks by changing timing even if it boosts no frequency (P-36).
+
+## dBFS
+
+Decibels relative to full scale. 0 dBFS is full scale, and every level below it is a negative number. In this project a level in dBFS is an RMS level unless it is called a peak.
+
+## RMS level
+
+A measure of a signal's average power over a stretch of time, as opposed to its highest peak. RMS stands for root mean square: square the samples, average them, take the square root. A steady tone whose peaks touch full scale has an RMS level of −3 dBFS. Music that peaks at full scale usually has an RMS level of about −10 to −20 dBFS.
+
+## Clipping
+
+What happens when a signal asks for more than full scale: every sample beyond it is cut off at the largest value. The flattened peaks add distortion. A rare, short clip is usually hard to hear.
+
+## Limiter
+
+A stage that turns the gain down when the signal gets too loud. A hard ceiling is the simplest form: it cuts every sample off at a fixed value.
+
+## Crossover
+
+The part of a speaker that splits the signal between its drivers, and the frequency where it does so. The Rokit sends sound below 2.6 kHz to the woofer, the large driver, and sound above it to the tweeter, the small driver for high sounds.
+
+## Time constant
+
+How quickly something follows a change. After one time constant it has covered about 63% of the way to its new value, and after three about 95%. A tweeter's voice coil, the wire that carries the signal, has a time constant of roughly a second for heating and cooling.
+
+## Running average
+
+An average that is updated as the signal goes by. The first-order kind used here moves a fixed fraction of the way towards the present value at each sample. Its time constant says how far back it looks. With a time constant of 0.8 s it follows power roughly as a tweeter's coil temperature does.
+
+## Exclusive access
+
+A program opens an audio device so that the operating system refuses every other program that tries to play to it. On macOS this is Core Audio's "hog mode". Windows calls it WASAPI exclusive mode. On Linux, a raw ALSA hardware device works this way.
+
+## Agent
+
+An AI program that operates the computer.
+
+## Remote Control
+
+A Claude Code feature for watching and answering a session from a phone.
+
+## NaN and infinity
+
+Computers store numbers with a few special values. NaN means "not a number". It comes from undefined arithmetic such as dividing zero by zero. Infinity comes from a result too large to store. Any arithmetic with a NaN gives NaN again, so one such value can spread through every later calculation.
+
+## Schroeder frequency
+
+The frequency below which a room's sound is dominated by separate room modes, the standing waves that make some bass notes ring. Above it, so many reflections overlap that the sound field is more even. A common estimate is `2000 × sqrt(T60 / V)`, with `T60` the reverberation time in seconds and `V` the room volume in cubic metres. The reverberation time is how long a sound takes to fade by 60 dB after it stops. For example, a 40 m³ room with a reverberation time of 0.4 s gives about 200 Hz. It can also be measured in the room.
+
+## Equal-loudness contour
+
+A measured curve showing how much sound pressure each frequency needs in order to sound equally loud. The ear is most sensitive around 2 to 5 kHz. The curves change shape with loudness. Standardised as ISO 226.
+
+## Masking
+
+A loud sound can hide a quieter sound close to it in frequency and time. A small playback error may be inaudible during a cymbal crash and audible under a solo flute.
+
+## Repeatability floor
+
+The difference between two recordings of the same signal with nothing changed. It comes from noise and room drift and shows how well the recordings can resolve a change under those conditions.

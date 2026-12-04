@@ -28,7 +28,7 @@
 
 ## Hardware, localisation and masking
 
-For the current design, see D-18 and D-25 in [decisions.md](../04-decisions/decisions.md#agreed) and the BBC finding in the [second pass](cross-feed-localization.md#second-pass).
+For the current design, see D-18 and D-25 in [decisions.md](../docs/adr/decisions.md#agreed) and the BBC finding in the [second pass](cross-feed-localization.md#second-pass).
 
 - [Hardware on hand](hardware-on-hand.md) — **VERIFIED.** The RP5G3 auto-mutes after 30 minutes, the AudioBox Mix knob at Playback removes direct mic monitoring, and macOS drift correction resamples independently clocked audio.
 - [Cross-feed and localisation](cross-feed-localization.md) — **VERIFIED.** Stereo panning and listener tests inform a trial cross-feed cap. **NOT FOUND.** A directly measured threshold for hard-panned leakage in conventional stereo.

@@ -23,7 +23,7 @@ Compare all three setups on the same locked test portion with the same error mea
 | Linear only | improvement | — |
 | Linear + neural | improvement | improvement |
 
-Report all three numbers whatever they turn out to be. Linear plus neural is better if it lowers recorded error on the locked test by a [statistically significant](../02-concepts/glossary.md#statistical-significance) amount compared with linear alone (P-31). The different-day test reflects the goal. Report the same-session result separately (D-31).
+Report all three numbers whatever they turn out to be. Linear plus neural is better if it lowers recorded error on the locked test by a [statistically significant](../GLOSSARY.md#statistical-significance) amount compared with linear alone (P-31). The different-day test reflects the goal. Report the same-session result separately (D-31).
 
 Linear filters handle the linear part of the path (D-17). The hypotheses below test whether a network can help with driver behaviour, adapt to playback level or predict upcoming music.
 

@@ -81,11 +81,11 @@ A change of representation from samples in time to levels and phases per frequen
 
 ## Effort penalty
 
-A term in the loss that charges the corrector for the energy of its output. It is how the boost cap works. See [training.md](../03-architecture/training.md).
+A term in the loss that charges the corrector for the energy of its output. It is how the boost cap works. See [training.md](03-architecture/training.md).
 
 ## Forward model
 
-A simulation of the speakers and room. Given the signal sent to the DAC, it predicts what the mic will record. Route A trains the corrector through this model. The model is used only during training. See [training.md](../03-architecture/training.md).
+A simulation of the speakers and room. Given the signal sent to the DAC, it predicts what the mic will record. Route A trains the corrector through this model. The model is used only during training. See [training.md](03-architecture/training.md).
 
 ## TCN
 
@@ -109,7 +109,7 @@ Both speakers use the same learned numbers in one network. Each speaker's signal
 
 ## Held-out data
 
-Recordings kept out of training. Validation data helps choose settings and when to stop. The locked test portion is opened once after choices are frozen. It checks positions and kinds of sound kept out of training. The different-day result reflects the goal of correction that holds across days. Report it separately from the same-session result (D-31). See [training.md](../03-architecture/training.md#held-out-data).
+Recordings kept out of training. Validation data helps choose settings and when to stop. The locked test portion is opened once after choices are frozen. It checks positions and kinds of sound kept out of training. The different-day result reflects the goal of correction that holds across days. Report it separately from the same-session result (D-31). See [training.md](03-architecture/training.md#held-out-data).
 
 ## Opposite polarity
 

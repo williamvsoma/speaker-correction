@@ -6,7 +6,7 @@ Start with [README.md](README.md): it describes the project and where each file 
 
 ## Checks
 
-Run `npm run check` before committing: the links between the Markdown files, the Sandcastle and dev tests, and the type check. The check on a pull request runs the same command. A change that brings a new kind of check adds it there.
+Run `npm run check` before committing: the links between the Markdown files, the Sandcastle, dev and Python tests (`pytest`), the Python linter (`ruff`), and the type check. The Python side needs `uv`: `uv run --locked` builds the environment from `pyproject.toml` and `uv.lock`. The check on a pull request runs the same command. A change that brings a new kind of check adds it there.
 
 Nothing plays to an audio device from a test, a check or an agent's sandbox. Playback is the owner's to start, within `03-architecture/level-limits.md`.
 

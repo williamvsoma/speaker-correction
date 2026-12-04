@@ -4,11 +4,13 @@
   "scripts": {
     "sandcastle": "tsx .sandcastle/main.mts",
     "check:links": "tsx dev/links.mts",
-    "test": "npm run test:sandcastle && npm run test:dev",
+    "test": "npm run test:sandcastle && npm run test:dev && npm run test:python",
     "test:sandcastle": "vitest run --config .sandcastle/vitest.config.mts",
     "test:dev": "vitest run --config dev/vitest.config.mts",
+    "test:python": "uv run --locked pytest",
+    "lint": "uv run --locked ruff check",
     "typecheck": "tsc -p .sandcastle && tsc -p dev",
-    "check": "npm run check:links && npm test && npm run typecheck"
+    "check": "npm run check:links && npm test && npm run lint && npm run typecheck"
   },
   "devDependencies": {
     "@ai-hero/sandcastle": "^0.18.0",

@@ -1,0 +1,42 @@
+[project]
+name = "speaker-correction"
+version = "0.1.0"
+description = "The offline system: simulator, forward model, linear fit, training, playback pre-check, measurement and analysis (ADR 0001)."
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.2",
+    "scipy>=1.15",
+    "soundfile>=0.13",
+    "torch>=2.7",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.11",
+]
+
+[build-system]
+requires = ["uv_build>=0.8,<0.14"]
+build-backend = "uv_build"
+
+# Linux (the desktop, Sandcastle's sandboxes and the pull request check) has no
+# GPU to use, so it takes PyTorch's CPU-only build: a far smaller download.
+# macOS takes the default build from PyPI.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

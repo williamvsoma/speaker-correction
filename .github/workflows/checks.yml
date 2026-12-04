@@ -1,7 +1,7 @@
 # The one check on every pull request: `npm run check`, which is the links
-# between the Markdown files, the Sandcastle and dev tests, and the type
-# check. A check added to `npm run check` is run here too; add a step above it
-# only for a tool it needs that is not installed here (uv, say).
+# between the Markdown files, the Sandcastle, dev and Python tests, the Python
+# linter and the type check. A check added to `npm run check` is run here too;
+# add a step above it only for a tool it needs that is not installed here.
 #
 # Sandcastle merges an approved pull request once this has passed on the
 # commit to be merged (docs/agents/sandcastle.md).
@@ -41,6 +41,14 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # The offline system's Python package (ADR 0001): `npm run check` runs
+      # its tests and linter with `uv run --locked`, which builds the
+      # environment from pyproject.toml and uv.lock.
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
       - name: Check (npm run check)
         run: npm run check

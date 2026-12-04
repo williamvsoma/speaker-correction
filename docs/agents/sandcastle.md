@@ -50,4 +50,4 @@ A change to the loop's own code (`.sandcastle/*.mts`) takes effect only after a 
 
 ## Checks
 
-`npm run check` is the one check: the links between the Markdown files (`dev/links.mts`), the Sandcastle and dev tests, and the type check. The cloud check runs the same command. A change that brings a new kind of check (the first Python tests, a linter) adds it to `npm run check`.
+`npm run check` is the one check: the links between the Markdown files (`dev/links.mts`), the Sandcastle, dev and Python tests (`uv run pytest`), the Python linter (`uv run ruff check`), and the type check. The cloud check runs the same command. A change that brings a new kind of check (the first Python tests, a linter) adds it to `npm run check`.

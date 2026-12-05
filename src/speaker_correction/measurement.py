@@ -43,6 +43,7 @@ streams released either way.
 """
 
 import math
+import operator
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -397,6 +398,7 @@ def record_take(
     portion: str,
     block_frames: int = 4800,
     capture_frames: int | None = None,
+    stimulus_frames: Mapping[str, tuple[int, int]] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -413,12 +415,17 @@ def record_take(
     clock and the level it was checked at. `position`, `level`, `day`, `stimulus`
     and `portion` go to the manifest as `write_take` takes them.
 
+    `stimulus_frames` names parts of the drive, each `(start, end)` frames into it
+    (the sweep of a sweep take, `sweep_stimulus`); the drive's playback table holds
+    each as `<name>_start_frame` and `<name>_end_frame` on the playback clock.
+
     A take ID already listed, a portion not spelled as the manifest spells it, a
     drive that is not (frames, channels) with at least one frame and exactly the
     device's output channels (no more than `SPEAKERS`), a block size that is not
-    positive, a `capture_frames` given and below 1, or a drive off the 24-bit grid
-    is refused before anything opens; the drive, block size and capture length are
-    refused as `TakeFailed('drive', ...)`. Every other failure raises `TakeFailed`
+    positive, a `capture_frames` given and below 1, a stimulus part not within the
+    drive, or a drive off the 24-bit grid is refused before anything opens; the
+    drive, block size, capture length and parts are refused as
+    `TakeFailed('drive', ...)`. Every other failure raises `TakeFailed`
     after playback is stopped and the inputs released.
     """
     portion = Portion(portion)
@@ -426,6 +433,7 @@ def record_take(
         raise TakeFailed("save", f"{manifest} already lists take {take_id!r}")
     device = session.device
     _check_drive_shape(drive, device.output_channels, block_frames, capture_frames, take_id)
+    parts = _check_stimulus_frames(stimulus_frames, len(drive), take_id)
     try:
         grid = quantize_drive(drive)
     except ValueError as error:
@@ -472,7 +480,7 @@ def record_take(
                     "frames": frames,
                 },
                 inputs=_mic_inputs(capture),
-                drive=_played_drive(grid, played, capture, session, frames),
+                drive=_played_drive(grid, played, capture, session, frames, parts),
                 manifest=manifest,
                 data_folder=data_folder,
             )
@@ -522,6 +530,32 @@ def _check_drive_shape(
         )
 
 
+def _check_stimulus_frames(
+    stimulus_frames: Mapping[str, tuple[int, int]] | None, frames: int, take_id: str
+) -> dict[str, tuple[int, int]]:
+    """Refuse, as `TakeFailed('drive', ...)`, a named part of the drive that is not
+    `(start, end)` whole frames with 0 <= start < end <= the drive's frames, or whose
+    name is not a plain word."""
+    parts: dict[str, tuple[int, int]] = {}
+    for name, span in (stimulus_frames or {}).items():
+        try:
+            start, end = (operator.index(value) for value in span)
+        except (TypeError, ValueError):
+            start = end = None
+        if (
+            not (isinstance(name, str) and name.isidentifier())
+            or start is None
+            or not 0 <= start < end <= frames
+        ):
+            raise TakeFailed(
+                "drive",
+                f"take {take_id!r}: stimulus part {name!r} must be (start, end) frames "
+                f"within the drive's {frames}, not {span!r}",
+            )
+        parts[name] = (start, end)
+    return parts
+
+
 def _mic_inputs(capture: Capture) -> list[MicInput]:
     settings = {item.identity.role: item for item in capture.settings}
     inputs = []
@@ -560,20 +594,25 @@ def _played_drive(
     capture: Capture,
     session: PlaybackSession,
     frames: int,
+    parts: Mapping[str, tuple[int, int]],
 ) -> Drive:
     start = capture.playback
     frames_played = min(len(played), frames)
+    playback: dict[str, Scalar] = {
+        "clock": start.clock,
+        "start_frame": start.frame,
+        "end_frame": start.frame + frames_played,
+        "frames": len(played),
+        "frames_played": frames_played,
+    }
+    for name, (first, end) in parts.items():
+        playback[f"{name}_start_frame"] = start.frame + first
+        playback[f"{name}_end_frame"] = start.frame + end
     return Drive(
         samples=grid,
         sample_rate=session.device.sample_rate,
         routing={SPEAKERS[channel]: channel for channel in range(played.shape[1])},
-        playback={
-            "clock": start.clock,
-            "start_frame": start.frame,
-            "end_frame": start.frame + frames_played,
-            "frames": len(played),
-            "frames_played": frames_played,
-        },
+        playback=playback,
         level=_checked_level(played, session),
     )
 

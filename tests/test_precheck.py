@@ -23,10 +23,21 @@ def tone(peak: float, frames: int = 4800) -> numpy.ndarray:
     return peak * numpy.sin(2 * numpy.pi * 1000 * numpy.arange(frames) / SAMPLE_RATE)
 
 
+def faded(samples: numpy.ndarray, fade: int) -> numpy.ndarray:
+    """Raised-cosine fades in and out. Switching a sound on or off abruptly makes the
+    reconstructed waveform overshoot, as a converter's would; fading keeps it from that."""
+    envelope = numpy.ones(samples.size)
+    ramp = 0.5 - 0.5 * numpy.cos(numpy.pi * numpy.arange(fade) / fade)
+    envelope[:fade] = ramp
+    envelope[samples.size - fade :] = ramp[::-1]
+    return envelope * samples
+
+
 def test_samples_at_full_scale_play():
-    samples = tone(1.0)
-    samples[100] = FULL_SCALE
-    samples[200] = -FULL_SCALE
+    # 48 samples per cycle: the crests fall on samples, so the waveform peaks there too.
+    samples = faded(tone(1.0), 480)
+    assert numpy.max(samples) == FULL_SCALE
+    assert numpy.min(samples) == -FULL_SCALE
 
     verdict = precheck(samples, SAMPLE_RATE)
 
@@ -50,7 +61,7 @@ def test_a_sample_above_full_scale_of_either_sign_is_refused(sign):
     verdict = precheck(samples, SAMPLE_RATE)
 
     assert not verdict.plays
-    [failure] = verdict.failures
+    failure = verdict.failures[0]
     assert failure.limit == "sample peak"
     assert failure.excess_db == pytest.approx(20 * numpy.log10(2.0))
 
@@ -213,7 +224,7 @@ def test_a_signal_above_full_scale_and_the_woofer_fast_limit_fails_both():
 
     limits = {failure.limit for failure in precheck(samples, SAMPLE_RATE).failures}
 
-    assert limits == {"sample peak", "woofer fast average"}
+    assert limits == {"sample peak", "true peak", "woofer fast average"}
 
 
 def high_tone(amplitude: float, frequency: float, seconds: float = 8.0) -> numpy.ndarray:
@@ -272,3 +283,70 @@ def test_a_loud_tone_at_the_crossover_fails_both_bands():
     limits = {failure.limit for failure in precheck(samples, SAMPLE_RATE).failures}
 
     assert limits == {"woofer fast average", "tweeter fast average"}
+
+
+def intersample_burst(amplitude: float, frames: int = 120, fade: int = 24) -> numpy.ndarray:
+    """A short burst at a quarter of the sample rate, its samples 45 degrees off its
+    crests: every stored sample is at most amplitude / sqrt(2), while the reconstructed
+    waveform reaches amplitude halfway between samples. 2.5 ms is too short to load the
+    tweeter's fast average."""
+    n = numpy.arange(frames)
+    burst = faded(amplitude * numpy.sin(numpy.pi / 2 * n + numpy.pi / 4), fade)
+    return numpy.concatenate([numpy.zeros(480), burst, numpy.zeros(480)])
+
+
+def test_samples_below_full_scale_with_a_reconstructed_peak_above_it_are_refused():
+    samples = intersample_burst(1.2)
+    assert numpy.max(numpy.abs(samples)) == pytest.approx(1.2 / math.sqrt(2))
+
+    verdict = precheck(samples, SAMPLE_RATE)
+
+    assert not verdict.plays
+    [failure] = verdict.failures
+    assert failure.limit == "true peak"
+    assert failure.speaker == 0
+    assert failure.excess_db == pytest.approx(20 * math.log10(1.2 / FULL_SCALE), abs=0.01)
+    assert "true peak exceeds its limit by 1.5" in str(verdict)
+
+
+def test_a_reconstructed_peak_below_full_scale_plays():
+    samples = intersample_burst(0.95)
+    assert precheck(samples, SAMPLE_RATE).plays
+
+
+def test_the_true_peak_is_checked_on_each_speaker():
+    quiet = intersample_burst(0.5)
+    loud = intersample_burst(1.1)
+
+    [failure] = precheck(numpy.column_stack([quiet, loud]), SAMPLE_RATE).failures
+
+    assert failure.speaker == 1
+    assert failure.limit == "true peak"
+
+
+def test_a_file_whose_samples_pass_but_whose_waveform_exceeds_full_scale_is_refused(tmp_path):
+    path = tmp_path / "intersample.wav"
+    write_float_file(path, intersample_burst(1.2))
+
+    [failure] = precheck_file(path).failures
+
+    assert failure.limit == "true peak"
+
+
+def test_a_sample_above_full_scale_fails_the_true_peak_too():
+    # The waveform passes through every stored sample, so its peak is at least theirs.
+    samples = tone(0.5)
+    samples[1234] = 2.0
+
+    failures = precheck(samples, SAMPLE_RATE).failures
+
+    assert [failure.limit for failure in failures] == ["sample peak", "true peak"]
+    assert failures[1].excess_db >= failures[0].excess_db
+
+
+def test_the_true_peak_is_checked_before_the_sustained_limits():
+    samples = bass_tone(1.5)
+
+    limits = [failure.limit for failure in precheck(samples, SAMPLE_RATE).failures]
+
+    assert limits == ["sample peak", "true peak", "woofer fast average"]

@@ -226,3 +226,7 @@ The list, kept in the repository, of every recorded take: its file name and chec
 ## Job runner
 
 A small program on the Linux desktop that runs queued training and simulation experiments on the GPU, outside the agents' sandboxes, and commits each result. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md).
+
+## Quiet reservation
+
+What a collection session holds on the MacBook so that nothing trains while a take is recorded. While it is held no experiment starts, and it cannot be taken while one runs. Only the session's own release ends it. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md) and [the job runner doc](docs/agents/job-runner.md#quiet-during-a-collection-session).

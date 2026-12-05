@@ -29,6 +29,8 @@ The filters handle all [linear effects](../GLOSSARY.md#linear) (D-17). These inc
 
 Tune filter length and smoothing on validation data for both systems under the same delay and output limits (P-32). Use the same forward model. Compare with a simple polynomial stage and with the linear filters frozen to see where any gain comes from. Fit the linear-only baseline on its own. Joint training can change the filters to suit the network (P-32).
 
+Claude proposes what smoothing means here: a charge on each tap's square that is zero at the target's moment and grows with the square of the distance from it, to its full size at both ends of the filter. It acts as a soft window. It shortens the filter where length gains little, and so smooths the frequency response, as a shorter window does. The charge is relative to the mic signal's energy, like the regularisation. Both are quadratic, so the fit stays regularised least squares (P-05). The baseline fits every candidate lookback and smoothing afresh and keeps the one with the lowest validation error. Fitted filters cannot be changed in place, so joint training changes only its own copy.
+
 The filter has two lengths, set independently (D-07):
 
 | Length | Purpose | Cost | Starting value |

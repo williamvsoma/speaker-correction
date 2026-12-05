@@ -61,13 +61,25 @@ DATA_ROOT_HELP = (
 )
 
 
+SIMULATE_LOOKAHEAD = 2048
+SIMULATE_LOOKBACK = 2047
+"""The simulate command's short filter, in samples: 4,096 taps, about 85 ms at
+48 kHz, quick to fit on the CPU. The 500 ms starting lookback is
+`fit_linear`'s own default."""
+
+
 def simulate(seed: int, seconds: float, sample_rate: int, effort_lambda: float = 0.0) -> float:
     """Fit a linear corrector to a simulated room on one generated input and return
     its error on another (ADR 0001, P-09), charging `effort_lambda` for drive."""
     room = generate_room(seed=seed, sample_rate=sample_rate)
     frames = round(seconds * sample_rate)
     corrector = fit_linear(
-        room, generate_input(seed=seed + 1, frames=frames), effort_lambda=effort_lambda
+        room,
+        generate_input(seed=seed + 1, frames=frames),
+        lookback_ms=SIMULATE_LOOKBACK * 1000 / sample_rate,
+        lookahead=SIMULATE_LOOKAHEAD,
+        sample_rate_hz=sample_rate,
+        effort_lambda=effort_lambda,
     )
     return held_out_error(room, corrector, generate_input(seed=seed + 2, frames=frames))
 

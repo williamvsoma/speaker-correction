@@ -2,6 +2,7 @@
 
 import importlib.metadata
 
+from speaker_correction.linear_baseline import select_linear_baseline
 from speaker_correction.loss import effort_penalty, erb_weighting, waveform_error
 from speaker_correction.simulation import (
     LinearFilters,
@@ -25,6 +26,7 @@ __all__ = [
     "generate_room",
     "held_out_error",
     "iso226_weighting",
+    "select_linear_baseline",
     "simulate_room",
     "simulated_distortion",
     "waveform_error",

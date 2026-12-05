@@ -108,9 +108,9 @@ def test_changing_the_error_filter_changes_the_fit():
     high_pass = [1.0, -0.95]
     low_pass = [0.5, 0.5]
 
-    flat = fit_linear(room, signal, taps=2, lookahead=0, weighting="none")
-    bright = fit_linear(room, signal, taps=2, lookahead=0, weighting=high_pass)
-    dark = fit_linear(room, signal, taps=2, lookahead=0, weighting=low_pass)
+    flat = fit_linear(room, signal, lookback_ms=1 / 48, lookahead=0, weighting="none")
+    bright = fit_linear(room, signal, lookback_ms=1 / 48, lookahead=0, weighting=high_pass)
+    dark = fit_linear(room, signal, lookback_ms=1 / 48, lookahead=0, weighting=low_pass)
 
     assert not numpy.allclose(flat.taps, bright.taps, rtol=0.05)
     assert not numpy.allclose(bright.taps, dark.taps, rtol=0.05)
@@ -142,7 +142,12 @@ def test_the_fit_minimises_the_scored_error(weighting):
     room = _tiny_room()
     signal = generate_input(seed=6, frames=300)
     corrector = fit_linear(
-        room, signal, taps=12, lookahead=3, regularisation=0.0, weighting=weighting
+        room,
+        signal,
+        lookback_ms=8 / 48,
+        lookahead=3,
+        linear_regularization=0.0,
+        weighting=weighting,
     )
 
     wanted = torch.from_numpy(target(room, signal, corrector.lookahead))
@@ -222,9 +227,9 @@ def test_the_fit_matches_a_dense_reference_solve(
     corrector = fit_linear(
         room,
         signal,
-        taps=taps,
+        lookback_ms=(taps - 1 - lookahead) / 48,
         lookahead=lookahead,
-        regularisation=regularisation,
+        linear_regularization=regularisation,
         weighting=weighting,
     )
 
@@ -384,8 +389,8 @@ def test_a_fit_and_its_score_with_the_erb_bands_are_finite_and_agree():
     fitting = generate_input(seed=1, frames=9_600)
     held_out = generate_input(seed=2, frames=9_600)
 
-    banded = fit_linear(room, fitting, taps=512, lookahead=256, weighting=bands)
-    flat = fit_linear(room, fitting, taps=512, lookahead=256, weighting="none")
+    banded = fit_linear(room, fitting, lookback_ms=255 / 48, lookahead=256, weighting=bands)
+    flat = fit_linear(room, fitting, lookback_ms=255 / 48, lookahead=256, weighting="none")
 
     banded_error = held_out_error(room, banded, held_out, weighting=bands)
     uncorrected = held_out_error(room, no_correction(256), held_out, weighting=bands)
@@ -403,7 +408,7 @@ def test_a_band_weighting_for_another_sample_rate_is_refused():
     signal = generate_input(seed=3, frames=400)
 
     with pytest.raises(ValueError, match="sample rate"):
-        fit_linear(room, signal, taps=4, lookahead=1, weighting=erb_weighting(8_000))
+        fit_linear(room, signal, lookback_ms=2 / 48, lookahead=1, weighting=erb_weighting(8_000))
     with pytest.raises(ValueError, match="sample rate"):
         held_out_error(room, no_correction(1), signal, weighting=erb_weighting(8_000))
 

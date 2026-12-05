@@ -2,7 +2,7 @@
 
 How the Python system hands fitted values to the listening-time corrector in Rust ([ADR 0002](../docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md)). Training and fitting stay in Python. The Rust corrector reads an export and runs exactly what was fitted. Version 1 carries the linear form: the four [linear](../GLOSSARY.md#linear) paths (D-14), their [lookahead and lookback](../GLOSSARY.md#lookback-and-lookahead) (D-07) and each speaker's [time alignment](../GLOSSARY.md#time-alignment) (D-05). It reserves a section for the [residual](../GLOSSARY.md#residual).
 
-The writer and the reference reader are `src/speaker_correction/runtime_export.py`. Its round-trip tests are `tests/test_runtime_export.py`.
+The writer and the reference reader are `src/speaker_correction/runtime_export.py`. Its round-trip tests are `tests/test_runtime_export.py`. The Rust reader is `LinearExport` in `runtime/core/src/export.rs` (see [Reading one in Rust](#reading-one-in-rust)).
 
 ## Making one
 
@@ -96,6 +96,14 @@ It refuses the export, and plays nothing from it, when any of these fails:
 4. `configuration_id` is the identity of `configuration`.
 5. The paths are the four above, in order, each file present, matching its `sha256` and holding `8 * taps` bytes of finite values.
 6. `lookahead` is a whole number from 0 and under the longest path's length, `lookback` agrees with the taps, and `alignment` gives left and right as whole numbers from 0.
+
+## Reading one in Rust
+
+`LinearExport::read(sample_rate, file)` in the Rust core reads an export of the linear form for a runtime running at `sample_rate` Hz. `file` gives a file of the export by name (`export.json`, then the four tap files), or `None` when it is missing; the core reads no folder itself, so the layer around it decides where an export lives. It is asked only for the names above.
+
+It makes every check of the list before it builds anything, and adds the runtime's own: the export's `sample_rate` must be the rate the runtime runs at, and each tap must stay finite once rounded to a 32-bit float. A refusal (`ExportRefused`) says which check failed (`Refusal`: format, version, sample rate, residual, configuration, path, coefficients or timing) and what was found. An export of kind `corrector` is refused.
+
+What it read is visible to the caller before and while the filters run: `configuration_id()` (recomputed from the configuration, as Python's canonical JSON), each path's `sha256()` (recomputed from its file), `sample_rate()`, `lookahead()`, `lookback()`, `alignment()`, `delays()` and `latency()`, the lookahead plus the larger alignment in samples. `filters()` builds the four paths, each tap rounded once to float32, with the export's lookahead and alignment, as `LinearFilters`. The test that loads a generated export and matches Python's output sample for sample is [runtime/reference/export-linear/](reference/export-linear/README.md).
 
 ## Versions
 

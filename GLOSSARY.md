@@ -107,6 +107,10 @@ Record left alone, right alone and both together. Add the two aligned solo recor
 
 Both speakers use the same learned numbers in one network. Each speaker's signal and any memory run separately. Errors from both speakers change the same numbers in training (D-30).
 
+## Residual
+
+The neural stage of the corrector. It takes a speaker's signal after the linear filters, cross-feed included, and gives a small correction that is added to that signal (D-14). One residual with [shared weights](#shared-weights) serves both speakers. Training starts it at zero correction, so the corrector starts exactly at the linear fit (P-05). See [training.md](03-architecture/training.md#training-procedure-for-route-a-p-05).
+
 ## Held-out data
 
 Recordings kept out of training. Validation data helps choose settings and when to stop. The locked test portion is opened once after choices are frozen. It checks positions and kinds of sound kept out of training. The different-day result reflects the goal of correction that holds across days. Report it separately from the same-session result (D-31). See [training.md](03-architecture/training.md#held-out-data).

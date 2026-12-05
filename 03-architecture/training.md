@@ -238,6 +238,8 @@ Tune the linear filters' length and smoothing on validation data for both system
 
 William notes that improving the linear part helps both systems. Claude distinguishes improving how the filters are fitted from reusing fitted weights. Joint training can fit filters that work well with the network and differ from the best filters on their own. Train the linear-only baseline separately, on its own (P-32).
 
+`speaker_correction.joint_training` builds steps 3 and 4. `initialize_corrector(linear_filters, residual=...)` takes a trainable copy of the regularised least-squares filters and their alignment, sets a copy of the [residual](../GLOSSARY.md#residual) to give no correction, and proves on probe noise that the correction is exactly zero, so the corrector's drive equals `apply_linear`'s sample for sample. `build_residual(kind, seed=...)` is the one factory for neural candidates (D-13): a small TCN and the polynomial stage of P-32 to start; later candidates are added to it. `apply_corrector` passes each speaker's full linear drive, cross-feed included, through the one residual as its own sequence (D-30), and adds the correction. `train_corrector(corrector, forward_model, x, target, steps=..., seed=..., objective=...)` updates both parts with Adam on the configured waveform error and effort penalty, through the frozen forward model at the target's positions. With a cross-feed cap, the shared projection follows every linear update. Training scores only its own input; validation and the locked test have their own entry points (D-31).
+
 ## Training data
 
 - Takes with left alone, right alone and both together, for the acoustic sum test (D-16). Measure digital cross-feed separately (D-18).

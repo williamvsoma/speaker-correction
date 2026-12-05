@@ -275,3 +275,20 @@ def test_a_run_without_updates_records_no_training_step():
     run = train_corrector(start, FORWARD_MODEL, TRAINING_INPUT, _target(), steps=0, seed=0)
     assert run.profile.seconds_per_training_step is None
     assert run.profile.seconds_per_pass > 0
+
+
+def test_a_run_trains_on_the_device_it_is_given_and_returns_to_the_cpu():
+    # The job runner passes its device on; the CPU is the one every check has.
+    _, start = _start(SHORT_CONTEXTS[0])
+    default = train_corrector(start, FORWARD_MODEL, TRAINING_INPUT, _target(), steps=2, seed=0)
+    on_cpu = train_corrector(
+        start, FORWARD_MODEL, TRAINING_INPUT, _target(), steps=2, seed=0, device="cpu"
+    )
+    assert on_cpu.losses == default.losses
+    assert on_cpu.profile.device.startswith("cpu")
+    # The trained corrector comes back on the CPU, where apply_corrector reads it.
+    assert all(p.device.type == "cpu" for p in on_cpu.corrector.parameters())
+    numpy.testing.assert_array_equal(
+        apply_corrector(TRAINING_INPUT, on_cpu.corrector),
+        apply_corrector(TRAINING_INPUT, default.corrector),
+    )

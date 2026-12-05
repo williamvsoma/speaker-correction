@@ -110,7 +110,7 @@ def running_power(drives: torch.Tensor, sample_rate: float, time_constant_s: flo
     if frames == 0:
         return drives.clone()
     fraction = -math.expm1(-1 / (time_constant_s * sample_rate))
-    decay = torch.arange(frames, dtype=drives.dtype) * math.log1p(-fraction)
+    decay = torch.arange(frames, dtype=drives.dtype, device=drives.device) * math.log1p(-fraction)
     response = fraction * torch.exp(decay)
     size = scipy.fft.next_fast_len(2 * frames - 1, real=True)
     average = torch.fft.irfft(
@@ -585,6 +585,7 @@ def train_corrector(
     cross_feed_tolerance: float = CROSS_FEED_TOLERANCE,
     profile_repeats: int | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    device: str | torch.device = "cpu",
 ) -> TrainingRun:
     """Train a copy of `corrector`, its linear filters, speaker gains and
     residual together (D-04), for `steps` updates through the frozen `forward_model` on the
@@ -614,6 +615,12 @@ def train_corrector(
     training input's length at the corrector's sample rate, with
     `profile_repeats` timed passes (`PROFILE_REPEATS` unless given). Compute
     is recorded, not checked: no run is refused or cut short for it.
+
+    The run, and its profile, are on `device` (`"cpu"` unless given; the job
+    runner passes its own): the corrector's copy, the input and the targets
+    are moved there, and the trained corrector comes back on the CPU, where
+    `apply_corrector` reads it. Everything is in float64, which the CPU and
+    CUDA take and Apple's `mps` does not.
 
     Training scores only the training input; validation and the locked test
     are scored by their own entry points (D-31).
@@ -650,9 +657,10 @@ def train_corrector(
                 f"the starting cross paths exceed the cap by {start:.3g}: fit the start "
                 "with the same cross-feed cap and tolerance"
             )
-    trained = copy.deepcopy(corrector)
-    inputs = torch.from_numpy(x.copy())
-    targets = {p: torch.from_numpy(numpy.array(target.at(p))) for p in positions}
+    device = torch.device(device)
+    trained = copy.deepcopy(corrector).to(device)
+    inputs = torch.from_numpy(x.copy()).to(device)
+    targets = {p: torch.from_numpy(numpy.array(target.at(p))).to(device) for p in positions}
 
     def loss() -> torch.Tensor:
         drives = trained(inputs)
@@ -687,8 +695,10 @@ def train_corrector(
         sample_rate=int(trained.sample_rate),
         frames=x.shape[1],
         repeats=PROFILE_REPEATS if profile_repeats is None else profile_repeats,
+        device=str(device),
         clock=clock,
     )
+    trained = trained.to("cpu")
     profile = dataclasses.replace(
         profile,
         seconds_per_training_step=statistics.median(step_seconds) if step_seconds else None,

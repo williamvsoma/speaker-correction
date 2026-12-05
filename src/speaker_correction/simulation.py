@@ -17,9 +17,21 @@ into the two speaker drives, and the target is each channel delayed by its own
 travel time plus the common lookahead, summed (P-33). `simulate_room`,
 `target`, `fit_linear` and `held_out_error` take a pair of rooms, left then
 right, for two speakers and one room for one speaker.
+
+The listening volume holds several mic positions (D-06). A room per position
+is a mapping from position ID to that position's room, or pair of rooms: one
+linear impulse response per speaker and position (training.md, What the model
+does and does not learn). `simulate_room` and `target` then give one signal per
+requested position, by ID. `fit_linear` fits one set of filters to the
+requested positions, minimising the mean over positions of each position's
+`waveform_error`, and `held_out_error_by_position` scores the same filters at
+any position of the volume, fitted or not (Q-04). `generate_listening_volume`
+generates such a volume, with the centre of the volume as the reference for
+time alignment.
 """
 
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy
@@ -49,8 +61,12 @@ SPEED_OF_SOUND = 343.0
 class Room:
     """A simulated linear path from the DAC to the mic.
 
-    `travel_delay` is the first arrival, in samples: where the direct sound sits
-    in `impulse_response`, and the delay the target allows for it.
+    `travel_delay` is the delay the target allows for the travel time, in
+    samples. For one position it is the first arrival, where the direct sound
+    sits in `impulse_response`. In a listening volume it is the travel time to
+    the reference position, the centre of the volume, so every position is
+    aligned to the same time; a position nearer or farther hears the direct
+    sound earlier or later.
     """
 
     impulse_response: numpy.ndarray
@@ -158,6 +174,147 @@ def _two_rooms(rooms: Sequence[Room]) -> tuple[Room, Room]:
     return rooms[0], rooms[1]
 
 
+Volume = Mapping[str, "Room | Sequence[Room]"]
+"""A listening volume: each mic position's ID mapped to its room, for one
+speaker, or its pair of rooms, the left speaker's then the right's."""
+
+
+def _positions(
+    volume: "Room | Sequence[Room] | Volume", positions: Sequence[str] | None
+) -> "dict[str, Room | tuple[Room, Room]] | None":
+    """The requested positions of `volume` and their rooms, in the order
+    requested (every position, in the volume's order, by default). None when
+    `volume` is the room(s) of one position, with no position IDs."""
+    if not isinstance(volume, Mapping):
+        if positions is not None:
+            raise ValueError(
+                "position IDs need the rooms by position: a mapping from position ID to its room(s)"
+            )
+        return None
+    if not volume:
+        raise ValueError("the listening volume holds no position")
+    placed: dict[str, Room | tuple[Room, Room]] = {
+        position: rooms if isinstance(rooms, Room) else _two_rooms(rooms)
+        for position, rooms in volume.items()
+    }
+    if len({isinstance(rooms, Room) for rooms in placed.values()}) > 1:
+        raise ValueError(
+            "every position must hold the same speakers: one room each, or a pair each"
+        )
+    rates = {
+        (rooms if isinstance(rooms, Room) else rooms[0]).sample_rate for rooms in placed.values()
+    }
+    if len(rates) > 1:
+        raise ValueError(f"the positions' sample rates differ: {sorted(rates)} Hz")
+    chosen = list(placed) if positions is None else list(positions)
+    if not chosen:
+        raise ValueError("no position is requested")
+    if len(set(chosen)) != len(chosen):
+        raise ValueError(f"a position is requested twice: {chosen}")
+    for position in chosen:
+        if position not in placed:
+            raise ValueError(f"unknown position {position!r}: the volume holds {list(placed)}")
+    return {position: placed[position] for position in chosen}
+
+
+CUBE_POSITIONS: dict[str, tuple[float, float, float]] = {
+    "centre": (0.0, 0.0, 0.0),
+    **{
+        f"corner{'+' if x > 0 else '-'}{'+' if y > 0 else '-'}{'+' if z > 0 else '-'}": (x, y, z)
+        for x in (0.15, -0.15)
+        for y in (0.15, -0.15)
+        for z in (0.15, -0.15)
+    },
+}
+"""The nine training positions of measurement.md: the centre and the eight
+corners of a 30 cm cube around it, in metres. x points from the listener to
+the speakers, y to the left and z up. A corner's ID gives the signs of its x,
+y and z: `corner+-+` is in front, to the right and above."""
+
+
+def generate_listening_volume(
+    seed: int,
+    positions: Mapping[str, Sequence[float]] = CUBE_POSITIONS,
+    speakers: int = 1,
+    sample_rate: int = SAMPLE_RATE,
+    length_s: float = 0.1,
+    reflections: int = 12,
+) -> "dict[str, Room | tuple[Room, Room]]":
+    """Generate a listening volume from a seed: one room per speaker and
+    position, for `positions` given as (x, y, z) in metres from the centre of
+    the volume (as `CUBE_POSITIONS`).
+
+    The speakers stand 1.5 to 3 m in front of the centre: one straight ahead,
+    or two 30° to the left and right. Each speaker has `reflections` image
+    sources farther away in seeded directions, each of either sign, and one
+    room mode between 40 and 120 Hz whose level varies across the volume as a
+    plane standing wave. At each position the direct sound and every
+    reflection arrive after their own distance (to the nearest sample) and
+    fall with it, so the positions agree in the bass and differ where a
+    centimetre matters. Every position's `travel_delay` is the centre's: the
+    centre is the reference for time alignment (measurement.md, Positions).
+    """
+    if speakers not in (1, 2):
+        raise ValueError(f"a listening volume has one or two speakers, not {speakers}")
+    rng = numpy.random.default_rng(seed)
+    frames = round(length_s * sample_rate)
+    distance = rng.uniform(1.5, 3.0)
+    angles = (0.0,) if speakers == 1 else (math.radians(30.0), math.radians(-30.0))
+    farthest = 0.8 * length_s * SPEED_OF_SOUND
+    if farthest <= 1.2 * distance:
+        raise ValueError(f"a response of {length_s} s is too short for the reflections")
+    places = {
+        position: numpy.asarray(place, dtype=numpy.float64) for position, place in positions.items()
+    }
+    for position, place in places.items():
+        if place.shape != (3,) or not numpy.all(numpy.isfinite(place)):
+            raise ValueError(f"position {position!r} must be three finite coordinates in metres")
+        if numpy.linalg.norm(place) >= 0.5 * distance:
+            raise ValueError(f"position {position!r} is too far from the centre of the volume")
+
+    def delay(metres: numpy.ndarray) -> numpy.ndarray:
+        return numpy.rint(metres / SPEED_OF_SOUND * sample_rate).astype(int)
+
+    by_speaker = []
+    for angle in angles:
+        source = distance * numpy.array([math.cos(angle), math.sin(angle), 0.0])
+        directions = rng.normal(size=(reflections, 3))
+        directions /= numpy.linalg.norm(directions, axis=1, keepdims=True)
+        images = rng.uniform(1.2 * distance, farthest, size=(reflections, 1)) * directions
+        signs = rng.choice([-1.0, 1.0], size=reflections)
+        reflectances = rng.uniform(0.3, 0.8, size=reflections)
+        mode_hz = rng.uniform(40.0, 120.0)
+        mode_direction = rng.normal(size=3)
+        mode_direction /= numpy.linalg.norm(mode_direction)
+        mode_phase = rng.uniform(0.0, 2.0 * numpy.pi)
+        travel_delay = int(delay(numpy.array(distance)))
+        rooms = {}
+        for position, place in places.items():
+            response = numpy.zeros(frames)
+            direct = numpy.linalg.norm(source - place)
+            arrival = int(delay(numpy.array(direct)))
+            response[arrival] = distance / direct
+            spread = numpy.linalg.norm(images - place, axis=1)
+            gains = signs * reflectances * distance / spread
+            numpy.add.at(response, delay(spread), gains)
+            after = numpy.arange(frames - arrival) / sample_rate
+            shape = numpy.cos(
+                2 * numpy.pi * mode_hz / SPEED_OF_SOUND * mode_direction @ place + mode_phase
+            )
+            decay_s = length_s / 4
+            response[arrival:] += (
+                0.02
+                * shape
+                * numpy.sin(2 * numpy.pi * mode_hz * after)
+                * numpy.exp(-after / decay_s)
+            )
+            rooms[position] = Room(response, travel_delay, sample_rate)
+        by_speaker.append(rooms)
+    if speakers == 1:
+        return dict(by_speaker[0])
+    return {position: (by_speaker[0][position], by_speaker[1][position]) for position in places}
+
+
 def generate_room(
     seed: int,
     sample_rate: int = SAMPLE_RATE,
@@ -225,9 +382,10 @@ class SpeakerDistortion:
 
 def simulate_room(
     u: numpy.ndarray,
-    room: Room | Sequence[Room],
+    room: "Room | Sequence[Room] | Volume",
     speaker_distortion: SpeakerDistortion | Sequence[SpeakerDistortion | None] | None = None,
-) -> numpy.ndarray:
+    positions: Sequence[str] | None = None,
+) -> "numpy.ndarray | dict[str, numpy.ndarray]":
     """The simulated mic signal for the drive `u`: the speaker's distortion, then
     the linear room (P-03's order: driver model, then room impulse response).
 
@@ -238,7 +396,18 @@ def simulate_room(
     right speakers' rooms and `speaker_distortion` one distortion (or None) per
     speaker. Each speaker is simulated on its own, and the mic signal is the sum
     of the two: the room is linear and the speakers are independent.
+
+    For a listening volume, `room` maps each position ID to that position's
+    room(s), one impulse response per speaker and position. It gives one mic
+    signal per position in `positions` (every position by default), by ID in
+    the order requested. Each speaker keeps its distortion at every position.
     """
+    volume = _positions(room, positions)
+    if volume is not None:
+        return {
+            position: simulate_room(u, rooms, speaker_distortion)
+            for position, rooms in volume.items()
+        }
     if isinstance(room, Room):
         u = numpy.asarray(u, dtype=numpy.float64)
         if speaker_distortion is None:
@@ -283,12 +452,23 @@ def generate_stereo_input(seed: int, frames: int, rms: float = 0.1) -> numpy.nda
     return numpy.random.default_rng(seed).normal(scale=rms, size=(2, frames))
 
 
-def target(room: Room | Sequence[Room], signal: numpy.ndarray, lookahead: int) -> numpy.ndarray:
+def target(
+    room: "Room | Sequence[Room] | Volume",
+    signal: numpy.ndarray,
+    lookahead: int,
+    positions: Sequence[str] | None = None,
+) -> "numpy.ndarray | dict[str, numpy.ndarray]":
     """The input delayed by the room's travel time plus the lookahead.
 
     For two rooms and two channels (2, frames): each channel delayed by its own
     speaker's travel time plus the common lookahead, then summed, since the one
-    mic hears both speakers (P-33, with the calibration constant at 1)."""
+    mic hears both speakers (P-33, with the calibration constant at 1).
+
+    For a listening volume: the target at each position in `positions` (every
+    position by default), by ID, from that position's rooms' travel delays."""
+    volume = _positions(room, positions)
+    if volume is not None:
+        return {position: target(rooms, signal, lookahead) for position, rooms in volume.items()}
     if not isinstance(room, Room):
         rooms = _two_rooms(room)
         left, right = _two_channels(signal, "the input")
@@ -312,7 +492,7 @@ def _check_target_reaches(room: Room, signal: numpy.ndarray, lookahead: int) -> 
 
 
 def fit_linear(
-    room: Room | Sequence[Room],
+    room: "Room | Sequence[Room] | Volume",
     signal: numpy.ndarray,
     taps: int = 4096,
     lookahead: int = 2048,
@@ -320,6 +500,7 @@ def fit_linear(
     weighting: Weighting = "none",
     effort_lambda: float = 0.0,
     effort_filter: Weighting = "none",
+    positions: Sequence[str] | None = None,
 ) -> "LinearCorrector | LinearFilters":
     """Fit a FIR corrector by regularised least squares on one input.
 
@@ -349,13 +530,24 @@ def fit_linear(
     four paths. One mic hears each input's two paths only as their sum, so the
     error alone leaves the split between them open; the regularisation, which
     must be above 0, picks the split that uses the least filter energy.
+
+    Given a listening volume (position IDs mapped to each position's room or
+    pair of rooms), it fits one set of filters to the positions in `positions`
+    (every position by default): it minimises the mean over those positions of
+    each position's `waveform_error` against its own target (a band weighting
+    normalised to that position's target), plus the effort penalty of the one
+    drive. Where the positions disagree the fit settles between them
+    (training.md, Loss). The regularisation is relative to the mean over
+    positions of the weighted mic energy.
     """
     effort_lambda = check_effort_lambda(effort_lambda)
     if not 0 <= lookahead < taps:
         raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
-    stereo = not isinstance(room, Room)
+    volume = _positions(room, positions)
+    placed = [room] if volume is None else list(volume.values())
+    stereo = not isinstance(placed[0], Room)
     if stereo:
-        rooms = _two_rooms(room)
+        by_position = [_two_rooms(rooms) for rooms in placed]
         signal = _two_channels(signal, "a stereo fitting signal")
         if not regularisation > 0:
             raise ValueError(
@@ -363,19 +555,17 @@ def fit_linear(
                 "the split between each input's two paths open"
             )
     else:
-        rooms = (room,)
+        by_position = [(rooms,) for rooms in placed]
         signal = numpy.asarray(signal, dtype=numpy.float64)
     frames = signal.shape[-1]
     if frames < taps:
         raise ValueError(
             f"a fitting signal of {frames} samples is shorter than the filter ({taps} taps)"
         )
-    for own_room in rooms:
-        _check_target_reaches(own_room, signal, lookahead)
-    _check_sample_rate(rooms[0], weighting)
-    wanted = target(room, signal, lookahead)
-    filters, gains = error_bank(weighting, wanted)
-    active = gains > 0
+    for rooms in by_position:
+        for own_room in rooms:
+            _check_target_reaches(own_room, signal, lookahead)
+    _check_sample_rate(by_position[0][0], weighting)
     try:
         error_filter(effort_filter)
     except ValueError as problem:
@@ -385,24 +575,36 @@ def fit_linear(
         # In the order of PATHS: which input each filter takes, and the speaker
         # whose room carries it to the mic.
         feeds = numpy.array([0, 1, 0, 1])
-        speakers = (rooms[0], rooms[1], rooms[1], rooms[0])
+        paths_to = [0, 1, 1, 0]
         # The left drive is fed by left to left and right to left, the right
         # drive by the other two.
         drives = numpy.array([[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 0.0]])
     else:
         inputs = signal[None, :]
         feeds = numpy.array([0])
-        speakers = (room,)
+        paths_to = [0]
         drives = numpy.ones((1, 1))
-    # Each term's response from each filter's output to what it scores: the room
-    # then an error filter, or the effort filter into the drives that filter feeds.
-    scored = [
-        [scipy.signal.fftconvolve(band, speaker.impulse_response) for speaker in speakers]
-        for band in filters[active]
-    ]
+    # Each term's response from each filter's output to what it scores: at each
+    # position the room then an error filter, or the effort filter into the
+    # drives that filter feeds. Each position's terms carry 1 / positions of
+    # its error's gains, so the error terms sum to the mean of position errors.
+    scored = []
+    gain_parts = []
+    target_parts = []
+    for place, rooms in zip(placed, by_position, strict=True):
+        wanted = target(place, signal, lookahead)
+        filters, gains = error_bank(weighting, wanted)
+        active = gains > 0
+        speakers = [rooms[speaker] for speaker in paths_to]
+        scored += [
+            [scipy.signal.fftconvolve(band, speaker.impulse_response) for speaker in speakers]
+            for band in filters[active]
+        ]
+        gain_parts.append(gains[active] / len(placed))
+        target_parts.append(split_into_bands(wanted, filters[active]))
     responses = _stack_padded(scored)
-    response_gains = gains[active]
-    targets = split_into_bands(wanted, filters[active])
+    response_gains = numpy.concatenate(gain_parts)
+    targets = numpy.concatenate(target_parts)
     if effort_lambda > 0:
         effort_taps = error_filter(effort_filter)
         charged = drives[:, :, None] * effort_taps
@@ -458,9 +660,10 @@ def _solve_valid_least_squares(
     X_tP] holds side by side the convolution matrices of each filter's input
     through its response, cut to the signal's length: the samples the error and
     the effort penalty count. g_t is the term's gain and `targets[t]` its target
-    (zero for a drive). The first `scored` terms are the error filters; E = mean_p
-    sum_(t < scored) g_t |X_tp|², the weighted mic energy (of the one path, for one
-    filter). With the gains of `loss.error_bank` and the effort λ over the drive
+    (zero for a drive). The first `scored` terms are the error filters, at each
+    mic position in turn; E = mean_p sum_(t < scored) g_t |X_tp|², the weighted
+    mic energy (of the one path, for one filter, and averaged over positions by
+    their gains). With the gains of `loss.error_bank` and the effort λ over the drive
     samples counted, this is the gradient of waveform error plus effort penalty.
     Gives the filters (P, taps).
 
@@ -574,17 +777,27 @@ def _block_circulant_inverse(cross: numpy.ndarray, taps: int, damping: float):
 
 
 def held_out_error(
-    room: Room | Sequence[Room],
+    room: "Room | Sequence[Room] | Volume",
     corrector: "LinearCorrector | LinearFilters",
     signal: numpy.ndarray,
     weighting: Weighting = "none",
+    positions: Sequence[str] | None = None,
 ) -> float:
     """The `waveform_error` of the corrected mic signal against the target, on an
     input that was not used to fit the corrector. With `weighting="none"` it is
     the mean squared sample error.
 
     For two rooms, `corrector` is the four `LinearFilters` and `signal` two
-    channels (2, frames); the mic signal sums the two linear speakers."""
+    channels (2, frames); the mic signal sums the two linear speakers.
+
+    For a listening volume it is the mean over `positions` (every position by
+    default) of the errors `held_out_error_by_position` gives: the objective
+    `fit_linear` minimises, on another input."""
+    if isinstance(room, Mapping):
+        errors = held_out_error_by_position(room, corrector, signal, weighting, positions)
+        return float(numpy.mean(list(errors.values())))
+    if positions is not None:
+        _positions(room, positions)
     if isinstance(room, Room):
         if not isinstance(corrector, LinearCorrector):
             raise ValueError("one room takes one LinearCorrector")
@@ -602,3 +815,25 @@ def held_out_error(
     _check_sample_rate(rooms[0], weighting)
     recorded = simulate_room(drive, room)
     return waveform_error(recorded, target(room, signal, corrector.lookahead), weighting)
+
+
+def held_out_error_by_position(
+    volume: Volume,
+    corrector: "LinearCorrector | LinearFilters",
+    signal: numpy.ndarray,
+    weighting: Weighting = "none",
+    positions: Sequence[str] | None = None,
+) -> dict[str, float]:
+    """The `held_out_error` of one corrector at each position in `positions`
+    (every position of the volume by default), by position ID: each position's
+    corrected mic signal against its own target, as `waveform_error_by_position`
+    scores them. A position kept out of the fit is scored as one fitted to, so
+    the same filters can be checked between the fitted points and just outside
+    the volume (Q-04)."""
+    chosen = _positions(volume, positions)
+    if chosen is None:
+        raise ValueError("give the rooms by position: a mapping from position ID to its room(s)")
+    return {
+        position: held_out_error(rooms, corrector, signal, weighting)
+        for position, rooms in chosen.items()
+    }

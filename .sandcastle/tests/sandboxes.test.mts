@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { macMounts, numericThreads, setUpSandboxes } from "../sandboxes.mts";
+import { macMounts, numericThreads, sandboxOptions, setUpSandboxes } from "../sandboxes.mts";
 
 test("a sandbox installs the Rust that the Rust workspace names, once the project has one", () => {
   const commands = setUpSandboxes().installHooks.sandbox.onSandboxReady.map((hook) => hook.command);
@@ -28,5 +28,5 @@ test("on macOS a sandbox can write Claude Code's working directory", () => {
 
 test("a sandbox's numeric libraries use two threads per process, so checks side by side do not starve each other", () => {
   expect(numericThreads).toEqual({ OMP_NUM_THREADS: "2", OPENBLAS_NUM_THREADS: "2", MKL_NUM_THREADS: "2" });
-  expect(setUpSandboxes().sandbox().env).toMatchObject(numericThreads);
+  expect(sandboxOptions().env).toEqual(numericThreads);
 });

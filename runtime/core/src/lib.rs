@@ -11,9 +11,11 @@
 extern crate alloc;
 
 mod fir;
+mod linear;
 mod stereo;
 
 pub use fir::Fir;
+pub use linear::LinearFilters;
 pub use stereo::{LinearPaths, StereoFir};
 
 /// Bypass: the corrector switched out. The output is the input, sample for

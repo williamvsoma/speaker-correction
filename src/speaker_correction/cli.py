@@ -35,10 +35,13 @@ speaker-correction simulate [--effort-lambda <λ>]
 
 speaker-correction runtime-reference [--output-dir <folder>]
     Write the reference files the Rust corrector is tested against (ADR 0002)
-    into runtime/reference/linear/ of this checkout, or into --output-dir: one
-    folder per fixture (left_to_left, right_to_right, left_to_right,
-    right_to_left, combined), each with a fixed generated stereo input, its four-path filter,
-    the Python system's output and their metadata.
+    into runtime/reference/ of this checkout, or into --output-dir. linear/
+    holds one folder per fixture (left_to_left, right_to_right, left_to_right,
+    right_to_left, combined), each with a fixed generated stereo input, its
+    four-path filter, the Python system's output and their metadata. timing/
+    holds one folder per timing case (zero_lookahead, left_delayed,
+    right_delayed): the same files, with the lookahead and the time alignment
+    applied.
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -74,6 +77,7 @@ from speaker_correction.runtime_export import (
     read_runtime_export,
 )
 from speaker_correction.runtime_reference import FOLDER, write_reference
+from speaker_correction.runtime_timing import write_timing_reference
 from speaker_correction.simulation import (
     PATHS,
     SAMPLE_RATE,
@@ -183,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
         help="write the reference files the Rust corrector is tested against",
     )
     reference_parser.add_argument(
-        "--output-dir", type=Path, help=f"default {FOLDER}/ of this checkout"
+        "--output-dir", type=Path, help=f"default {FOLDER.parent}/ of this checkout"
     )
 
     export_parser = commands.add_parser(
@@ -223,8 +227,11 @@ def main(argv: list[str] | None = None) -> int:
         return export_runtime(fit, folder)
 
     if arguments.command == "runtime-reference":
-        folder = arguments.output_dir or _root() / FOLDER
-        for path in write_reference(folder):
+        folder = arguments.output_dir or _root() / FOLDER.parent
+        for path in [
+            *write_reference(folder / "linear"),
+            *write_timing_reference(folder / "timing"),
+        ]:
             print(f"written: {path}")
         return 0
 

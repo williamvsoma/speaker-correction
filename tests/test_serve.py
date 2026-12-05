@@ -86,6 +86,8 @@ def declare(root: Path, name: str, script: str = SERIAL) -> None:
     (folder / "job.toml").write_text("queued = true\n")
     run_git(root, "add", f"experiments/{name}")
     run_git(root, "commit", "--quiet", "-m", f"Queue {name}")
+    # A declaration reaches the runner through the tracked branch, as on main.
+    run_git(root, "push", "--quiet", "origin", "main")
 
 
 class Serving:
@@ -316,4 +318,54 @@ def test_serving_waits_while_quiet_is_reserved(host, serving):
     release(host, "session-1")
     runner.until(complete(host, "first"), "the job runs once quiet is released")
     runner.close()
+
+
+def test_a_job_refused_for_quiet_taken_as_it_launches_stays_pending(host, serving, monkeypatch):
+    from speaker_correction import jobs
+    from speaker_correction.quiet import release, reserve
+
+    declare(host, "first")
+    taken: list[bool] = []
+
+    def pending_then_reserve(root):
+        found = pending_jobs(root)
+        if found and not taken:
+            # A collection session reserves quiet just as the job launches.
+            reserve(root, "session-1")
+            taken.append(True)
+        return found
+
+    monkeypatch.setattr(jobs, "pending_jobs", pending_then_reserve)
+    runner = serving(host)
+    runner.until(
+        lambda: any("first stays pending" in m for m in runner.messages),
+        "the refused job is left pending",
+    )
+
+    assert {job.name: job.state for job in declared_jobs(host)}["first"] == "pending"
+    assert not any(m.startswith("failed first") for m in runner.messages)
+    assert not (host / ".runs" / "failed" / "first.json").exists()
+
+    release(host, "session-1")
+    runner.until(complete(host, "first"), "the job runs once quiet is released")
+    runner.close()
+    assert log_of(host) == ["start first", "end first"]
+
+
+def test_a_local_commit_that_is_not_a_result_is_never_pushed(host, origin, serving):
+    declare(host, "first")
+    (host / "notes.txt").write_text("a hand edit\n")
+    run_git(host, "add", "notes.txt")
+    run_git(host, "commit", "--quiet", "-m", "Hand edit")
+
+    runner = serving(host)
+    runner.until(complete(host, "first"), "the job completes")
+    runner.until(
+        lambda: any("Hand edit" in m and "pushes nothing" in m for m in runner.messages),
+        "the runner says which commit blocks the push",
+    )
+    runner.close()
+
+    assert "notes.txt" not in files_on(origin)
+    assert "results/first/result.json" not in files_on(origin)
 

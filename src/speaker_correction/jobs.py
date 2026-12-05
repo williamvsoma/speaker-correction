@@ -36,6 +36,19 @@ class JobFailed(RuntimeError):
     """The job did not finish with a result, so nothing was committed."""
 
 
+class JobDeferred(JobFailed):
+    """A collection session reserved quiet as the job launched, so it did not
+    start. It is not recorded as failed: the job stays pending."""
+
+
+def _quiet_held(root: Path) -> bool:
+    try:
+        return holder(root) is not None
+    except QuietRefused:
+        # An unreadable reservation also keeps every experiment from starting.
+        return True
+
+
 def experiment_command(name: str, device: str) -> list[str]:
     """The command the runner dispatches, the same one William can type."""
     return ["uv", "run", "speaker-correction", "experiment", name, "--device", device]
@@ -73,11 +86,21 @@ def _run_owned(name: str, device: str, root: Path) -> str:
 
     try:
         status = _dispatch(experiment_command(name, device), root)
+        if status != 0 and _quiet_held(root):
+            # The experiment refuses to start once a collection session holds
+            # quiet, which it may have taken after the runner last looked. Such
+            # a run is not a failure: the job stays pending.
+            raise JobDeferred(
+                f"quiet was reserved as {name} launched, so it did not start; "
+                f"{name} stays pending"
+            )
         if status != 0 or not result.is_file():
             raise JobFailed(
                 f"experiment {name!r} did not finish (status {status}); no result committed"
             )
         commit = _commit_result(name, root)
+    except JobDeferred:
+        raise
     except JobFailed as error:
         record_failure(root, name, str(error))
         raise
@@ -175,6 +198,8 @@ def serve(
             owner.running(name)
             try:
                 commit = _run_owned(name, device, root)
+            except JobDeferred as error:
+                log(str(error))
             except JobFailed as error:
                 log(f"failed {name}: {error}")
             else:
@@ -210,14 +235,43 @@ def _update(root: Path, remote: str, branch: str, log: Callable[[str], None]) ->
 
 
 def _publish(root: Path, remote: str, branch: str, log: Callable[[str], None]) -> None:
-    """Push the result commits the remote branch lacks."""
+    """Push the result commits the remote branch lacks.
+
+    Only result commits are pushed: when any commit the remote branch lacks is
+    a merge or changes a path outside `results/`, nothing is pushed and the
+    first such commit is named, for the owner to deal with by hand.
+    """
     try:
-        if _git(root, "rev-list", "--count", f"{remote}/{branch}..HEAD") == "0":
+        lacking = _git(root, "rev-list", "--reverse", f"{remote}/{branch}..HEAD").split()
+        if not lacking:
             return
+        for commit in lacking:
+            blocking = _not_a_result(root, commit)
+            if blocking:
+                subject = _git(root, "log", "-1", "--format=%h %s", commit)
+                log(
+                    f"commit {subject} {blocking}, so the runner pushes nothing; "
+                    f"push or drop it by hand"
+                )
+                return
         _git(root, "push", "--quiet", remote, f"HEAD:refs/heads/{branch}")
     except JobFailed as error:
         # The commit stays here; the next update rebases it and pushes again.
         log(f"could not push the results yet: {error}")
+
+
+def _not_a_result(root: Path, commit: str) -> str:
+    """Why `commit` is not a result commit, or "" when it changes only `results/`."""
+    parents = _git(root, "rev-list", "--parents", "-n", "1", commit).split()[1:]
+    if len(parents) > 1:
+        return "is a merge"
+    paths = _git(
+        root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", commit
+    ).split("\0")
+    outside = [path for path in paths if path and not path.startswith("results/")]
+    if outside:
+        return f"changes {outside[0]}, outside results/"
+    return ""
 
 
 def _print(message: str) -> None:

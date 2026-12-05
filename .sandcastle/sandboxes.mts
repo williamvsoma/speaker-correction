@@ -59,6 +59,18 @@ export const sandboxOptions = () => ({
   mounts: CLAUDE_TMPDIR ? macMounts(join(import.meta.dirname, ".."), CLAUDE_TMPDIR) : [],
 });
 
+// Installs the Rust a ticket's checkout names. Where the host has a rustup of
+// its own on the PATH (the desktop), the sandbox runs that one, and its folder
+// is read-only there. A rustup that sees a newer rustup updates itself after
+// installing a toolchain, cannot write its own folder, and fails the whole
+// setup: "Read-only file system ... .cargo/bin/updtest". So it is told not to,
+// in the sandbox's private settings, before the checkout's script runs. That
+// covers branches whose script is from before it said so itself.
+export const installRust =
+  "if [ -f runtime/install-rust.sh ]; then " +
+  "if command -v rustup >/dev/null 2>&1; then rustup set auto-self-update disable; fi; " +
+  "sh runtime/install-rust.sh; fi";
+
 export const setUpSandboxes = () => {
   const sandbox = () => nativeSandbox(sandboxOptions());
 
@@ -75,7 +87,7 @@ export const setUpSandboxes = () => {
       onSandboxReady: [
         { command: "npm install" },
         { command: "if [ -f pyproject.toml ]; then rm -rf .venv && uv sync; fi" },
-        { command: "if [ -f runtime/install-rust.sh ]; then sh runtime/install-rust.sh; fi" },
+        { command: installRust },
       ],
     },
   };

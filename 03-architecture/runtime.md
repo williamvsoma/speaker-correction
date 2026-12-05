@@ -78,7 +78,7 @@ William asked how to prevent an accidental full-scale signal. These are the guar
 1. **Gain setting (agreed, D-27).** At the fixed gain, digital full scale is itself the hard ceiling. The converter cannot output more. William will set it at a reasonable level and notes it will still be quite loud.
 2. **Only the corrector plays to the interface (agreed, D-28).** See [On the computer](#on-the-computer). If the corrector crashes, the interface receives silence.
 3. **Output check (agreed, P-22).** Explained below.
-4. **Checked test signals (agreed, P-22).** Measurement signals are generated at fixed levels. Their peak is checked before they play.
+4. **Checked test signals (agreed, P-22).** Measurement signals are generated at fixed levels. Their peak is checked before they play. Every generator goes through `fixed_level.prepare_test_signal`: it sets each speaker's channel to the requested [RMS level](../GLOSSARY.md#rms-level) and runs the [pre-check](level-limits.md#the-check) on exactly those samples, from the playback history; a refused signal comes back as `SignalRefused`, naming each limit and its excess. Nothing is clipped to make a signal pass.
 
 A separate software ceiling below full scale is rejected (R-17). If a lower ceiling were needed, turning the gain down does the same job more robustly. A muted start with fade-in is not a guard: with exclusive access a crash already gives silence, and a short fade at start only avoids a click when the corrector starts in the middle of music.
 

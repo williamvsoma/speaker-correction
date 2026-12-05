@@ -37,6 +37,7 @@ from speaker_correction.measurement import (
     xlr_setup,
     xlr_with_level_guard_setup,
 )
+from speaker_correction.playback import PlaybackSession
 
 # The inputs as the rig has them, before a take gives them roles.
 UMIK = InputIdentity(role="umik", device=UMIK_1, channel=0, mic="", clock=UMIK_1)
@@ -71,7 +72,7 @@ def signal(frames: int = 2400) -> np.ndarray:
 def test_two_mics_are_requested_in_one_take_at_48_khz_with_drift_correction_and_monitoring_off():
     device = rig(UMIK, BOX_1, BOX_2)
 
-    play_and_capture(signal(), device=device, setup=two_mic_setup())
+    play_and_capture(signal(), session=PlaybackSession(device), setup=two_mic_setup())
 
     assert device.log[0] == Opened(
         requests=(
@@ -89,7 +90,9 @@ def test_two_mics_are_requested_in_one_take_at_48_khz_with_drift_correction_and_
 def test_two_mic_capture_keeps_each_identity_native_samples_status_and_playback_start():
     device = rig(UMIK, BOX_1, BOX_2, playback_frame=37)
 
-    capture = play_and_capture(signal(), device=device, setup=two_mic_setup(), block_frames=1000)
+    capture = play_and_capture(
+        signal(), session=PlaybackSession(device), setup=two_mic_setup(), block_frames=1000
+    )
 
     measurement = capture.recording(MEASUREMENT)
     timing = capture.recording(TIMING)
@@ -120,7 +123,7 @@ def test_capture_on_the_playback_clock_that_began_after_playback_says_so():
     )
     device.read_block(TIMING, 100)  # the AudioBox clock moves on before this take
 
-    capture = play_and_capture(signal(), device=device, setup=two_mic_setup())
+    capture = play_and_capture(signal(), session=PlaybackSession(device), setup=two_mic_setup())
 
     timing = capture.recording(TIMING)
     assert timing.start_frame == 100
@@ -136,7 +139,9 @@ def test_an_interrupted_input_keeps_its_status_apart_from_the_other():
         output_channels=2,
     )
 
-    capture = play_and_capture(signal(), device=device, setup=two_mic_setup(), block_frames=1000)
+    capture = play_and_capture(
+        signal(), session=PlaybackSession(device), setup=two_mic_setup(), block_frames=1000
+    )
 
     assert capture.interrupted
     assert capture.recording(TIMING).status == CaptureStatus(interrupted=True, reason="unplugged")
@@ -148,7 +153,7 @@ def test_a_missing_timing_mic_fails_the_two_mic_setup_and_nothing_plays():
     device = rig(UMIK)
 
     with pytest.raises(CaptureSetupError, match="two-mic.*timing"):
-        play_and_capture(signal(), device=device, setup=two_mic_setup())
+        play_and_capture(signal(), session=PlaybackSession(device), setup=two_mic_setup())
 
     assert device.played == ()
     assert not any(isinstance(entry, (Played, Captured)) for entry in device.log)
@@ -174,7 +179,7 @@ def test_an_unverified_or_wrong_setting_fails_setup_and_nothing_plays(settings, 
     device = rig(UMIK, BOX_1, **settings)
 
     with pytest.raises(CaptureSetupError, match=message):
-        play_and_capture(signal(), device=device, setup=two_mic_setup())
+        play_and_capture(signal(), session=PlaybackSession(device), setup=two_mic_setup())
 
     assert device.played == ()
 
@@ -230,7 +235,7 @@ def test_an_input_the_device_does_not_open_as_asked_fails_setup(change, message)
 def test_the_umik_only_setup_captures_the_umik_alone():
     device = rig(UMIK, BOX_1)
 
-    capture = play_and_capture(signal(), device=device, setup=umik_only_setup())
+    capture = play_and_capture(signal(), session=PlaybackSession(device), setup=umik_only_setup())
 
     assert device.log[0] == Opened(
         requests=(InputRequest(role=MEASUREMENT, device=UMIK_1, channel=0, mic="UMIK-1"),),
@@ -258,7 +263,7 @@ def test_the_umik_only_setup_does_not_need_the_audiobox_inputs():
 def test_interface_only_setups_capture_one_audiobox_input_on_the_playback_clock(setup, role, mic):
     device = rig(BOX_1, BOX_2, playback_frame=12)
 
-    capture = play_and_capture(signal(), device=device, setup=setup)
+    capture = play_and_capture(signal(), session=PlaybackSession(device), setup=setup)
 
     (recording,) = capture.recordings
     assert recording.identity == InputIdentity(role, AUDIOBOX, 1, mic, AUDIOBOX)
@@ -271,7 +276,9 @@ def test_the_xlr_fallback_with_level_guard_keeps_both_roles_apart():
     device = rig(UMIK, BOX_1, BOX_2, playback_frame=5)
     setup = xlr_with_level_guard_setup(channel=1)
 
-    capture = play_and_capture(signal(), device=device, setup=setup, block_frames=700)
+    capture = play_and_capture(
+        signal(), session=PlaybackSession(device), setup=setup, block_frames=700
+    )
 
     assert device.log[0] == Opened(
         requests=(

@@ -1,9 +1,11 @@
 """The measurement program: plays a signal and captures the mic inputs.
 
 The device always comes from the caller (`audio_device.AudioDevice`); nothing
-here opens one. In the Linux check it is `FakeAudioDevice`. Checking the signal
-before it plays (P-27) is the playback function's, a later issue: here the
-samples go to the device as given.
+here opens one. In the Linux check it is `FakeAudioDevice`. A take plays through
+the caller's `playback.PlaybackSession` on that device: the signal goes through
+the pre-check before it plays (P-27, `playback.play_checked`), a refused one
+raises `PlaybackRefused` with nothing played, and the session's playback history
+carries the take on to the next and adds the frames played when one is cut short.
 
 A take captures the inputs its `CaptureSetup` names, each under its role:
 
@@ -52,6 +54,7 @@ from speaker_correction.audio_device import (
     InputRequest,
     InputSettings,
 )
+from speaker_correction.playback import PlaybackSession
 
 UMIK_1_MIC = "UMIK-1"
 M7 = "PreSonus M7"
@@ -241,22 +244,27 @@ class Capture:
 def play_and_capture(
     signal: np.ndarray,
     *,
-    device: AudioDevice,
+    session: PlaybackSession,
     setup: CaptureSetup,
     block_frames: int = 4800,
     capture_frames: int | None = None,
 ) -> Capture:
-    """Open the inputs of `setup` on `device`, then play `signal`, (frames,
-    channels), and capture every input.
+    """Open the inputs of `setup` on the session's device, then play `signal`,
+    (frames, channels), through the pre-check (`PlaybackSession.play_checked`),
+    and capture every input.
 
-    Setup is checked before anything plays (`open_capture`). Each input is read
-    in turn, `block_frames` at a time, until `capture_frames` (normally the
-    signal's length) are captured or an input reports an interruption.
-    Playback is then stopped.
+    Setup is checked before anything plays (`open_capture`). A signal the
+    pre-check refuses raises `PlaybackRefused`, and no frame of it plays. Each
+    input is read in turn, `block_frames` at a time, until `capture_frames`
+    (normally the signal's length) are captured or an input reports an
+    interruption.
+    Playback is then stopped, and the session adds the frames captured (or more,
+    if its clock says more went out) to its playback history.
     """
     if block_frames <= 0:
         raise ValueError(f"block_frames must be positive, not {block_frames}")
     total = len(signal) if capture_frames is None else capture_frames
+    device = session.device
     settings = open_capture(device, setup)
     roles = setup.roles
     identities = {item.identity.role: item.identity for item in settings}
@@ -264,9 +272,9 @@ def play_and_capture(
     starts: dict[str, int | None] = dict.fromkeys(roles)
     statuses = dict.fromkeys(roles, CaptureStatus())
 
-    playback = device.play(signal)
+    playback = session.play_checked(signal)
+    done = 0
     try:
-        done = 0
         while done < total and not any(s.interrupted for s in statuses.values()):
             frames = min(block_frames, total - done)
             for role in roles:
@@ -279,7 +287,7 @@ def play_and_capture(
                     break
             done += frames
     finally:
-        device.stop()
+        session.stop(frames_played=done)
 
     recordings = []
     for role in roles:

@@ -451,9 +451,13 @@ def record_take(
     With a `guard` (`level_guard.arm_unattended` or `arm_pilot`), the UMIK-1 is
     checked block by block while the drive plays (`play_and_capture`). A level
     outside a bound stops playback and raises `TakeFailed('stopped', ...)` carrying
-    the fault. A completed take's capture table records the guard
-    (`LevelGuard.manifest_entries`): its mode, ceiling, calibration constant and,
-    for a pilot take, the quiet bound and who approved it.
+    the fault. A guard armed for another `position`, or for other speakers than the
+    drive's channels carrying signal (`LevelGuard.admit`), refuses the take with
+    `TakeFailed('guard', ...)` before anything opens. A completed take's capture
+    table records the guard (`LevelGuard.manifest_entries`): its mode, ceiling,
+    calibration constant, the stimulus kind, speakers and position it was armed for
+    with the applied range's bounds and takes, and, for a pilot take, the quiet
+    bound and who approved it.
     """
     portion = Portion(portion)
     if take_listed(take_id, manifest=manifest):
@@ -465,6 +469,11 @@ def record_take(
     except ValueError as error:
         raise TakeFailed("drive", f"take {take_id!r}: {error}") from error
     played = grid / DRIVE_FULL_SCALE
+    if guard is not None:
+        try:
+            guard.admit(played, position)
+        except GuardRefused as error:
+            raise TakeFailed("guard", f"take {take_id!r}: nothing played: {error}") from error
 
     try:
         try:

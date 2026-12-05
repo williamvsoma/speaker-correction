@@ -42,6 +42,11 @@ A guard is armed in one of two modes:
   committed. The bound and its approval go into the take's manifest entry
   (`LevelGuard.manifest_entries`).
 
+A guard keeps the stimulus kind, speakers and position it was armed for, and
+`LevelGuard.admit` refuses a take at another position or a drive whose channels
+carrying signal are not those speakers; `measurement.record_take` asks it before
+anything opens.
+
 Either mode refuses a ceiling less than 3 dB below the mic's own full scale, where a
 level over it could clip instead of being read.
 
@@ -323,7 +328,10 @@ class LevelGuard:
     """An armed guard: the ceiling and expected range it holds a take to.
 
     `latency_frames` is the device's play-to-capture latency at the take's rate, as
-    the adapter reports it. Build one with `arm_unattended` or `arm_pilot`."""
+    the adapter reports it. `stimulus`, `speakers` and `position` are the take it was
+    armed for: always for an unattended guard, and for a pilot guard given them; a
+    pilot guard without them is `None` in all three. `admit` holds a take to them.
+    Build one with `arm_unattended` or `arm_pilot`."""
 
     mode: Literal["unattended", "pilot"]
     ceiling_db_spl_peak: float
@@ -331,6 +339,41 @@ class LevelGuard:
     sensitivity: Sensitivity
     latency_frames: int
     pilot: PilotBound | None = None
+    stimulus: str | None = None
+    speakers: str | None = None
+    position: str | None = None
+
+    def admit(self, drive: np.ndarray, position: str) -> None:
+        """Refuse, with `GuardRefused`, a take at another `position` than the guard was
+        armed for, or a `drive` ((frames, channels), channel 0 the left speaker and 1
+        the right) whose channels carrying signal are not the armed speakers: `left`
+        is channel 0 with signal and channel 1 all zeros, `right` the reverse, `both`
+        both with signal. A guard armed for no take admits any."""
+        if self.position is not None and position != self.position:
+            raise GuardRefused(
+                f"the guard was armed for position {self.position}, not {position}"
+            )
+        if self.speakers is None:
+            return
+        drive = np.asarray(drive)
+        if drive.ndim != 2:
+            raise GuardRefused(f"the guard takes a (frames, channels) drive, not {drive.shape}")
+        sounding = [
+            channel < drive.shape[1] and bool(np.any(drive[:, channel] != 0))
+            for channel in (0, 1)
+        ]
+        armed = {"left": [True, False], "right": [False, True], "both": [True, True]}
+        if sounding != armed[self.speakers]:
+            carries = {
+                (True, False): "only the left speaker",
+                (False, True): "only the right speaker",
+                (True, True): "both speakers",
+                (False, False): "no speaker",
+            }[tuple(sounding)]
+            raise GuardRefused(
+                f"the guard was armed for {self.speakers} but the drive carries signal "
+                f"on {carries}"
+            )
 
     def manifest_entries(self) -> dict[str, str | int | float | bool]:
         """What the take's manifest entry records of the guard (its capture table)."""
@@ -346,9 +389,16 @@ class LevelGuard:
         if self.pilot is not None:
             entries["level_guard_quiet_bound_db_spl_peak"] = self.pilot.db_spl_peak
             entries["level_guard_quiet_bound_approved_by"] = self.pilot.approved_by
+        if self.stimulus is not None:
+            entries["level_guard_stimulus"] = self.stimulus
+        if self.speakers is not None:
+            entries["level_guard_speakers"] = self.speakers
+        if self.position is not None:
+            entries["level_guard_position"] = self.position
         if self.expected is not None:
             entries["level_guard_gain_low_db"] = self.expected.gain_low_db
             entries["level_guard_gain_high_db"] = self.expected.gain_high_db
+            entries["level_guard_range_takes"] = ", ".join(self.expected.takes)
         return entries
 
     def watch(self, drive: np.ndarray, sample_rate: int, *, role: str) -> "GuardWatch":
@@ -467,7 +517,8 @@ def arm_unattended(
     sensitivity = verified_sensitivity(calibration, measured=measured)
     if not sensitivity.committed:
         raise GuardRefused(f"an unattended take needs {SENSITIVITY_KEY} committed in {measured}")
-    return _guard("unattended", ceiling, expected, sensitivity, latency_frames, None)
+    take = (stimulus, speakers, position)
+    return _guard("unattended", ceiling, expected, sensitivity, latency_frames, None, take)
 
 
 def arm_pilot(
@@ -486,7 +537,8 @@ def arm_pilot(
     Raises `GuardRefused` without an approved bound (a number and who approved it) or
     without a verified sensitivity (`verified_sensitivity`). The ceiling is the bound,
     or `playback.ceiling_db_spl_peak` where committed and lower. Given the stimulus,
-    speakers and position, a matching committed expected range is applied too."""
+    speakers and position, a matching committed expected range is applied too, and the
+    guard is armed for that take (`LevelGuard.admit`)."""
     if bound is None or not isinstance(bound, PilotBound):
         raise GuardRefused("a pilot take needs a temporary quiet bound William approved")
     if not (isinstance(bound.approved_by, str) and bound.approved_by.strip()):
@@ -504,17 +556,27 @@ def arm_pilot(
     if _finite(committed):
         ceiling = min(ceiling, float(committed))
     expected = None
+    take = (None, None, None)
     if stimulus is not None and speakers is not None and position is not None:
+        if stimulus not in STIMULUS_KINDS:
+            raise GuardRefused(
+                f"the guard takes a take of {', '.join(STIMULUS_KINDS)}, not {stimulus!r}"
+            )
+        if speakers not in SPEAKER_CHOICES:
+            raise GuardRefused(
+                f"speakers is one of {', '.join(SPEAKER_CHOICES)}, not {speakers!r}"
+            )
+        take = (stimulus, speakers, position)
         try:
             read_measured(RANGES_KEY, measured)
         except MissingMeasurement:
             pass
         else:
             expected = expected_range(stimulus, speakers, position, measured=measured)
-    return _guard("pilot", ceiling, expected, sensitivity, latency_frames, bound)
+    return _guard("pilot", ceiling, expected, sensitivity, latency_frames, bound, take)
 
 
-def _guard(mode, ceiling, expected, sensitivity, latency_frames, pilot) -> LevelGuard:
+def _guard(mode, ceiling, expected, sensitivity, latency_frames, pilot, take) -> LevelGuard:
     if not _finite(ceiling):
         raise GuardRefused(f"the ceiling must be a number of dB SPL peak, not {ceiling!r}")
     top = sensitivity.full_scale_db_spl_peak - CEILING_MARGIN_DB
@@ -535,6 +597,9 @@ def _guard(mode, ceiling, expected, sensitivity, latency_frames, pilot) -> Level
         sensitivity=sensitivity,
         latency_frames=latency_frames,
         pilot=pilot,
+        stimulus=take[0],
+        speakers=take[1],
+        position=take[2],
     )
 
 

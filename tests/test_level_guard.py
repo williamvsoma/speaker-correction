@@ -232,13 +232,15 @@ class Rig:
         fields.update(overrides)
         return arm_unattended(**fields)
 
-    def record(self, fake, signal, guard, take_id="t0001", block_frames=2400, setup=None):
+    def record(
+        self, fake, signal, guard, take_id="t0001", block_frames=2400, setup=None, position="T0"
+    ):
         return record_take(
             signal,
             take_id=take_id,
             session=PlaybackSession(fake, limits=STARTING_SUSTAINED_LIMITS, clock=lambda: 0.0),
             setup=setup or two_mic_setup(),
-            position="T0",
+            position=position,
             level="quiet",
             day="2026-12-05",
             stimulus="noise-left-seed1",
@@ -302,6 +304,10 @@ def test_an_in_range_take_plays_to_the_end_and_records_the_guard(rig):
     assert capture["level_guard_k_pa_per_fs_source"] == "calibration.k_pa_per_fs"
     assert capture["level_guard_umik_serial"] == SERIAL
     assert (capture["level_guard_gain_low_db"], capture["level_guard_gain_high_db"]) == (LOW, HIGH)
+    assert capture["level_guard_stimulus"] == "noise"
+    assert capture["level_guard_speakers"] == "left"
+    assert capture["level_guard_position"] == "T0"
+    assert capture["level_guard_range_takes"] == "commission-capture, commission-repeat"
 
 
 # Above the ceiling
@@ -598,6 +604,59 @@ def test_a_drive_whose_loudest_second_could_reach_the_ceiling_is_not_admitted(ri
     assert "lower level" in str(failed.value)
     assert fake.played == ()
     assert not any(isinstance(entry, Opened | Played) for entry in fake.log)
+
+
+def nothing_opened_or_played(fake):
+    assert fake.played == ()
+    assert not any(isinstance(entry, Opened | Played) for entry in fake.log)
+
+
+def test_a_guard_armed_for_another_position_refuses_the_take(rig):
+    signal = drive()
+    fake = device(codes(pressure(signal)))
+    guard = rig.unattended()  # armed for noise on the left at T0
+
+    with pytest.raises(TakeFailed) as failed:
+        rig.record(fake, signal, guard, position="T5")
+
+    assert failed.value.stage == "guard"
+    assert "T5" in str(failed.value) and "T0" in str(failed.value)
+    nothing_opened_or_played(fake)
+    assert not manifest_entry_exists(rig, "t0001")
+
+
+@pytest.mark.parametrize("channels", ["right", "both"])
+def test_a_guard_armed_for_other_speakers_refuses_the_drive(rig, channels):
+    left = drive()
+    if channels == "right":
+        signal = left[:, ::-1].copy()
+    else:
+        signal = np.repeat(left[:, :1], 2, axis=1)
+    fake = device(codes(pressure(left)))
+    guard = rig.unattended()  # armed for the left speaker
+
+    with pytest.raises(TakeFailed) as failed:
+        rig.record(fake, signal, guard)
+
+    assert failed.value.stage == "guard"
+    assert "left" in str(failed.value)
+    nothing_opened_or_played(fake)
+    assert not manifest_entry_exists(rig, "t0001")
+
+
+def test_a_pilot_guard_applying_a_range_is_tied_to_its_take(rig):
+    signal = drive()
+    guard = pilot(
+        rig, PilotBound(90.0, "William"), stimulus="noise", speakers="left", position="T0"
+    )
+    assert (guard.stimulus, guard.speakers, guard.position) == ("noise", "left", "T0")
+    fake = device(codes(pressure(signal)))
+
+    with pytest.raises(TakeFailed) as failed:
+        rig.record(fake, signal, guard, position="T1")
+
+    assert failed.value.stage == "guard"
+    nothing_opened_or_played(fake)
 
 
 def test_a_setup_without_the_umik_1_is_not_guarded(rig):

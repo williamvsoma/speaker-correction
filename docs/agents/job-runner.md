@@ -2,7 +2,7 @@
 
 The [job runner](../../GLOSSARY.md#job-runner) runs experiments on the Linux desktop's GPU, outside Sandcastle's sandboxes, and commits each result ([ADR 0004](../adr/0004-recordings-and-training-runs.md)). An agent's issue writes the experiment and proves it on a tiny CPU run. The runner runs it for real and commits the result file that a later issue reads.
 
-This first version runs one experiment you name. Serving a queue comes later.
+It runs one experiment you name, and lists the experiments queued for it. Serving the queue by itself comes later.
 
 ## An experiment
 
@@ -13,7 +13,82 @@ An experiment is a folder `experiments/<name>/` holding:
 
 The script writes into the output folder a `result.json` that is a JSON object with at least `name` (the experiment's name) and `metrics` (an object). It may also write a plot, `plot.png` or `plot.svg`. Anything else it writes, such as a checkpoint, stays in the output folder (`.runs/<name>/` by default, which Git ignores).
 
-An experiment is **pending** while `results/<name>/result.json` does not exist. That file is the completion file. It is written only when the script exits with status 0 and leaves a complete `result.json`. A failed, killed or incomplete run leaves no completion file and makes no commit.
+`results/<name>/result.json` is the completion file. It is written only when the script exits with status 0 and leaves a complete `result.json`. A failed, killed or incomplete run leaves no completion file and makes no commit.
+
+## Queueing an experiment
+
+An experiment is queued by a third file beside the other two, `experiments/<name>/job.toml`, its queue declaration. It holds one key, an explicit boolean:
+
+```toml
+queued = true
+```
+
+The job's name is the folder's name; the file does not repeat it. `queued = false` declares the experiment but keeps it out of the queue. A merged `job.toml` is all it takes to queue an experiment: no second issue is needed for the run ([the ticket-breakdown prompt](ticket-breakdown-prompt.md), "An experiment is three issues").
+
+Each declared job is in one state:
+
+- **pending**: `queued = true` and `results/<name>/result.json` is not committed;
+- **complete**: `results/<name>/result.json` is committed;
+- **not queued**: `queued = false`;
+- **invalid**: the file is not valid TOML, lacks `queued`, gives it a value that is not `true` or `false`, or has any other key; or `run.py` or `config.toml` is missing; or a result file is there but not committed. `jobs run-one` refuses to launch an invalid job.
+
+An experiment folder without `job.toml` is not in the queue. From anywhere in the checkout:
+
+```sh
+uv run speaker-correction jobs list
+```
+
+prints every declared job in name order with its state, and the reason for an invalid one. It exits with status 1 if any job is invalid. The jobs are found in name order from the folders, so the same checkout always gives the same pending work.
+
+### A minimal generated-data entry
+
+An experiment on generated data needs no recording, so its queue entry is part of the issue that writes it. `experiments/fit-noise/`:
+
+`job.toml`
+
+```toml
+queued = true
+```
+
+`config.toml`
+
+```toml
+taps = 64
+samples = 480000
+steps = 2000
+seed = 1
+```
+
+`run.py`
+
+```python
+import argparse, json, pathlib, tomllib
+
+import torch
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--config", required=True)
+parser.add_argument("--output-dir", required=True)
+parser.add_argument("--device", required=True)  # cpu, cuda or mps
+arguments = parser.parse_args()
+config = tomllib.loads(pathlib.Path(arguments.config).read_text())
+device = torch.device(arguments.device)
+
+generator = torch.Generator().manual_seed(config["seed"])
+noise = torch.randn(config["samples"], generator=generator).to(device)
+# ... fit a model to the generated signal on `device` for config["steps"] steps ...
+error_db = -40.0  # the held-out error the fit reached
+
+output = pathlib.Path(arguments.output_dir)
+output.mkdir(parents=True, exist_ok=True)
+(output / "result.json").write_text(
+    json.dumps({"name": "fit-noise", "metrics": {"error_db": error_db}})
+)
+```
+
+### How a script accepts the CPU for its tests
+
+The script never chooses its device itself: it takes `--device` and puts every tensor and model on `torch.device(arguments.device)`. The job runner passes the device it runs on. The issue's test runs the same `run.py` with `--device cpu` and a tiny configuration it writes to a temporary folder (a few hundred samples, a few steps), with `--output-dir` in that folder too, and checks the `result.json` it leaves. Sandboxes and the pull request check have no GPU, and the run takes seconds. Nothing in the script may assume CUDA (`.cuda()`, `device="cuda"`) or a size only the full configuration has. The full configuration stays in `config.toml` for the runner.
 
 ## One-time setup on the desktop
 
@@ -43,7 +118,7 @@ git push origin HEAD:main
 
 The checkout has PyTorch's CPU build, so `--device cpu` is the device that works today. `--device cuda` works once the CUDA build is installed, which the later issue adds; before that a PyTorch experiment run with it fails.
 
-`jobs run-one` refuses an experiment that already has a result. Otherwise it runs the same command you can type by hand:
+`jobs run-one` refuses an experiment that already has a result or whose `job.toml` is invalid. Otherwise it runs the same command you can type by hand:
 
 ```sh
 uv run speaker-correction experiment <name> --device <device>

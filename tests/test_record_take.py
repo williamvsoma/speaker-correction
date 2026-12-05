@@ -298,10 +298,11 @@ def test_a_drive_not_shaped_for_the_device_is_refused_before_anything_opens(
 def test_an_interrupted_capture_stops_playback_and_lists_nothing(folders):
     device = rig(interrupt_at=2500)
 
-    with pytest.raises(TakeFailed, match="timing input was interrupted") as failed:
+    with pytest.raises(TakeFailed, match="missing capture on the timing input") as failed:
         record(folders, device)
 
-    assert failed.value.stage == "interrupted"
+    assert failed.value.stage == "missing"
+    assert failed.value.fault.cause == "interrupted"
     assert len(device.played) == 1
     assert_nothing_listed(folders)
     assert_released(device)

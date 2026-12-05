@@ -253,8 +253,8 @@ def played(
 def rested(state: Sequence[SustainedState], seconds: float) -> PlaybackHistory:
     """The playback history after `seconds` of silence on every speaker: the
     averages fall as a coil cools. `state` is not changed."""
-    if not seconds >= 0:
-        raise ValueError(f"a rest is 0 seconds or more, not {seconds}")
+    if not (math.isfinite(seconds) and seconds >= 0):
+        raise ValueError(f"a rest is a finite number of seconds, 0 or more, not {seconds}")
     return tuple(rest(speaker, round(seconds * speaker.sample_rate)) for speaker in state)
 
 
@@ -378,8 +378,8 @@ def main(argv: list[str] | None = None) -> int:
         arguments.rest = 0.0
     elif not arguments.in_sequence:
         parser.error("--rest only applies with --in-sequence")  # exits 2, not silently ignored
-    elif not arguments.rest >= 0:
-        parser.error(f"--rest must be 0 seconds or more, not {arguments.rest}")
+    elif not (math.isfinite(arguments.rest) and arguments.rest >= 0):
+        parser.error(f"--rest must be a finite number of seconds, 0 or more, not {arguments.rest}")
 
     try:
         limits = load_sustained_limits(arguments.measured)

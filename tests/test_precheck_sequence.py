@@ -280,7 +280,25 @@ def test_the_command_refuses_a_negative_rest(tmp_path, capsys):
     with pytest.raises(SystemExit) as exit:
         main(["--in-sequence", "--rest", "-1", str(path), str(path)])
     assert exit.value.code == 2
-    assert "--rest must be 0 seconds or more, not -1" in capsys.readouterr().err
+    assert "--rest must be a finite number of seconds, 0 or more, not -1" in capsys.readouterr().err
+
+
+def test_the_command_refuses_an_infinite_rest(tmp_path, capsys):
+    path = tmp_path / "repeated.wav"
+    write(path, numpy.column_stack([REPEATED, QUIET]))
+
+    with pytest.raises(SystemExit) as exit:
+        main(["--in-sequence", "--rest", "inf", str(path), str(path)])
+    assert exit.value.code == 2
+    captured = capsys.readouterr()
+    assert "--rest must be a finite number of seconds, 0 or more, not inf" in captured.err
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("seconds", [math.inf, math.nan, -1.0])
+def test_a_rest_is_a_finite_number_of_seconds(seconds):
+    with pytest.raises(ValueError, match="a rest is a finite number of seconds, 0 or more"):
+        rested(cold_state(SAMPLE_RATE), seconds)
 
 
 @pytest.mark.parametrize(

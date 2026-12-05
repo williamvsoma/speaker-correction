@@ -751,8 +751,11 @@ def fit_linear(
     cap, the direct paths are refitted around it, and the projection ends the
     fit. The fit then checks the filters it returns on the check grid and
     raises if they exceed the cap there. `cross_feed_tolerance` is the leakage
-    floor and the representation's reconstruction tolerance, as an amplitude
-    ratio to the direct path's largest gain. A joint training run keeps the
+    floor, an absolute gain from the input to the opposite drive (the bound
+    is `C(f) |Hdirect(f)| + cross_feed_tolerance`, −80 dB to start), and the
+    representation's reconstruction tolerance, an amplitude ratio to the cross
+    path's own largest gain that bounds its response at and above the upper
+    limit. A joint training run keeps the
     constraint by calling `constrain_cross_feed` with the same cap and
     tolerance after each update. Without a cap the cross paths are free at
     every frequency, as before; the `none` preset also leaves them free.
@@ -782,7 +785,7 @@ def fit_linear(
         raise ValueError("an alignment is for two speakers; one room takes none")
     if not stereo and cross_feed_cap is not None:
         raise ValueError("a cross-feed cap is for two speakers; one room has no cross path")
-    delays =_check_alignment((0, 0) if alignment is None else alignment)
+    delays = _check_alignment((0, 0) if alignment is None else alignment)
     if max(delays) > lookahead:
         raise ValueError(
             f"an alignment delay of {max(delays)} samples is beyond the lookahead "

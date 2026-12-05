@@ -32,8 +32,18 @@ manifest. The guard factory is required, so no run plays unguarded by accident.
 The run ends:
 
 - `complete`: every planned take is recorded;
-- `move`: the next unfinished take is at another position. Nothing more plays;
-  the agent asks William to move the mics, and the run goes on with `resume`;
+- `move`: the next unfinished take is at another position (P-25, Q-23). The
+  device is told to stop, then the plan is kept waiting for the move
+  (`waiting_move`), then the report says so; its `question` is the explicit
+  question the agent asks William through Remote Control. Nothing is scheduled
+  while it waits (no take and no wake signal), and nothing but William's
+  confirmation ends the wait: time passing, an unrelated reply or a resume
+  without the confirmation is refused before anything opens (`admit_run`). The
+  resume action is `collect(..., resume=True, moved=MoveConfirmation(...))` at the
+  awaited position, once William has said the mics are moved and he is out of
+  the room. It goes on at the next planned take, through the pre-check and the
+  level guard like every take. The confirmation does not clear a latched stop;
+  that has its own clear (`stop_latch`);
 - `stopped`: a take failed. A refused pre-check, a refused level guard (stage
   `guard`, nothing opened), a failed save, a latched stop
   (`stop_latch`) or any other `TakeFailed` ends the run at that take, and the
@@ -182,6 +192,34 @@ class TakeStatus:
 
 
 @dataclass(frozen=True)
+class MoveWait:
+    """A plan waiting for William to move the mics (P-25): the position the next
+    take needs, that take, and when playback stopped for it."""
+
+    position: str
+    take_id: str
+    since: str
+
+
+@dataclass(frozen=True)
+class MoveConfirmation:
+    """William's reply to the mic-move question (Q-23), as the collection agent read
+    it: the position he says the mics are at now, whether he says they are moved
+    and that he is out of the room, and his reply in his own words. Only William
+    moves the mics, so only his confirmation resumes a waiting plan."""
+
+    position: str
+    mics_moved: bool
+    out_of_room: bool
+    reply: str
+    by: str = "William"
+
+
+MOVER = "William"
+"""Who moves the mics and confirms the move (P-25)."""
+
+
+@dataclass(frozen=True)
 class CollectionReport:
     """What one run did: the takes it recorded (by manifest ID, in order), how it
     ended, the take it stopped at, the position the next take needs, and every
@@ -194,6 +232,20 @@ class CollectionReport:
     statuses: tuple[TakeStatus, ...]
     stopped: TakeStatus | None = None
     next_position: str | None = None
+
+    @property
+    def question(self) -> str:
+        """The explicit question the agent asks William through Remote Control when
+        the mics need moving (Q-23), after it has reported that playback stopped;
+        empty for any other outcome."""
+        if self.outcome != MOVE:
+            return ""
+        return (
+            f"William, the mics need moving to {self.next_position}. Playback has stopped "
+            f"and nothing plays until you reply. Please move the mics to "
+            f"{self.next_position}, leave the room, and reply once they are at "
+            f"{self.next_position} and you are out of the room. Are they?"
+        )
 
     def summary(self) -> str:
         done = sum(status.state == RECORDED for status in self.statuses)
@@ -208,7 +260,11 @@ class CollectionReport:
                 f"{self.stopped.message}"
             )
         if self.outcome == MOVE:
-            return f"{head}. Playback has stopped: move the mics to {self.next_position}"
+            return (
+                f"{head}. Playback has stopped: move the mics to {self.next_position}. "
+                f"Waiting for William's confirmation; nothing plays until then.\n"
+                f"{self.question}"
+            )
         return f"{head}. The plan is complete"
 
 
@@ -295,7 +351,7 @@ def plan_status(
 ) -> tuple[TakeStatus, ...]:
     """Each planned take's last status, in plan order: `recorded` if the manifest
     lists it, else what the plan's status file last said of it, else `planned`."""
-    kept = _read_status(plan, data_folder)
+    kept = _read_kept(plan, data_folder).takes
     statuses = []
     for take in plan.takes:
         if take_listed(take.take_id, manifest=manifest):
@@ -307,11 +363,25 @@ def plan_status(
     return tuple(statuses)
 
 
-def _read_status(plan: TakePlan, data_folder: Path) -> dict[str, TakeStatus]:
+def waiting_move(plan: TakePlan, *, data_folder: Path = DATA_FOLDER) -> MoveWait | None:
+    """The mic move `plan` is waiting for, or `None` when it waits for none. A plan
+    waits from the moment playback stopped for a move until William's confirmation
+    is accepted (`collect(..., moved=)`); nothing else ends the wait, however long."""
+    return _read_kept(plan, data_folder).waiting
+
+
+@dataclass(frozen=True)
+class _Kept:
+    takes: dict[str, TakeStatus]
+    waiting: MoveWait | None
+    moves: list[dict[str, str]]
+
+
+def _read_kept(plan: TakePlan, data_folder: Path) -> _Kept:
     path = status_path(plan, data_folder)
     try:
         kept = json.loads(path.read_text(encoding="utf-8"))
-        return {
+        takes = {
             item["id"]: TakeStatus(
                 take_id=item["id"],
                 position=item["position"],
@@ -322,8 +392,16 @@ def _read_status(plan: TakePlan, data_folder: Path) -> dict[str, TakeStatus]:
             )
             for item in kept["takes"]
         }
+        wait = kept.get("waiting")
+        waiting = (
+            None
+            if wait is None
+            else MoveWait(position=wait["position"], take_id=wait["take"], since=wait["since"])
+        )
+        moves = [dict(move) for move in kept.get("moves", [])]
+        return _Kept(takes, waiting, moves)
     except FileNotFoundError:
-        return {}
+        return _Kept({}, None, [])
     except (ValueError, KeyError, TypeError) as error:
         raise CollectionRefused(
             f"the status of plan {plan.name} in {path} cannot be read ({error}); nothing "
@@ -337,6 +415,8 @@ def _write_status(
     data_folder: Path,
     stopped_at: str | None,
     next_position: str | None,
+    waiting: MoveWait | None = None,
+    moves: Sequence[dict[str, str]] = (),
 ) -> None:
     path = status_path(plan, data_folder)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -355,6 +435,12 @@ def _write_status(
         ],
         "stopped_at": stopped_at,
         "next_position": next_position,
+        "waiting": (
+            None
+            if waiting is None
+            else {"position": waiting.position, "take": waiting.take_id, "since": waiting.since}
+        ),
+        "moves": list(moves),
     }
     temporary = path.with_name(path.name + ".tmp")
     with open(temporary, "w", encoding="utf-8") as file:
@@ -369,6 +455,49 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def admit_run(
+    plan: TakePlan,
+    *,
+    position: str,
+    resume: bool = False,
+    moved: MoveConfirmation | None = None,
+    manifest: Path = MANIFEST_PATH,
+    data_folder: Path = DATA_FOLDER,
+) -> None:
+    """Raise `CollectionRefused` if `collect` would refuse this run before anything
+    opens; it writes nothing and opens nothing, so the command asks it before it
+    opens a session. Refused: a started plan without `resume`; a recorded take the
+    plan now describes otherwise; a plan waiting for a mic move (`waiting_move`)
+    without William's explicit confirmation of it at the awaited position
+    (`MoveConfirmation`: the mics moved, he is out of the room, his reply); and a
+    confirmation when no move is awaited."""
+    statuses = plan_status(plan, manifest=manifest, data_folder=data_folder)
+    waiting = waiting_move(plan, data_folder=data_folder)
+    started = [status for status in statuses if status.state != PLANNED]
+    if started and not resume:
+        unfinished = next((s.take_id for s in statuses if s.state != RECORDED), None)
+        raise CollectionRefused(
+            f"plan {plan.name} has been started ({_count(statuses)}); nothing played. "
+            + (
+                f"It is waiting for William to move the mics to {waiting.position}"
+                if waiting
+                else f"Ask to resume to go on from {unfinished}"
+                if unfinished
+                else "Every planned take is recorded"
+            )
+        )
+    for take, status in zip(plan.takes, statuses, strict=True):
+        if status.state == RECORDED:
+            _check_recorded(take, manifest)
+    if waiting is not None:
+        _check_confirmation(plan, waiting, moved, position)
+    elif moved is not None:
+        raise CollectionRefused(
+            f"plan {plan.name} is waiting for no mic move, so a move confirmation does not "
+            f"apply; nothing played. Resume without one"
+        )
+
+
 def collect(
     plan: TakePlan,
     *,
@@ -376,6 +505,7 @@ def collect(
     session: PlaybackSession,
     guard: GuardFactory,
     resume: bool = False,
+    moved: MoveConfirmation | None = None,
     stop_latch: StopLatch | None = None,
     block_frames: int | None = None,
     manifest: Path = MANIFEST_PATH,
@@ -393,31 +523,48 @@ def collect(
     stage `guard`, before anything opens. `progress` is told of each take as it
     starts, completes or fails. Returns the `CollectionReport`; a failed take ends
     the run as `stopped` rather than raising. Raises `CollectionRefused`, with
-    nothing opened, for a plan already started without `resume`, or a recorded take
-    whose manifest entry no longer matches the plan. Ctrl-C (`KeyboardInterrupt`)
+    nothing opened, for a plan already started without `resume`, a recorded take
+    whose manifest entry no longer matches the plan, or a plan waiting for a mic
+    move without `moved`, William's confirmation of it (`admit_run`). Ctrl-C (`KeyboardInterrupt`)
     marks the take it interrupted `interrupted` and is raised again; playback is
     stopped and the inputs released by `record_take` first.
     """
     tell = progress or (lambda line: None)
+    admit_run(
+        plan,
+        position=position,
+        resume=resume,
+        moved=moved,
+        manifest=manifest,
+        data_folder=data_folder,
+    )
     statuses = list(plan_status(plan, manifest=manifest, data_folder=data_folder))
-    started = [status for status in statuses if status.state != PLANNED]
-    if started and not resume:
-        unfinished = next((s.take_id for s in statuses if s.state != RECORDED), None)
-        raise CollectionRefused(
-            f"plan {plan.name} has been started ({_count(statuses)}); nothing played. "
-            + (
-                f"Ask to resume to go on from {unfinished}"
-                if unfinished
-                else "Every planned take is recorded"
-            )
+    kept = _read_kept(plan, data_folder)
+    moves = kept.moves
+    if kept.waiting is not None and moved is not None:
+        moves = [
+            *moves,
+            {
+                "position": moved.position,
+                "take": kept.waiting.take_id,
+                "by": moved.by,
+                "reply": moved.reply,
+                "stopped_at": kept.waiting.since,
+                "confirmed_at": now(),
+            },
+        ]
+        # The move is confirmed before anything opens, so a take that fails after
+        # it (a latched stop, a refused pre-check) does not ask for the move again.
+        _write_status(plan, statuses, data_folder, None, None, None, moves)
+        tell(
+            f"{moved.by} confirmed the mics are at {moved.position} and the room is empty "
+            f"({moved.reply!r}); resuming at {kept.waiting.take_id}"
         )
-    for take, status in zip(plan.takes, statuses, strict=True):
-        if status.state == RECORDED:
-            _check_recorded(take, manifest)
 
     setup = SETUPS[plan.setup]()
     options = {} if block_frames is None else {"block_frames": block_frames}
     recorded: list[str] = []
+    waiting: MoveWait | None = None
     total = len(plan.takes)
     outcome: Outcome = COMPLETE
     stopped: TakeStatus | None = None
@@ -427,7 +574,15 @@ def collect(
             continue
         if take.position != position:
             outcome, next_position = MOVE, take.position
-            tell(f"{take.take_id} is at {take.position}: move the mics to {take.position}")
+            # Output stops before anything says where the mics go next (P-25): the
+            # last take has stopped it already; this makes sure of it.
+            session.device.stop()
+            waiting = MoveWait(take.position, take.take_id, now())
+            _write_status(plan, statuses, data_folder, None, next_position, waiting, moves)
+            tell(
+                f"playback has stopped. {take.take_id} is at {take.position}: waiting for "
+                f"William to move the mics to {take.position}"
+            )
             break
         tell(f"starting {take.take_id} ({index + 1} of {total})")
         failure: TakeStatus | None = None
@@ -444,7 +599,7 @@ def collect(
                 f"take {take.take_id!r} was interrupted (Ctrl-C) and not saved",
                 now(),
             )
-            _write_status(plan, statuses, data_folder, take.take_id, None)
+            _write_status(plan, statuses, data_folder, take.take_id, None, None, moves)
             raise
         if failure is not None:
             statuses[index] = failure
@@ -454,8 +609,16 @@ def collect(
         statuses[index] = TakeStatus(take.take_id, take.position, RECORDED, at=now())
         recorded.append(take.take_id)
         tell(f"recorded {take.take_id} ({index + 1} of {total})")
-        _write_status(plan, statuses, data_folder, None, None)
-    _write_status(plan, statuses, data_folder, stopped.take_id if stopped else None, next_position)
+        _write_status(plan, statuses, data_folder, None, None, None, moves)
+    _write_status(
+        plan,
+        statuses,
+        data_folder,
+        stopped.take_id if stopped else None,
+        next_position,
+        waiting,
+        moves,
+    )
     return CollectionReport(
         plan=plan.name,
         position=position,
@@ -526,6 +689,37 @@ def _record(
     except TakeFailed as error:
         return failed(error.stage, str(error))
     return None
+
+
+def _check_confirmation(
+    plan: TakePlan, waiting: MoveWait, moved: MoveConfirmation | None, position: str
+) -> None:
+    """Refuse unless `moved` is William's explicit confirmation of the awaited move, at
+    the awaited position (`CollectionRefused`: the plan keeps waiting)."""
+    head = (
+        f"plan {plan.name} is waiting for William to move the mics to {waiting.position} "
+        f"for {waiting.take_id} (playback stopped at {waiting.since}); nothing played"
+    )
+    if moved is None:
+        problem = "no confirmation from William was given"
+    elif moved.by != MOVER:
+        problem = f"the confirmation is from {moved.by!r}; only {MOVER} confirms a mic move"
+    elif not moved.reply.strip():
+        problem = "the confirmation holds no reply from William"
+    elif not moved.mics_moved:
+        problem = f"William has not said the mics are moved ({moved.reply!r})"
+    elif not moved.out_of_room:
+        problem = f"William has not said he is out of the room ({moved.reply!r})"
+    elif moved.position != waiting.position:
+        problem = f"William confirmed {moved.position}, not {waiting.position}"
+    elif position != waiting.position:
+        problem = f"the run is asked for at {position}, not {waiting.position}"
+    else:
+        return
+    raise CollectionRefused(
+        f"{head}: {problem}. Resume with William's reply that the mics are at "
+        f"{waiting.position} and he is out of the room"
+    )
 
 
 def _check_recorded(take: PlannedTake, manifest: Path) -> None:

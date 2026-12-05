@@ -28,6 +28,8 @@ Roll off the bottom of the original before using it as the target (P-41). Willia
 
 Use the [close-up recordings](measurement.md#near-field-measurement) of each woofer and port to get the shape from the speaker itself (P-07). At the listening position, room resonances can hide that shape. Use the same roll-off for every method. This sets the low end of the target bandwidth from [review finding 4](../04-decisions/spec-review.md).
 
+In simulation, `speaker_correction.shared_target.stereo_target(rooms, x, lookahead_ms=..., calibration_gain=..., bass_rolloff=...)` builds this target once from the original input at each mic position: each speaker's first arrival there (the rooms' travel delays, or arrival times read from the solo sweeps), before any time alignment, plus the one lookahead. `take_targets` builds every generated take's target with one calibration gain, so the takes keep their relative levels. Until the close-up recordings exist, `synthetic_bass_rolloff` stands in for the speakers' roll-off: a fourth-order Butterworth high-pass, minimum phase and flat above its corner, which `with_bass_rolloff` also gives the simulated speakers, so the comparison is matched. `fit_linear(..., target=...)` and `held_out_error(..., target=...)` fit and score against the supplied target, and `score_predictions` scores every method's mic signals, bypass, linear or corrected, against its identical samples.
+
 ## Loss
 
 The loss combines weighted error with the effort penalty (P-01).

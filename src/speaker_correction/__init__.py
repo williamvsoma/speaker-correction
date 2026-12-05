@@ -12,6 +12,13 @@ from speaker_correction.loss import (
     waveform_error,
     waveform_error_by_position,
 )
+from speaker_correction.shared_target import (
+    score_predictions,
+    stereo_target,
+    synthetic_bass_rolloff,
+    take_targets,
+    with_bass_rolloff,
+)
 from speaker_correction.simulated_takes import generate_simulated_takes
 from speaker_correction.simulation import (
     LinearFilters,
@@ -46,11 +53,16 @@ __all__ = [
     "held_out_error_by_position",
     "iso226_weighting",
     "predict_mics",
+    "score_predictions",
     "select_linear_baseline",
     "simulate_room",
     "simulated_distortion",
+    "stereo_target",
+    "synthetic_bass_rolloff",
+    "take_targets",
     "waveform_error",
     "waveform_error_by_position",
+    "with_bass_rolloff",
 ]
 
 __version__ = importlib.metadata.version("speaker-correction")

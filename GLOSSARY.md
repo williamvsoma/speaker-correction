@@ -147,6 +147,10 @@ Delaying the nearer speaker so that both speakers' first arrivals meet at the re
 
 The DAC and the ADC each count samples with their own clock. If the clocks are separate, they tick at slightly different rates, and the played and recorded signals slide apart over time.
 
+## Input role
+
+What a captured input is for in a take. The measurement mic records the room. The timing mic records on the playback clock, so the measurement mic's samples can be aligned to it (D-19, P-34). The level guard is a mic that only watches the level while the take plays (D-24, D-29). The loopback is the interface's output wired back to one of its inputs. The agreed setup captures the UMIK-1 as measurement mic and the M7 through the AudioBox as timing mic. In the XLR fallback the XLR mic through the AudioBox is the measurement mic and the UMIK-1 can stay as level guard.
+
 ## Transfer calibration
 
 Calibrating one mic by comparing it with a calibrated mic at the same spot.
@@ -242,3 +246,11 @@ A small program on the Linux desktop that serves the queue of training and simul
 ## Quiet reservation
 
 What a collection session holds on the MacBook so that nothing trains while a take is recorded. While it is held no experiment starts, and it cannot be taken while one runs. Only the session's own release ends it. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md) and [the job runner doc](docs/agents/job-runner.md#quiet-during-a-collection-session).
+
+## Playback gain
+
+How loud the mic hears what is played: the mic's calibrated level in dB [SPL](#spl) minus the level of the signal sent to the speakers in [dBFS](#dbfs), over the same stretch of time. It is the sound level the same signal would make at 0 dBFS, so it stays put when the playback level changes, as long as the speakers stay below their [limiter](#limiter). The stop rule's expected ranges are ranges of it. See [the stop rule](rig/stop-rule.md).
+
+## Expected range
+
+The lowest and highest [playback gain](#playback-gain) the stop rule accepts for one kind of stimulus, choice of speakers and set of positions, read off supervised takes during commissioning. A level outside it stops playback (D-29, P-35). See [the stop rule](rig/stop-rule.md).

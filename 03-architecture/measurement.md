@@ -113,7 +113,7 @@ When building, try to play from another program while the measurement program ho
 
 If the mic registers a level above the allowed maximum, or clearly different from what the agent expected to hear, playback stops and the agent is told that something is wrong. The allowed maximum is the chosen ceiling (D-22, D-24). A level that differs from what was expected means something is not as planned: a stray sound, a speaker that is limiting, muted or changed, or a wrong playback level.
 
-Before the first unattended run, define the level measure, time window, expected range and reaction time (P-35). Stop also on a missing or clipped recording. Keep the stop in force until William or the agent clears it. Test the stop on purpose before the first unattended run.
+Before the first unattended run, define the level measure, time window, expected range and reaction time (P-35). Stop also on a missing or clipped recording. Keep the stop in force until William or the agent clears it. Test the stop on purpose before the first unattended run. Claude's proposal for these, awaiting William's approval, is in [the stop rule](../rig/stop-rule.md).
 
 ### Level limits checked before playback (P-27)
 

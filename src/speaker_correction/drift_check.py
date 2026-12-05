@@ -28,9 +28,10 @@ not scored. Each prediction reports the schedule's nominal spacing between the t
 neighbours and the actual span between them on the playback clock: the end marker
 follows the material's last frame, so the last assignment's span is shorter.
 
-No pass or fail is decided here: the tolerance is set before measuring, and the
-five-minute rerun follows a failed check (`long_take.marker_schedule`). Nothing here
-plays or records.
+No pass or fail is decided here: `sweep_spacing.check_sweep_spacing` judges the
+discrepancies against criteria set before measuring, and the five-minute rerun
+follows a failed check (`long_take.marker_schedule`). Nothing here plays or
+records.
 """
 
 from __future__ import annotations
@@ -110,11 +111,13 @@ class SweepPrediction:
 
 @dataclass(frozen=True, eq=False)
 class NeighbourPredictions:
-    """Every P-17 assignment of long take `take_id`, in the plan's order."""
+    """Every P-17 assignment of long take `take_id`, in the plan's order. `schedule`
+    names the take's marker schedule, a marker every `interval_s` seconds."""
 
     take_id: str
     role: str | None
     schedule: str
+    interval_s: float
     bands_hz: tuple[tuple[float, float], ...]
     predictions: tuple[SweepPrediction, ...]
 
@@ -182,6 +185,7 @@ def predict_neighbour_sweeps(
         take_id=take_id,
         role=role,
         schedule=plan.schedule.name,
+        interval_s=float(plan.schedule.interval_s),
         bands_hz=bands,
         predictions=tuple(predictions),
     )

@@ -33,6 +33,14 @@ speaker-correction simulate [--effort-lambda <λ>]
     --effort-lambda charges the fit for the drive it sends to the simulated
     speaker (the effort penalty, P-01); the default 0 charges nothing.
 
+speaker-correction neighbour-check <take-id> --criteria <file> [--role <role>]
+        [--output-dir <folder>] [--data-root <folder>] [--manifest <file>]
+    The P-17 check on one long take named by its manifest ID: predict each
+    interior marker from its two neighbours, judge the sweep spacing against
+    the acceptance criteria (a TOML file: name, [[band]] low_hz, high_hz,
+    max_discrepancy_db) and write results/neighbour-check/<take-id>.json of
+    this checkout, or into --output-dir. Every long take is checked with it.
+
 speaker-correction runtime-reference [--output-dir <folder>]
     Write the reference files the Rust corrector is tested against (ADR 0002)
     into runtime/reference/linear/ of this checkout, or into --output-dir: one
@@ -61,7 +69,9 @@ from speaker_correction.simulation import (
     generate_room,
     held_out_error,
 )
+from speaker_correction.sweep_spacing import check_long_take_neighbours, read_spacing_criteria
 
+NEIGHBOUR_CHECK = Path("results") / "neighbour-check"
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
 DATA_ROOT_HELP = (
@@ -161,7 +171,29 @@ def main(argv: list[str] | None = None) -> int:
         "--output-dir", type=Path, help=f"default {FOLDER}/ of this checkout"
     )
 
+    neighbour_parser = commands.add_parser(
+        "neighbour-check",
+        help="check one long take's sweep spacing from its neighbour predictions (P-17)",
+    )
+    neighbour_parser.add_argument("take_id", help="the long take's ID in the take manifest")
+    neighbour_parser.add_argument(
+        "--criteria", type=Path, required=True, help="the acceptance criteria, a TOML file"
+    )
+    neighbour_parser.add_argument(
+        "--role", default="timing", help="the input the markers are read from (default timing)"
+    )
+    neighbour_parser.add_argument(
+        "--output-dir", type=Path, help=f"default {NEIGHBOUR_CHECK}/ of this checkout"
+    )
+    neighbour_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    neighbour_parser.add_argument(
+        "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
+    )
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "neighbour-check":
+        return neighbour_check(arguments)
 
     if arguments.command == "runtime-reference":
         folder = arguments.output_dir or _root() / FOLDER
@@ -245,6 +277,34 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("speaker-correction: stopped; no result collected", file=sys.stderr)
         return 130
+    return 0
+
+
+def neighbour_check(arguments: argparse.Namespace) -> int:
+    """Run the neighbour check on one long take and print its verdict."""
+    root = _root()
+    try:
+        criteria = read_spacing_criteria(arguments.criteria)
+        spacing, path = check_long_take_neighbours(
+            arguments.take_id,
+            criteria,
+            role=arguments.role,
+            results_folder=arguments.output_dir or root / NEIGHBOUR_CHECK,
+            manifest=arguments.manifest or root / "rig" / "takes.toml",
+            data_folder=resolve_data_root(arguments.data_root),
+        )
+    except (OSError, ValueError, LookupError) as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    print(
+        f"{spacing.take_id}: {spacing.verdict} at {spacing.interval_s / 60:g}-minute spacing "
+        f"(neighbours {spacing.neighbour_span_s / 60:g} minutes apart), "
+        f"{spacing.checked} of {spacing.interior} interior markers checked, "
+        f"criteria {criteria.name!r}"
+    )
+    for reason in spacing.reasons:
+        print(f"  {reason}")
+    print(f"written: {path}")
     return 0
 
 

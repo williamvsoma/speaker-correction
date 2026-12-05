@@ -43,6 +43,7 @@ from speaker_correction.simulation import (
     simulate_room,
     simulated_distortion,
 )
+from speaker_correction.sweep_spacing import check_long_take_neighbours, check_sweep_spacing
 from speaker_correction.timing_tolerances import timing_tolerances
 from speaker_correction.umik_calibration import read_umik_90_calibration
 from speaker_correction.umik_phase import estimate_umik_phase
@@ -57,7 +58,9 @@ __all__ = [
     "align_speakers",
     "apply_linear",
     "boost_response",
+    "check_long_take_neighbours",
     "check_processed_output",
+    "check_sweep_spacing",
     "constrain_cross_feed",
     "effort_penalty",
     "erb_weighting",

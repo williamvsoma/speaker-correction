@@ -67,11 +67,12 @@ impl Fir {
         }
     }
 
-    /// Take the next input sample and give the output sample for it, summed
-    /// in 64-bit and not yet rounded, so that paths into one speaker can be
-    /// added before the single rounding.
+    /// Take in one input sample and give its output sample, summed in 64-bit
+    /// and not yet rounded, so that paths meeting at one speaker can be added
+    /// before the one rounding.
     pub(crate) fn step(&mut self, sample: f32) -> f64 {
-        self.newest = (self.newest + 1) % self.taps.len();
+        let length = self.taps.len();
+        self.newest = (self.newest + 1) % length;
         self.history[self.newest] = sample;
         // in[n-k] sits k places back from the newest, wrapping round.
         let (recent, earlier) = self.history.split_at(self.newest + 1);

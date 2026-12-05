@@ -1,7 +1,7 @@
 {
   "about": "Reference for the Rust linear filters (ADR 0002): the Python system's apply_linear output for this input. Not for playback.",
   "fixture": "right_to_left",
-  "fixture_about": "right_to_left alone on a right-only input: its response must arrive on the left speaker and nothing on the right",
+  "fixture_note": "only right_to_left active, on right-only input: its response must reach the left output and nothing the right",
   "regenerate": "uv run speaker-correction runtime-reference",
   "generator": "speaker_correction.runtime_reference",
   "sample_format": "float32 little-endian",
@@ -27,21 +27,30 @@
       "input": "left",
       "speaker": "left",
       "taps": 48,
-      "active": false
+      "active": false,
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     },
     "right_to_right": {
       "file": "right_to_right.f32",
       "input": "right",
       "speaker": "right",
       "taps": 48,
-      "active": false
+      "active": false,
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     },
     "left_to_right": {
       "file": "left_to_right.f32",
       "input": "left",
       "speaker": "right",
       "taps": 48,
-      "active": false
+      "active": false,
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     },
     "right_to_left": {
       "file": "right_to_left.f32",
@@ -49,21 +58,30 @@
       "speaker": "left",
       "taps": 48,
       "active": true,
-      "seed": 336
+      "seed": 336,
+      "peak_tap": 20,
+      "peak": 0.6
     }
   },
-  "impulse": {
-    "channel": "right",
-    "frame": 0,
-    "amplitude": 0.5
-  },
-  "seeded": {
-    "right": {
-      "start": 64,
-      "frames": 2048
+  "input_channels": {
+    "left": {
+      "impulse": null,
+      "seeded": null,
+      "seed": null,
+      "rms": null
     },
-    "rms": 0.1,
-    "seed": 337
+    "right": {
+      "impulse": {
+        "frame": 0,
+        "amplitude": 0.5
+      },
+      "seeded": {
+        "start": 64,
+        "frames": 2048
+      },
+      "seed": 3341,
+      "rms": 0.1
+    }
   },
   "tolerance": 1e-06,
   "tolerance_note": "largest absolute difference allowed between a Rust output sample and the expected one"

@@ -272,6 +272,39 @@ def test_a_float_recording_has_no_full_scale_unless_given(built):
     assert all(m.status == CLIPPED for m in clipped)
 
 
+def test_an_own_clock_input_that_began_recording_well_before_playback_finds_every_marker(
+    tmp_path, built
+):
+    """The UMIK-1's capture opens before playback starts, and its timing does not
+    say how long before. Here playback begins 1.2 s into it, well past
+    `search_s`: its first marker is searched for over the start allowance, and
+    the rest are placed from it. The test schedule puts a marker every 2 s and the
+    allowance stays clear of the next marker, so the gap is kept under the 1.5 s
+    between the end of one marker's sweep and the start of the next."""
+    plan = built.plan
+    frames = plan.drive_frames + 3 * RATE
+    timing_known = known_positions(plan, 2400, 96.37)
+    measurement_known = known_positions(plan, round(1.2 * RATE), 140.81, ppm=-180.0)
+    timing = stream(frames, timing_known, TIMING_IR, seed=10)
+    measurement = stream(frames, measurement_known, MEASUREMENT_IR, seed=11)
+    manifest, data = write(tmp_path, "long0004", built, timing, measurement, 2400)
+
+    located = locate_sweep_markers("long0004", manifest=manifest, data_folder=data)
+
+    mic = located.mic(MEASUREMENT)
+    assert [m.status for m in mic.matches] == [FOUND] * len(plan.ids)
+    errors = [m.position - k for m, k in zip(mic.matches, measurement_known, strict=True)]
+    assert max(abs(e) for e in errors) < 0.1, errors
+    first = mic.matches[0]
+    assert first.window[0] == 0 and first.window[1] < plan.frames[1]
+    assert all(m.window[1] - m.window[0] < 1.1 * RATE for m in mic.matches[1:])
+
+
+def test_the_start_allowance_is_refused_when_negative(built):
+    with pytest.raises(ValueError, match="positive"):
+        locate_in_recording(np.zeros(100), built.plan, start_allowance_s=-1.0)
+
+
 def test_takes_and_streams_that_cannot_be_searched_are_refused(tmp_path, built):
     plan = built.plan
     manifest, data = tmp_path / "takes.toml", tmp_path / "data"

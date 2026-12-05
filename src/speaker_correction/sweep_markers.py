@@ -22,12 +22,16 @@ Where a window is depends on the mic's clock:
 - an input on the playback clock knows at which of its samples playback began
   (`playback_starts_at` in its timing), so marker `k` is scheduled there plus
   the plan's `frames[k]`;
-- an input on its own clock (the UMIK-1) does not, and its capture began about
-  when playback did, so its first window is scheduled as if playback began at its
-  first sample.
+- an input on its own clock (the UMIK-1) does not: its capture opens before
+  playback starts, and its timing does not record how long before. Marker `k` is
+  scheduled at the plan's `frames[k]`, as if playback began at its first sample.
 
 The window runs `search_s` before and after the scheduled position, widened by
-`max_drift_ppm` of the frames from the last marker found. Each marker found moves
+`max_drift_ppm` of the frames from the last marker found. While an input on its
+own clock has no marker found yet, the window also runs `start_allowance_s`
+further on, for the unknown time its capture ran before playback began, so the
+first marker's window runs from the recording's first sample. That end is kept
+before the next marker's earliest start, so the window never reaches it. Each marker found moves
 the schedule of those after it onto the mic's own clock: the next window is
 placed from it, so drift does not accumulate past a window.
 
@@ -70,6 +74,12 @@ STATUSES = (FOUND, MISSING, AMBIGUOUS, CLIPPED)
 
 SEARCH_S = 0.5
 """How far before and after its scheduled position a marker is searched for."""
+
+START_ALLOWANCE_S = 5.0
+"""How long an input on its own clock may have recorded before playback began.
+Until one of its markers is found, each is searched for this much further on.
+Its capture opens before playback starts (`audio_device.play_and_capture`), and
+its timing does not record the gap."""
 
 MAX_DRIFT_PPM = 200.0
 """The most the mics' clocks are allowed to differ from the playback clock, in
@@ -153,6 +163,7 @@ def locate_sweep_markers(
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
     search_s: float = SEARCH_S,
+    start_allowance_s: float = START_ALLOWANCE_S,
     max_drift_ppm: float = MAX_DRIFT_PPM,
     min_peak_ratio: float = MIN_PEAK_RATIO,
     ambiguity: float = AMBIGUITY,
@@ -183,6 +194,7 @@ def locate_sweep_markers(
             plan,
             playback_starts_at=_playback_start(item.timing),
             search_s=search_s,
+            start_allowance_s=start_allowance_s,
             max_drift_ppm=max_drift_ppm,
             min_peak_ratio=min_peak_ratio,
             ambiguity=ambiguity,
@@ -199,6 +211,7 @@ def locate_in_recording(
     playback_starts_at: int | None = None,
     full_scale: float | None = None,
     search_s: float = SEARCH_S,
+    start_allowance_s: float = START_ALLOWANCE_S,
     max_drift_ppm: float = MAX_DRIFT_PPM,
     min_peak_ratio: float = MIN_PEAK_RATIO,
     ambiguity: float = AMBIGUITY,
@@ -208,7 +221,8 @@ def locate_in_recording(
     plan's rate), in plan order.
 
     `playback_starts_at` is the index of playback's first frame in `samples`, for
-    an input on the playback clock; None for one on its own clock. `full_scale`
+    an input on the playback clock; None for one on its own clock, whose windows run
+`start_allowance_s` further on until a marker is found. `full_scale`
     is the magnitude a sample clips at; by default 2**15 for int16 samples and
     2**23 for int32 (24-bit), and none for floats."""
     samples = np.asarray(samples)
@@ -216,8 +230,16 @@ def locate_in_recording(
         raise ValueError(f"a mic stream is one channel, not shape {samples.shape}")
     if full_scale is None:
         full_scale = _FULL_SCALE.get(samples.dtype)
-    if not (search_s >= 0 and max_drift_ppm >= 0 and min_peak_ratio > 0 and 0 < ambiguity):
-        raise ValueError("the search, drift, peak ratio and ambiguity must be positive")
+    if not (
+        search_s >= 0
+        and start_allowance_s >= 0
+        and max_drift_ppm >= 0
+        and min_peak_ratio > 0
+        and 0 < ambiguity
+    ):
+        raise ValueError(
+            "the search, start allowance, drift, peak ratio and ambiguity must be positive"
+        )
     rate = plan.sample_rate
     sweep, _ = sweep_from_reference(plan.reference)
     template = log_sweep_waveform(sweep, rate)
@@ -227,15 +249,25 @@ def locate_in_recording(
 
     anchor = float(playback_starts_at or 0)  # where drive frame 0 lies in `samples`
     anchor_frame = 0
+    unanchored = playback_starts_at is None  # own clock, and no marker found yet
     matches = []
-    for marker, frame in zip(plan.ids, plan.frames, strict=True):
+    for k, (marker, frame) in enumerate(zip(plan.ids, plan.frames, strict=True)):
         scheduled = anchor + frame
         half = search_s * rate + max_drift_ppm * 1e-6 * abs(frame - anchor_frame)
+        after = half
+        if unanchored:
+            # Capture began an unknown time before playback: search on over the
+            # allowance, but stop short of the next marker's earliest start.
+            after += start_allowance_s * rate
+            if k + 1 < len(plan.frames):
+                upcoming = plan.frames[k + 1] * (1 - max_drift_ppm * 1e-6) - 1
+                after = min(after, upcoming - scheduled)
         status, position, window, ratio, runner_up = _locate(
             signal,
             template,
             scheduled,
             half,
+            after,
             full_scale,
             min_peak_ratio=min_peak_ratio,
             ambiguity=ambiguity,
@@ -243,6 +275,7 @@ def locate_in_recording(
         )
         if status == FOUND:
             anchor, anchor_frame = position - frame, frame
+            unanchored = False
         matches.append(
             MarkerMatch(
                 marker=marker,
@@ -268,7 +301,8 @@ def _locate(
     signal: np.ndarray,
     template: np.ndarray,
     scheduled: float,
-    half: float,
+    before: float,
+    after: float,
     full_scale: float | None,
     *,
     min_peak_ratio: float,
@@ -277,8 +311,8 @@ def _locate(
 ) -> tuple[str, float | None, tuple[int, int], float, float]:
     """(status, position, window, peak ratio, runner-up) for one marker."""
     length = len(template)
-    first = max(0, int(np.floor(scheduled - half)))
-    last = min(len(signal) - length, int(np.ceil(scheduled + half)))
+    first = max(0, int(np.floor(scheduled - before)))
+    last = min(len(signal) - length, int(np.ceil(scheduled + after)))
     window = (first, last)
     if last - first < 2:
         return MISSING, None, window, 0.0, 0.0

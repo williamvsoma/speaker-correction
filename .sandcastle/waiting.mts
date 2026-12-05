@@ -9,10 +9,21 @@
 //   - a pull request has been sent back for a second try (labelled retry).
 //
 // With too little of the subscription left it waits until enough is left
-// again. GitHub, the usage check, the planner and the work are passed in, so
-// the tests can stand in for them; main.mts passes the real ones.
+// again.
+//
+// The owner, or the collection program over SSH, can pause it
+// (collection-control.sh, pausing.mts). A run asked to pause starts nothing
+// more: before each cycle and before it plans, it holds until the pause is
+// cleared. Work it has started (tickets being built and delivered) is
+// finished first. It says what it is doing, working, waiting or held, so that
+// the pause can be confirmed only once nothing runs.
+//
+// GitHub, the usage check, the planner, the work and the pause request are
+// passed in, so the tests can stand in for them; main.mts passes the real
+// ones.
 
 import type { Issue } from "./landing.mts";
+import type { Activity } from "./pausing.mts";
 import type { UsageVerdict } from "./usage.mts";
 
 // The open issues and pull requests, as gh lists them.
@@ -58,6 +69,13 @@ export type Cycles = {
   say(line: string): void;
   // Says what the run leaves open, each time it starts waiting for work.
   report?(): Promise<void>;
+  // Whether a pause is requested now (pausing.mts). Without it the run is
+  // never paused.
+  pauseRequested?(): boolean;
+  // Said whenever the run starts working, waiting or holding.
+  activity?(activity: Activity): void;
+  // How often a held run looks whether the pause has been cleared.
+  holdEveryMs?: number;
   maxParallel: number;
   // How often GitHub is looked at while nothing has changed.
   lookEveryMs: number;
@@ -73,6 +91,26 @@ const minutes = (ms: number) => {
 
 // Runs cycles until the process is stopped; it never returns.
 export const keepGoing = async (c: Cycles): Promise<never> => {
+  const doing = (activity: Activity) => c.activity?.(activity);
+  const requested = () => c.pauseRequested?.() ?? false;
+
+  // Said to be working before the request is read, so that a pause asked for
+  // at the same moment is either seen here or finds the run working, never
+  // waiting while it starts work.
+  const unlessPaused = async () => {
+    doing("working");
+    if (!requested()) return;
+    doing("held");
+    c.say(
+      "Paused: a pause is requested, and no ticket work runs. Resume with .sandcastle/collection-control.sh resume.",
+    );
+    do {
+      await c.pause(c.holdEveryMs ?? c.lookEveryMs);
+    } while (requested());
+    doing("working");
+    c.say("Resumed.");
+  };
+
   const look = async (): Promise<string | undefined> => {
     try {
       return await c.look();
@@ -90,6 +128,7 @@ export const keepGoing = async (c: Cycles): Promise<never> => {
     } catch (error) {
       c.say(`  Could not report: ${String(error)}`);
     }
+    doing("waiting");
     c.say(
       `Waiting for work: nothing has changed on GitHub since the last plan. Looking every ${minutes(c.lookEveryMs)} for an issue labelled ready-for-agent or changed, an issue or pull request closed, ready-for-human removed from a pull request, or retry put on one. Stop with Ctrl+C.`,
     );
@@ -101,6 +140,7 @@ export const keepGoing = async (c: Cycles): Promise<never> => {
   };
 
   const untilUsage = async (reason: string) => {
+    doing("waiting");
     c.say(
       `Waiting for usage: ${reason}. Checking every ${minutes(c.usageEveryMs)} until enough is left again. Stop with Ctrl+C.`,
     );
@@ -120,17 +160,22 @@ export const keepGoing = async (c: Cycles): Promise<never> => {
     // plan that failed is not tried again until GitHub changes.
     const failed = async (error: unknown) => {
       const wait = minutes(c.lookEveryMs);
+      doing("waiting");
       c.say(
         `  Cycle ${cycle} failed: ${String(error)}; trying again in ${wait === "minute" ? "1 minute" : wait}.`,
       );
       await c.pause(c.lookEveryMs);
     };
+    await unlessPaused();
     try {
       await c.land();
     } catch (error) {
       await failed(error);
       continue;
     }
+    // Landing may take long; a pause asked for meanwhile holds the run
+    // before it plans and starts tickets.
+    await unlessPaused();
 
     // No agent is started on what has been planned already.
     const now = await look();

@@ -164,6 +164,8 @@ def test_markers_are_located_to_a_fraction_of_a_sample_in_both_mic_streams(tmp_p
     assert located.take_id == "long0001"
     assert located.plan == plan
     assert [mic.role for mic in located.mics] == [MEASUREMENT, TIMING]
+    assert located.mic(TIMING).playback_starts_at == 2400
+    assert located.mic(MEASUREMENT).playback_starts_at is None
     for role, known in [(TIMING, timing_known), (MEASUREMENT, measurement_known)]:
         mic = located.mic(role)
         assert [match.marker for match in mic.matches] == list(plan.ids)

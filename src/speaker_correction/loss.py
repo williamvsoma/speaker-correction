@@ -5,28 +5,150 @@ The residual `y - d` is passed through a fixed short error filter, then squared
 and averaged over samples (and mic positions, on leading axes). With
 `weighting="none"` the filter is the identity and the error is the sample MSE,
 the baseline every other weighting is compared with (training.md, Error
-weighting). Otherwise `weighting` is the filter's taps, fixed before training.
+weighting). A list of taps is one fixed error filter.
+
+The auditory-band weighting (`erb_weighting`, Q-10, P-02) passes the residual
+through a bank of band filters instead, one per ERB band (Glasberg and Moore),
+and counts the error in each band relative to the target's energy in that band:
+
+    error = mean over active bands b of  sum (h_b * (y - d))²  /  sum (h_b * d)²
+
+with both sums over samples and mic positions. Each active band contributes
+equally, however loud the target is there. A band is active when the target's
+energy in it is above zero and no more than `floor_db` (60 dB by default) below
+the target's loudest band. Inactive bands are left out: error where the target
+has (next to) nothing has no level to be relative to, and is not counted. A
+target silent in every band has no error to give and is refused.
 
 Boundary and valid samples: every sample of `y` and `d` counts, and nothing
-counts outside them. The error filter is causal and starts from rest: before
+counts outside them. Every error filter is causal and starts from rest: before
 the first sample both signals are taken as silence, which they are, since
-nothing is sent before it. The filter's tail past the last sample is dropped.
+nothing is sent before it. The filters' tails past the last sample are dropped.
 The fit (`simulation.fit_linear`) solves for exactly this error.
 """
 
+import math
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy
+import scipy.optimize
 import scipy.signal
 
-Weighting = str | Sequence[float] | numpy.ndarray
-"""`"none"`, or the taps of a fixed short FIR error filter."""
+LOWEST_BAND_HZ = 20.0
+"""The centre of the lowest auditory band: the bottom of hearing."""
+
+HIGHEST_BAND_HZ = 20_000.0
+"""No band is centred above the top of hearing, nor above 0.45 of the sample rate."""
+
+FLOOR_DB = -60.0
+"""How far below the target's loudest band a band may be and still count. A
+numerical safeguard against dividing by near-zero band energies, not a
+perceptual threshold; whether it changes the result is open (Q-10)."""
+
+_TAIL_DB = -60.0
+"""Each band filter runs until the lowest band's envelope is this far below its peak."""
+
+
+@dataclass(frozen=True, eq=False)
+class BandWeighting:
+    """Error counted per band, relative to the target in that band, with each
+    active band weighted equally. `filters` holds one causal FIR filter per band
+    (bands, taps); `centres_hz` their centre frequencies."""
+
+    filters: numpy.ndarray
+    centres_hz: numpy.ndarray
+    sample_rate_hz: float
+    floor_db: float = FLOOR_DB
+
+    def __post_init__(self) -> None:
+        filters = numpy.array(self.filters, dtype=numpy.float64)
+        centres = numpy.array(self.centres_hz, dtype=numpy.float64)
+        if filters.ndim != 2 or filters.shape[0] == 0 or filters.shape[1] == 0:
+            raise ValueError("band filters must be a non-empty (bands, taps) array")
+        if not numpy.all(numpy.isfinite(filters)):
+            raise ValueError("band filters must have finite taps")
+        if not numpy.all(numpy.any(filters != 0.0, axis=1)):
+            raise ValueError("a band filter of all zeros passes nothing")
+        if centres.shape != (filters.shape[0],) or not numpy.all(numpy.isfinite(centres)):
+            raise ValueError("give one finite centre frequency per band filter")
+        if not (math.isfinite(self.sample_rate_hz) and self.sample_rate_hz > 0):
+            raise ValueError(f"the bands' sample rate must be positive, not {self.sample_rate_hz}")
+        if not (math.isfinite(self.floor_db) and self.floor_db <= 0):
+            raise ValueError(f"the band floor must be finite and at most 0 dB, not {self.floor_db}")
+        filters.setflags(write=False)
+        centres.setflags(write=False)
+        object.__setattr__(self, "filters", filters)
+        object.__setattr__(self, "centres_hz", centres)
+
+
+Weighting = str | Sequence[float] | numpy.ndarray | BandWeighting
+"""`"none"`, the taps of a fixed short FIR error filter, or a `BandWeighting`."""
+
+
+def erb_hz(frequency_hz: Any) -> Any:
+    """The equivalent rectangular bandwidth of the auditory filter centred at
+    `frequency_hz` (Glasberg and Moore, 1990): 24.7 (4.37 f / 1000 + 1)."""
+    return 24.7 * (4.37e-3 * numpy.asarray(frequency_hz) + 1.0)
+
+
+def erb_number(frequency_hz: Any) -> Any:
+    """How many ERBs lie below `frequency_hz`: 21.4 log10(4.37 f / 1000 + 1)."""
+    return 21.4 * numpy.log10(4.37e-3 * numpy.asarray(frequency_hz) + 1.0)
+
+
+def erb_number_to_hz(number: Any) -> Any:
+    """The frequency `number` ERBs up: the inverse of `erb_number`."""
+    return (10.0 ** (numpy.asarray(number) / 21.4) - 1.0) / 4.37e-3
+
+
+def erb_weighting(sample_rate_hz: float, floor_db: float = FLOOR_DB) -> BandWeighting:
+    """The auditory bands of Glasberg and Moore: one band per ERB, centred from
+    20 Hz up to 20 kHz or 0.45 of the sample rate, whichever is lower.
+
+    Each band is a 4th-order gammatone FIR filter of bandwidth 1.019 ERB (SciPy's
+    `gammatone`). All filters have one length: until the lowest band's envelope
+    has fallen 60 dB below its peak (4,096 taps, 85 ms, at 48 kHz).
+
+    A band's target energy is summed over samples and mic positions. A band is
+    inactive, and its error does not count, where the target has no energy in it
+    or more than `floor_db` (default `FLOOR_DB`, -60 dB) less than in its loudest
+    band. The floor is a numerical safeguard against dividing by near-zero band
+    energies, not a perceptual threshold (03-architecture/training.md, Q-10).
+    """
+    rate = float(sample_rate_hz)
+    if not (math.isfinite(rate) and 0.45 * rate > LOWEST_BAND_HZ):
+        raise ValueError(
+            f"a sample rate of {sample_rate_hz} Hz leaves no room for auditory bands "
+            f"above {LOWEST_BAND_HZ:g} Hz"
+        )
+    highest = min(HIGHEST_BAND_HZ, 0.45 * rate)
+    first = erb_number(LOWEST_BAND_HZ)
+    count = math.floor(erb_number(highest) - first + 1e-9) + 1
+    centres = erb_number_to_hz(first + numpy.arange(count))
+    length = _gammatone_length(centres[0], rate)
+    filters = numpy.stack(
+        [scipy.signal.gammatone(centre, "fir", numtaps=length, fs=rate)[0] for centre in centres]
+    )
+    return BandWeighting(filters, centres, rate, floor_db)
+
+
+def _gammatone_length(frequency_hz: float, sample_rate_hz: float) -> int:
+    """Taps until the envelope t³ exp(-2π b t), b = 1.019 ERB, is `_TAIL_DB` under
+    its peak at 2π b t = 3."""
+    level = 10.0 ** (_TAIL_DB / 20.0)
+    peak = 3.0 * math.log(3.0) - 3.0
+    x = scipy.optimize.brentq(lambda x: 3.0 * math.log(x) - x - peak - math.log(level), 3.0, 200.0)
+    bandwidth = 1.019 * float(erb_hz(frequency_hz))
+    return math.ceil(x / (2.0 * math.pi * bandwidth) * sample_rate_hz) + 1
 
 
 def error_filter(weighting: Weighting) -> numpy.ndarray:
-    """The taps of the error filter that `weighting` names."""
+    """The taps of the one error filter that `weighting` names."""
+    if isinstance(weighting, BandWeighting):
+        raise ValueError("a band weighting has one filter per band, not one error filter")
     if isinstance(weighting, str):
         if weighting == "none":
             return numpy.ones(1)
@@ -38,27 +160,97 @@ def error_filter(weighting: Weighting) -> numpy.ndarray:
 
 
 def weight(signal: numpy.ndarray, weighting: Weighting) -> numpy.ndarray:
-    """Pass `signal` through the error filter along its last axis: causal, from
-    rest, cut to the signal's length."""
+    """Pass `signal` through the one error filter along its last axis: causal,
+    from rest, cut to the signal's length."""
     return scipy.signal.lfilter(error_filter(weighting), [1.0], signal, axis=-1)
 
 
+def split_into_bands(signal: numpy.ndarray, filters: numpy.ndarray) -> numpy.ndarray:
+    """Pass `signal` (..., frames) through each filter of (bands, taps): causal,
+    from rest, cut to the signal's length. Gives (..., bands, frames)."""
+    signal = numpy.asarray(signal, dtype=numpy.float64)
+    frames = signal.shape[-1]
+    shaped = filters.reshape((1,) * (signal.ndim - 1) + filters.shape)
+    split = scipy.signal.fftconvolve(signal[..., None, :], shaped, axes=-1)
+    return split[..., :frames]
+
+
+def _band_energies(signal: numpy.ndarray, filters: numpy.ndarray) -> numpy.ndarray:
+    """Energy of `signal` in each band, summed over samples and leading axes."""
+    split = split_into_bands(signal, filters)
+    return numpy.sum(split**2, axis=tuple(i for i in range(split.ndim) if i != split.ndim - 2))
+
+
+def _active_bands(energies: numpy.ndarray, floor_db: float) -> numpy.ndarray:
+    loudest = numpy.max(energies)
+    if not loudest > 0.0:
+        raise ValueError("the target is silent in every band: no level to count error against")
+    return (energies > 0.0) & (energies >= loudest * 10.0 ** (floor_db / 10.0))
+
+
+def error_bank(weighting: Weighting, target: numpy.ndarray) -> tuple[numpy.ndarray, numpy.ndarray]:
+    """The error filters (bands, taps) and their gains for `target`, so that
+
+        waveform_error(y, target, weighting) == sum_b gains[b] * sum (h_b * (y - target))²
+
+    with the inner sum over samples and leading axes. One error filter has the
+    gain 1 / (number of samples); a band weighting gives each active band
+    1 / (active bands × the target's energy in it), and an inactive band 0.
+    """
+    target = numpy.asarray(target, dtype=numpy.float64)
+    if not isinstance(weighting, BandWeighting):
+        return error_filter(weighting)[None, :], numpy.array([1.0 / target.size])
+    energies = _band_energies(target, weighting.filters)
+    active = _active_bands(energies, weighting.floor_db)
+    gains = numpy.zeros(energies.shape)
+    gains[active] = 1.0 / (numpy.count_nonzero(active) * energies[active])
+    return weighting.filters, gains
+
+
+def band_errors(y: Any, d: Any, weighting: BandWeighting) -> numpy.ndarray:
+    """The error in each band relative to the target's energy there:
+    sum (h_b * (y - d))² / sum (h_b * d)², NaN for an inactive band. Their mean
+    over the active bands is `waveform_error(y, d, weighting)`."""
+    y, d = _check_signals(y, d)
+    y = numpy.asarray(y, dtype=numpy.float64)
+    d = numpy.asarray(d, dtype=numpy.float64)
+    target_energies = _band_energies(d, weighting.filters)
+    active = _active_bands(target_energies, weighting.floor_db)
+    errors = numpy.full(target_energies.shape, numpy.nan)
+    residual_energies = _band_energies(y - d, weighting.filters)
+    errors[active] = residual_energies[active] / target_energies[active]
+    return errors
+
+
+def _check_signals(y: Any, d: Any) -> tuple[Any, Any]:
+    if tuple(y.shape) != tuple(d.shape):
+        raise ValueError(f"y has shape {tuple(y.shape)} and d has shape {tuple(d.shape)}")
+    if len(y.shape) == 0 or y.shape[-1] == 0:
+        raise ValueError("the signals hold no samples to score")
+    return y, d
+
+
 def waveform_error(y: Any, d: Any, weighting: Weighting = "none") -> Any:
-    """Mean of the squared error-filtered residual `y - d`, time on the last axis.
+    """The weighted error of `y` against the target `d`, time on the last axis:
+    the mean of the squared error-filtered residual, or for a band weighting the
+    mean over active bands of each band's error relative to the target there.
 
     NumPy arrays give a float. Torch tensors give a scalar tensor through which
     the error backpropagates to `y` (and `d`).
     """
-    if tuple(y.shape) != tuple(d.shape):
-        raise ValueError(f"y has shape {tuple(y.shape)} and d has shape {tuple(d.shape)}")
-    taps = error_filter(weighting)
-    if len(y.shape) == 0 or y.shape[-1] == 0:
-        raise ValueError("the signals hold no samples to score")
+    if not isinstance(weighting, BandWeighting):
+        error_filter(weighting)
+    _check_signals(y, d)
     torch = _torch_if(y, d)
     if torch is not None:
-        return _torch_filtered_mean_square(torch, torch.as_tensor(y) - torch.as_tensor(d), taps)
+        if isinstance(weighting, BandWeighting):
+            return _torch_band_error(torch, y, d, weighting)
+        residual = torch.as_tensor(y) - torch.as_tensor(d)
+        return _torch_filtered_mean_square(torch, residual, error_filter(weighting))
+    if isinstance(weighting, BandWeighting):
+        return float(numpy.nanmean(band_errors(y, d, weighting)))
     residual = numpy.asarray(y, dtype=numpy.float64) - numpy.asarray(d, dtype=numpy.float64)
-    return float(numpy.mean(weight(residual, taps) ** 2))
+    return float(numpy.mean(weight(residual, weighting) ** 2))
 
 
 def effort_penalty(u: Any, effort_lambda: float, effort_filter: Weighting = "none") -> Any:
@@ -107,10 +299,25 @@ def _torch_if(*signals: Any) -> Any:
     return None
 
 
+def _torch_filter(torch: Any, signal: Any, filters: numpy.ndarray) -> Any:
+    """Each row of `signal` through each filter, causal from rest: (rows, bands, frames)."""
+    kernel = torch.tensor(filters, dtype=signal.dtype, device=signal.device)
+    rows = signal.reshape(-1, 1, signal.shape[-1])
+    padded = torch.nn.functional.pad(rows, (kernel.shape[-1] - 1, 0))
+    return torch.nn.functional.conv1d(padded, kernel.flip(-1).unsqueeze(1))
+
+
 def _torch_filtered_mean_square(torch: Any, signal: Any, taps: numpy.ndarray) -> Any:
-    kernel = torch.as_tensor(taps, dtype=signal.dtype, device=signal.device)
-    frames = signal.shape[-1]
-    rows = signal.reshape(-1, 1, frames)
-    padded = torch.nn.functional.pad(rows, (kernel.numel() - 1, 0))
-    filtered = torch.nn.functional.conv1d(padded, kernel.flip(0).view(1, 1, -1))
-    return torch.mean(filtered**2)
+    return torch.mean(_torch_filter(torch, signal, taps[None, :]) ** 2)
+
+
+def _torch_band_error(torch: Any, y: Any, d: Any, weighting: BandWeighting) -> Any:
+    y = torch.as_tensor(y)
+    d = torch.as_tensor(d)
+    residual = y - d
+    target_energies = torch.sum(_torch_filter(torch, d, weighting.filters) ** 2, dim=(0, 2))
+    active = _active_bands(target_energies.detach().cpu().numpy(), weighting.floor_db)
+    mask = torch.as_tensor(active, device=residual.device)
+    residual_bands = _torch_filter(torch, residual, weighting.filters)
+    residual_energies = torch.sum(residual_bands**2, dim=(0, 2))
+    return torch.mean(residual_energies[mask] / target_energies[mask])

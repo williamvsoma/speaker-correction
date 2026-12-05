@@ -13,11 +13,20 @@ calibration constant at 1). Nothing here plays or records.
 from dataclasses import dataclass
 
 import numpy
+import scipy.fft
 import scipy.linalg
 import scipy.signal
 import scipy.sparse.linalg
 
-from speaker_correction.loss import Weighting, check_effort_lambda, waveform_error, weight
+from speaker_correction.loss import (
+    BandWeighting,
+    Weighting,
+    check_effort_lambda,
+    error_bank,
+    split_into_bands,
+    waveform_error,
+    weight,
+)
 
 SAMPLE_RATE = 48_000
 """The sample rate of the rig (D-23)."""
@@ -196,13 +205,15 @@ def fit_linear(
 
     It minimises the same `waveform_error` that `held_out_error` scores, over the
     same samples, with the same `weighting`. The room, the corrector and the error
-    filter are linear, causal and start from rest, so their order does not change
-    the first `signal.size` samples: the corrector is fitted from the weighted mic
-    signal of the uncorrected input to the weighted target.
+    filters are linear, causal and start from rest, so their order does not change
+    the first `signal.size` samples: the corrector is fitted from the mic signal
+    of the uncorrected input, through each error filter, to the target through the
+    same filter. A band weighting normalises each band to the energy of this
+    input's target in that band (`loss.error_bank`).
 
     The default filter is about 85 ms at 48 kHz, with half of it as lookahead, as
     D-33 proposes for the 500 ms filter. `regularisation` is relative to the
-    weighted mic signal's energy.
+    weighted mic signal's energy: its weighted error against silence.
 
     `effort_lambda` adds the effort penalty (P-01): the fit minimises
     `waveform_error` plus `effort_penalty` of the drive, the corrector's output
@@ -218,8 +229,10 @@ def fit_linear(
             f"a fitting signal of {signal.size} samples is shorter than the filter ({taps} taps)"
         )
     _check_target_reaches(room, signal, lookahead)
-    recorded = weight(room.play(signal), weighting)
-    wanted = weight(target(room, signal, lookahead), weighting)
+    _check_sample_rate(room, weighting)
+    wanted = target(room, signal, lookahead)
+    filters, gains = error_bank(weighting, wanted)
+    active = gains > 0
     # The drive is the corrector applied to the input, so its effort-filtered
     # samples are the taps applied to the effort-filtered input.
     try:
@@ -227,54 +240,82 @@ def fit_linear(
     except ValueError as problem:
         raise ValueError(f"effort filter: {problem}") from None
     coefficients = _solve_valid_least_squares(
-        recorded, wanted, taps, regularisation, effort_lambda, charged_input
+        split_into_bands(room.play(signal), filters[active]),
+        split_into_bands(wanted, filters[active]),
+        gains[active],
+        taps,
+        regularisation,
+        effort_lambda / signal.size,
+        charged_input,
     )
     return LinearCorrector(taps=coefficients, lookahead=lookahead)
+
+
+def _check_sample_rate(room: Room, weighting: Weighting) -> None:
+    if isinstance(weighting, BandWeighting) and weighting.sample_rate_hz != room.sample_rate:
+        raise ValueError(
+            f"the bands are for a sample rate of {weighting.sample_rate_hz:g} Hz "
+            f"and the room's is {room.sample_rate} Hz"
+        )
 
 
 def _solve_valid_least_squares(
     recorded: numpy.ndarray,
     wanted: numpy.ndarray,
+    gains: numpy.ndarray,
     taps: int,
     regularisation: float,
-    effort_lambda: float,
+    effort_weight: float,
     charged_input: numpy.ndarray,
 ) -> numpy.ndarray:
-    """Solve (X^T X + effort_lambda * U^T U + regularisation * E * I) w = X^T wanted,
-    where X and U are the convolution matrices of `recorded` and `charged_input`
-    cut to their length (the samples the error and the effort penalty average
-    over) and E is the energy of `recorded`. Dividing by the length gives the
-    gradient of waveform error plus effort penalty.
+    """Solve (sum_b g_b X_b^T X_b + effort_weight * U^T U + regularisation * E * I) w
+    = sum_b g_b X_b^T wanted_b, where X_b is the convolution matrix of
+    `recorded[b]` (the mic signal through error filter b) cut to its length (the
+    samples the error scores), g_b the filter's gain, U the convolution matrix of
+    `charged_input` (the effort-filtered input) cut to its length (the samples
+    the effort penalty averages over) and E = sum_b g_b |recorded[b]|² the
+    weighted mic energy. With `effort_weight` the effort λ over the number of
+    samples, this is the gradient of waveform error plus effort penalty.
 
-    X and U are never formed: conjugate gradients apply them by FFT convolution,
-    so memory stays O(taps + signal length). The Toeplitz normal equations of the
-    full convolutions, which also count the corrector's taps - 1 tail rows past
-    the signal's end, are the preconditioner.
+    No X_b or U is formed: conjugate gradients apply them by FFT, with each
+    transform computed once, so memory stays O(bands × (taps + signal length)).
+    The Toeplitz normal equations of the full convolutions, which also count the
+    corrector's taps - 1 tail rows past the signal's end, are the preconditioner.
     """
-    frames = recorded.size
-    autocorrelation = _autocorrelation(recorded)
-    energy = autocorrelation[0]
-    damping = regularisation * energy
-    charged = effort_lambda > 0.0
+    frames = recorded.shape[-1]
+    # Long enough that no product below wraps around: the mic signal's frames
+    # plus the corrector's taps.
+    size = scipy.fft.next_fast_len(frames + taps, real=True)
+    spectra = scipy.fft.rfft(recorded, size, axis=-1)
+    weighted_conjugates = gains[:, None] * numpy.conj(spectra)
+    charged = effort_weight > 0.0
+    charged_spectrum = scipy.fft.rfft(charged_input, size) if charged else None
 
-    def correlate_back(residual: numpy.ndarray, against: numpy.ndarray) -> numpy.ndarray:
-        """Lags 0 to taps - 1 of residual against `against`: X^T residual for X its
-        convolution matrix."""
-        return scipy.signal.oaconvolve(residual, against[::-1])[frames - 1 : frames - 1 + taps]
+    def correlate_back(band_spectra: numpy.ndarray) -> numpy.ndarray:
+        """sum_b g_b X_b^T v_b, from the spectra of v_b: lags 0 to taps - 1."""
+        summed = numpy.sum(weighted_conjugates * band_spectra, axis=0)
+        return scipy.fft.irfft(summed, size)[:taps]
 
-    def gram(signal: numpy.ndarray, coefficients: numpy.ndarray) -> numpy.ndarray:
-        return correlate_back(scipy.signal.oaconvolve(signal, coefficients)[:frames], signal)
+    autocorrelation = correlate_back(spectra)
+    damping = regularisation * autocorrelation[0]
 
     def normal(coefficients: numpy.ndarray) -> numpy.ndarray:
-        product = gram(recorded, coefficients) + damping * coefficients
+        coefficient_spectrum = scipy.fft.rfft(coefficients, size)
+        mic = scipy.fft.irfft(spectra * coefficient_spectrum, size, axis=-1)
+        product = correlate_back(scipy.fft.rfft(mic[:, :frames], size, axis=-1)) + (
+            damping * coefficients
+        )
         if charged:
-            product += effort_lambda * gram(charged_input, coefficients)
+            drive = scipy.fft.irfft(charged_spectrum * coefficient_spectrum, size)[:frames]
+            back = numpy.conj(charged_spectrum) * scipy.fft.rfft(drive, size)
+            product += effort_weight * scipy.fft.irfft(back, size)[:taps]
         return product
 
-    right_hand_side = correlate_back(wanted, recorded)
-    preconditioner_column = autocorrelation[:taps].copy()
+    right_hand_side = correlate_back(scipy.fft.rfft(wanted, size, axis=-1))
+    preconditioner_column = autocorrelation.copy()
     if charged:
-        preconditioner_column += effort_lambda * _autocorrelation(charged_input)[:taps]
+        charged_autocorrelation = scipy.fft.irfft(numpy.abs(charged_spectrum) ** 2, size)[:taps]
+        preconditioner_column += effort_weight * charged_autocorrelation
     preconditioner_column[0] += damping
     # Gohberg-Semencul: from the first column of the Toeplitz inverse, one
     # Levinson solve, the inverse applies as triangular Toeplitz products by FFT.
@@ -308,11 +349,6 @@ def _solve_valid_least_squares(
     return coefficients
 
 
-def _autocorrelation(signal: numpy.ndarray) -> numpy.ndarray:
-    """Lags 0 onward of `signal` against itself."""
-    return scipy.signal.fftconvolve(signal, signal[::-1])[signal.size - 1 :]
-
-
 def held_out_error(
     room: Room,
     corrector: LinearCorrector,
@@ -324,5 +360,6 @@ def held_out_error(
     the mean squared sample error."""
     signal = numpy.asarray(signal, dtype=numpy.float64)
     _check_target_reaches(room, signal, corrector.lookahead)
+    _check_sample_rate(room, weighting)
     recorded = room.play(corrector.apply(signal))
     return waveform_error(recorded, target(room, signal, corrector.lookahead), weighting)

@@ -14,6 +14,8 @@ import numpy
 import scipy.linalg
 import scipy.signal
 
+from speaker_correction.loss import Weighting, waveform_error, weight
+
 SAMPLE_RATE = 48_000
 """The sample rate of the rig (D-23)."""
 
@@ -125,14 +127,19 @@ def fit_linear(
     taps: int = 4096,
     lookahead: int = 2048,
     regularisation: float = 1e-6,
+    weighting: Weighting = "none",
 ) -> LinearCorrector:
     """Fit a FIR corrector by regularised least squares on one input.
 
-    The room is linear, so filtering before or after it gives the same mic signal:
-    the filter is fitted from the mic signal of the uncorrected input to the
-    target. The default filter is about 85 ms at 48 kHz, with half of it as
-    lookahead, as D-33 proposes for the 500 ms filter. `regularisation` is
-    relative to the mic signal's energy per sample.
+    It minimises the same `waveform_error` that `held_out_error` scores, over the
+    same samples, with the same `weighting`. The room, the corrector and the error
+    filter are linear, causal and start from rest, so their order does not change
+    the first `signal.size` samples: the corrector is fitted from the weighted mic
+    signal of the uncorrected input to the weighted target.
+
+    The default filter is about 85 ms at 48 kHz, with half of it as lookahead, as
+    D-33 proposes for the 500 ms filter. `regularisation` is relative to the
+    weighted mic signal's energy.
     """
     if not 0 <= lookahead < taps:
         raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
@@ -142,21 +149,37 @@ def fit_linear(
             f"a fitting signal of {signal.size} samples is shorter than the filter ({taps} taps)"
         )
     _check_target_reaches(room, signal, lookahead)
-    recorded = room.play(signal)
-    wanted = target(room, signal, lookahead)
+    recorded = weight(room.play(signal), weighting)
+    wanted = weight(target(room, signal, lookahead), weighting)
     autocorrelation = scipy.signal.correlate(recorded, recorded, method="fft")
     crosscorrelation = scipy.signal.correlate(wanted, recorded, method="fft")
     zero_lag = recorded.size - 1
-    column = autocorrelation[zero_lag : zero_lag + taps].copy()
-    column[0] *= 1 + regularisation
-    coefficients = scipy.linalg.solve_toeplitz(column, crosscorrelation[zero_lag : zero_lag + taps])
+    # The autocorrelation counts every sample of the full convolution, including
+    # the corrector's tail past the signal's end, which the error does not score.
+    # Take those taps - 1 rows back out: row m holds recorded[size + m - k] at
+    # each tap k > m, the taps that still reach into the signal.
+    tail = numpy.zeros(taps)
+    tail[1:] = recorded[::-1][: taps - 1]
+    beyond = scipy.linalg.toeplitz(numpy.zeros(taps - 1), tail)
+    normal = scipy.linalg.toeplitz(autocorrelation[zero_lag : zero_lag + taps])
+    normal -= beyond.T @ beyond
+    normal[numpy.diag_indices(taps)] += regularisation * autocorrelation[zero_lag]
+    coefficients = scipy.linalg.solve(
+        normal, crosscorrelation[zero_lag : zero_lag + taps], assume_a="pos"
+    )
     return LinearCorrector(taps=coefficients, lookahead=lookahead)
 
 
-def held_out_error(room: Room, corrector: LinearCorrector, signal: numpy.ndarray) -> float:
-    """Mean squared sample error of the corrected mic signal against the target,
-    on an input that was not used to fit the corrector."""
+def held_out_error(
+    room: Room,
+    corrector: LinearCorrector,
+    signal: numpy.ndarray,
+    weighting: Weighting = "none",
+) -> float:
+    """The `waveform_error` of the corrected mic signal against the target, on an
+    input that was not used to fit the corrector. With `weighting="none"` it is
+    the mean squared sample error."""
     signal = numpy.asarray(signal, dtype=numpy.float64)
     _check_target_reaches(room, signal, corrector.lookahead)
     recorded = room.play(corrector.apply(signal))
-    return float(numpy.mean((recorded - target(room, signal, corrector.lookahead)) ** 2))
+    return waveform_error(recorded, target(room, signal, corrector.lookahead), weighting)

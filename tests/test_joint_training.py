@@ -17,6 +17,7 @@ from speaker_correction.cross_feed_constraint import (
 )
 from speaker_correction.forward_model import DriverModel, ForwardModel, predict_mics
 from speaker_correction.joint_training import (
+    POWER_TIME_CONSTANT_S,
     RESIDUALS,
     Corrector,
     Objective,
@@ -24,6 +25,7 @@ from speaker_correction.joint_training import (
     apply_corrector,
     build_residual,
     initialize_corrector,
+    running_power,
     train_corrector,
 )
 from speaker_correction.loss import effort_penalty, waveform_error
@@ -37,6 +39,7 @@ from speaker_correction.simulation import (
     generate_input,
     generate_stereo_input,
 )
+from speaker_correction.sustained import running_average
 
 SAMPLE_RATE = 8_000
 ROOM_TAPS = 16
@@ -104,7 +107,7 @@ class _Biased(Residual):
         super().__init__()
         self.offset = torch.nn.Parameter(torch.tensor(1e-9, dtype=torch.float64))
 
-    def forward(self, drives):
+    def forward(self, drives, power):
         return torch.zeros_like(drives) + self.offset
 
     def zero_correction_(self):
@@ -196,7 +199,9 @@ def test_each_speaker_keeps_its_own_state_through_the_shared_weights(fitted):
     louder = x.copy()
     louder[1] *= 5.0
     left_linear = apply_linear(x, corrector.linear_filters())[:1]
-    left_alone = corrector.residual(torch.from_numpy(left_linear)).detach().numpy()[0]
+    left = torch.from_numpy(left_linear)
+    left_power = running_power(left, SAMPLE_RATE, POWER_TIME_CONSTANT_S)
+    left_alone = corrector.residual(left, left_power).detach().numpy()[0]
     assert numpy.max(numpy.abs(left_alone)) > 1e-3
     for signal in (x, louder):
         drives = apply_corrector(signal, corrector)
@@ -233,7 +238,7 @@ def test_build_residual_is_the_one_factory_for_every_candidate():
         residual = build_residual(kind, seed=4)
         assert isinstance(residual, Residual)
         assert all(p.dtype == torch.float64 for p in residual.parameters())
-        assert torch.all(residual(probe) == 0)
+        assert torch.all(residual(probe, probe**2) == 0)
     same = build_residual("tcn", seed=4, channels=4, layers=2)
     again = build_residual("tcn", seed=4, channels=4, layers=2)
     other = build_residual("tcn", seed=5, channels=4, layers=2)
@@ -426,3 +431,148 @@ def test_a_start_outside_the_cap_is_refused():
             seed=0,
             cross_feed_cap=cross_feed_cap("strict"),
         )
+
+
+# One learned gain per speaker around the shared network, which also sees each
+# speaker's power history (P-30, corrector.md Inputs).
+
+
+def test_the_power_history_is_each_speaker_s_running_average_of_power():
+    drives = generate_stereo_input(20, 3_000, rms=0.3)
+    drives[1, 1_000:] = 0.0  # the right speaker falls silent
+    power = running_power(torch.from_numpy(drives), SAMPLE_RATE, 0.05).numpy()
+    for speaker in range(2):
+        numpy.testing.assert_allclose(
+            power[speaker],
+            running_average(drives[speaker] ** 2, SAMPLE_RATE, 0.05),
+            rtol=1e-9,
+            atol=1e-15,
+        )
+    assert power[1, -1] < 1e-2 * power[1, 999]
+    assert power[0, -1] > 0.5 * 0.3**2
+    one = running_power(torch.from_numpy(drives[:1]), SAMPLE_RATE, 0.05).numpy()
+    numpy.testing.assert_allclose(one[0], power[0], rtol=1e-12, atol=1e-18)
+
+
+class _Recording(Residual):
+    """A stand-in candidate: it keeps the drives and power histories it is
+    given, and corrects each speaker by `scale · drive²`."""
+
+    def __init__(self):
+        super().__init__()
+        self.scale = torch.nn.Parameter(torch.tensor(0.0, dtype=torch.float64))
+        self.seen: list[tuple[numpy.ndarray, numpy.ndarray]] = []
+
+    def forward(self, drives, power):
+        self.seen.append((drives.detach().numpy().copy(), power.detach().numpy().copy()))
+        return self.scale * drives**2
+
+    def zero_correction_(self):
+        with torch.no_grad():
+            self.scale.zero_()
+
+
+def test_each_speaker_s_input_is_multiplied_by_its_gain_and_its_correction_divided_by_it(
+    fitted,
+):
+    gains = (0.5, 3.0)
+    corrector = initialize_corrector(
+        fitted, residual=_Recording(), speaker_gains=gains, power_time_constant_s=0.02
+    )
+    assert corrector.speaker_gains == pytest.approx(gains, rel=1e-15)
+    assert corrector.power_time_constant_s == 0.02
+    with torch.no_grad():
+        corrector.residual.scale.fill_(0.25)
+    corrector.residual.seen.clear()
+    x = generate_stereo_input(21, 1_600, rms=0.3)
+    x[1, 800:] = 0.0
+    linear = apply_linear(x, fitted)
+    drives = apply_corrector(x, corrector)
+    (seen_drives, seen_power) = corrector.residual.seen[-1]
+    for speaker, gain in enumerate(gains):
+        scaled = gain * linear[speaker]
+        numpy.testing.assert_allclose(seen_drives[speaker], scaled, rtol=1e-12, atol=1e-15)
+        numpy.testing.assert_allclose(
+            seen_power[speaker],
+            running_average(scaled**2, SAMPLE_RATE, 0.02),
+            rtol=1e-9,
+            atol=1e-15,
+        )
+        # correction = 0.25 · (g·v)² / g, added to the linear drive v
+        numpy.testing.assert_allclose(
+            drives[speaker], linear[speaker] + 0.25 * scaled**2 / gain, rtol=1e-12, atol=1e-15
+        )
+    # The histories are independent: without a cross path, a louder left input
+    # leaves the right speaker's history as it was.
+    apart = initialize_corrector(
+        _cross_only(fitted, 0.0),
+        residual=_Recording(),
+        speaker_gains=gains,
+        power_time_constant_s=0.02,
+    )
+    louder = x.copy()
+    louder[0] *= 5.0
+    histories = []
+    for signal in (x, louder):
+        apply_corrector(signal, apart)
+        histories.append(apart.residual.seen[-1][1])
+    numpy.testing.assert_array_equal(histories[0][1], histories[1][1])
+    numpy.testing.assert_allclose(histories[1][0], 25.0 * histories[0][0], rtol=1e-9, atol=1e-15)
+    assert histories[0][1, -1] < 1e-2 * histories[0][1, 799]
+
+
+def test_gains_and_time_constant_are_checked(fitted):
+    for gains in ((1.0,), (1.0, 0.0), (1.0, -2.0), (1.0, float("nan")), (1.0, 1.0, 1.0)):
+        with pytest.raises(ValueError, match="gain"):
+            initialize_corrector(fitted, residual=build_residual(), speaker_gains=gains)
+    for tau in (0.0, -1.0, float("inf")):
+        with pytest.raises(ValueError, match="time constant"):
+            initialize_corrector(fitted, residual=build_residual(), power_time_constant_s=tau)
+    unrated = LinearFilters(*(numpy.array(getattr(fitted, p)) for p in PATHS), lookahead=0)
+    with pytest.raises(ValueError, match="sample rate"):
+        initialize_corrector(unrated, residual=build_residual())
+
+
+def test_both_gains_learn_through_the_shared_weights_from_the_linear_start():
+    model = _forward_model()
+    filters = _start().linear_filters()
+    start = initialize_corrector(
+        filters, residual=build_residual("tcn", seed=0), speaker_gains=(1.0, 2.0)
+    )
+    # The zero start is the linear output, whatever the gains.
+    numpy.testing.assert_array_equal(
+        apply_corrector(TRAINING_INPUT, start), apply_linear(TRAINING_INPUT, filters)
+    )
+    shared = [name for name, _ in start.residual.named_parameters()]
+    run = train_corrector(
+        start,
+        model,
+        TRAINING_INPUT,
+        _training_target(),
+        steps=4,
+        seed=0,
+        linear_learning_rate=0.0,
+        residual_learning_rate=1e-2,
+        gain_learning_rate=1e-2,
+    )
+    trained = run.corrector
+    assert start.speaker_gains == pytest.approx((1.0, 2.0), rel=1e-15)
+    for before, after in zip(start.speaker_gains, trained.speaker_gains, strict=True):
+        assert after != pytest.approx(before, rel=1e-6)
+    assert [name for name, _ in trained.residual.named_parameters()] == shared
+    assert run.losses[-1] < run.losses[0]
+    # Each speaker's error reaches its own gain and the one set of shared weights.
+    x = torch.from_numpy(TRAINING_INPUT)
+
+    def gradients(speaker: int):
+        trained.zero_grad()
+        (apply_corrector(x, trained)[speaker] ** 2).sum().backward()
+        return trained.log_gains.grad.clone(), [
+            p.grad.clone() for p in trained.residual.parameters()
+        ]
+
+    (left_gain, left_weights), (right_gain, right_weights) = gradients(0), gradients(1)
+    assert left_gain[0] != 0 and left_gain[1] == 0
+    assert right_gain[1] != 0 and right_gain[0] == 0
+    for from_left, from_right in zip(left_weights, right_weights, strict=True):
+        assert from_left.abs().sum() > 0 and from_right.abs().sum() > 0

@@ -19,6 +19,7 @@ from speaker_correction.loss import (
     waveform_error_by_position,
 )
 from speaker_correction.processed_output import check_processed_output
+from speaker_correction.room_stretch import estimate_room_stretch
 from speaker_correction.shared_target import (
     score_predictions,
     stereo_target,
@@ -58,6 +59,7 @@ __all__ = [
     "effort_penalty",
     "erb_weighting",
     "estimate_arrival_times",
+    "estimate_room_stretch",
     "estimate_umik_phase",
     "fit_forward_model",
     "fit_linear",

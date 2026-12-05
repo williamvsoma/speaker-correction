@@ -17,6 +17,7 @@ from speaker_correction.loss import (
     waveform_error,
     waveform_error_by_position,
 )
+from speaker_correction.processed_output import check_processed_output
 from speaker_correction.shared_target import (
     score_predictions,
     stereo_target,
@@ -48,6 +49,7 @@ __all__ = [
     "align_speakers",
     "apply_linear",
     "boost_response",
+    "check_processed_output",
     "constrain_cross_feed",
     "effort_penalty",
     "erb_weighting",

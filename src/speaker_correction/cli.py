@@ -40,6 +40,18 @@ speaker-correction stop clear --by William|agent --reason <why> [--data-root <fo
     collection agent, with a reason for the log and the next take's manifest.
     A clear plays nothing; the next take is asked for separately.
 
+speaker-correction collect <plan.toml> --position <position> [--resume] [--data-root <folder>]
+speaker-correction collect <plan.toml> --status [--data-root <folder>]
+    Run a take plan's unfinished takes in order at the mic position the mics are
+    at now, each through the pre-check and the one-take path, and report each
+    recorded take by its manifest ID (collection.py). It ends when the plan is
+    complete (exit 0), when the next take needs the mics moved (exit 3), or at a
+    take that failed: refused, not saved, a latched stop (exit 1, naming the take
+    and the stage). A started plan runs again only with --resume, from its first
+    unfinished take. --status prints every planned take's last status and plays
+    nothing. No audio device adapter is built yet, so a run refuses and plays
+    nothing.
+
 speaker-correction runtime-reference [--output-dir <folder>]
     Write the reference files the Rust corrector is tested against (ADR 0002)
     into runtime/reference/linear/ of this checkout, or into --output-dir: a
@@ -52,6 +64,17 @@ import signal
 import sys
 from pathlib import Path
 
+from speaker_correction import collection
+from speaker_correction.collection import (
+    MOVE,
+    STOPPED,
+    CollectionRefused,
+    NoAudioDevice,
+    PlanError,
+    collect,
+    plan_status,
+    read_plan,
+)
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
 from speaker_correction.jobs import JobFailed, checkout_root, run_one, serve
@@ -74,7 +97,7 @@ from speaker_correction.stop_latch import (
     StopLatch,
     StopLatched,
 )
-from speaker_correction.takes import DATA_FOLDER
+from speaker_correction.takes import DATA_FOLDER, MANIFEST_PATH
 
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
@@ -186,7 +209,31 @@ def main(argv: list[str] | None = None) -> int:
     stop_clear.add_argument("--reason", help="why, for the log and the next take's manifest")
     stop_clear.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
 
+    collect_parser = commands.add_parser(
+        "collect",
+        help="run a take plan's unfinished takes in order at the current mic position",
+    )
+    collect_parser.add_argument("plan", type=Path, help="the take plan (TOML)")
+    collect_parser.add_argument("--position", help="the mic position the mics are at now")
+    collect_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="go on with a started plan from its first unfinished take",
+    )
+    collect_parser.add_argument(
+        "--status", action="store_true", help="print each planned take's status; play nothing"
+    )
+    collect_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    collect_parser.add_argument(
+        "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
+    )
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "collect":
+        if not arguments.status and not arguments.position:
+            collect_parser.error("a run needs --position, the mic position the mics are at now")
+        return collect_command(arguments)
 
     if arguments.command == "stop":
         if arguments.stop_command == "clear" and not (arguments.reason or "").strip():
@@ -276,6 +323,40 @@ def main(argv: list[str] | None = None) -> int:
         print("speaker-correction: stopped; no result collected", file=sys.stderr)
         return 130
     return 0
+
+
+def collect_command(arguments: argparse.Namespace) -> int:
+    """The collect command: run a take plan, or print its status."""
+    data_root = arguments.data_root or DATA_FOLDER
+    manifest = arguments.manifest or MANIFEST_PATH
+    try:
+        plan = read_plan(arguments.plan)
+        if arguments.status:
+            for status in plan_status(plan, manifest=manifest, data_folder=data_root):
+                line = f"{status.take_id}  {status.state}  at {status.position}"
+                if status.stage:
+                    line += f"  ({status.stage}): {status.message}"
+                print(line)
+            return 0
+        report = collect(
+            plan,
+            position=arguments.position,
+            session=collection.open_session(),
+            resume=arguments.resume,
+            manifest=manifest,
+            data_folder=data_root,
+            progress=print,
+        )
+    except (PlanError, CollectionRefused, NoAudioDevice) as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("speaker-correction: interrupted; completed takes are kept", file=sys.stderr)
+        return 130
+    print(report.summary())
+    if report.outcome == STOPPED:
+        return 1
+    return 3 if report.outcome == MOVE else 0
 
 
 def stop_command(arguments: argparse.Namespace) -> int:

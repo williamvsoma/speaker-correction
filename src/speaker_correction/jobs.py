@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 from speaker_correction.experiment import PLOT_NAMES, RESULT_NAME, result_folder
+from speaker_correction.queue import INVALID, job_state
 
 
 class JobFailed(RuntimeError):
@@ -33,7 +34,8 @@ def run_one(name: str, device: str, *, root: Path) -> str:
     """Run the pending experiment `name` in the checkout at `root` and commit its result.
 
     Returns the commit's hash. Raises `JobFailed`, with no commit made, when the
-    experiment already has a result (it is not pending), does not finish with one,
+    experiment already has a result (it is not pending), its queue declaration
+    `job.toml` is invalid, it does not finish with a result,
     or its result cannot be committed, in which case the collected result is
     removed again so the experiment stays pending.
     """
@@ -42,6 +44,9 @@ def run_one(name: str, device: str, *, root: Path) -> str:
     result = results / RESULT_NAME
     if result.exists():
         raise JobFailed(f"experiment {name!r} is not pending: {result} already exists")
+    job = job_state(root, name)
+    if job.state == INVALID:
+        raise JobFailed(f"experiment {name!r} is invalid and is not launched: {job.problem}")
 
     process = subprocess.run(experiment_command(name, device), cwd=root)
     if process.returncode != 0 or not result.is_file():

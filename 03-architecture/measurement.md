@@ -213,6 +213,8 @@ Postma and Katz found large errors in estimated decay time when they averaged wa
 
 On every long take, predict each sweep that has two neighbours by interpolating between those neighbours. Compare the prediction with the actual sweep. The neighbours are 20 minutes apart. This is harder than the 10-minute spacing used in training, so a pass is conservative. The check needs no extra sweeps and can flag sudden changes, such as a door opening. Only run a take with five-minute sweeps if this check fails.
 
+`long_take.long_take` builds a long take's timeline. The same fixed sweep, the marker, plays on the chosen speakers at the start, at the end and every ten minutes between (`TEN_MINUTES`), or every five on the rerun (`FIVE_MINUTES`; `marker_schedule(p17_check_failed=True)`). The material plays in order between the markers. The whole timeline, markers and material together, passes the pre-check from the playback history before it can play. `long_take.record_long_take` records it. The take manifest keeps the plan in the take's `[take.markers]` table: the marker's reference, which makes the same marker again; each marker's ID (`marker00`, `marker01`, ...) and the frame in the drive where its sweep starts; the markers the time-stretch fit uses (all of them); and the check's assignments, each marker that has two neighbours with the two it is predicted from. The drive's playback table gives each marker's sweep on the playback clock. `long_take.take_marker_plan` reads the plan back from a loaded take.
+
 No temperature reading is needed. A sensor is optional and only for curiosity. The corrector itself takes no temperature or time-of-day input.
 
 The repeatability floor shows whether drift stays within the tolerance of the listening volume (Q-15).

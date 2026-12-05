@@ -6,6 +6,9 @@
 # checksum. A take recorded by the measurement program has a [take.drive] too:
 # the exact drive that passed the pre-check and played, as 24-bit FLAC in the
 # same folder, with its checksum, routing, playback frames and checked level.
+# A long take also has a [take.markers] table: its fixed sweep markers, their
+# reference, IDs and frames, and the drift check's assignments
+# (speaker_correction.long_take).
 # A take's portion is spelled training, validation or locked_test
 # (05-plan/experiment-design/portions.md).
 #

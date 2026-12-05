@@ -353,12 +353,12 @@ class TakeFailed(RuntimeError):
     """A take did not complete, and the manifest lists nothing for it.
 
     `stage` says where it failed: `drive` (the drive is not shaped for the device,
-    the block size is not positive, or the drive does not fit the 24-bit grid;
-    nothing was opened), `refused` (the pre-check refused it; nothing played),
-    `setup` (the inputs could not be opened as asked), `capture` (the device failed
-    while capturing), `interrupted` (an input reported an interrupted capture) or
-    `save` (the take writer failed, or the take ID is already listed). The cause is
-    chained."""
+    the block size is not positive, a capture length is given and is not positive,
+    or the drive does not fit the 24-bit grid; nothing was opened), `refused` (the
+    pre-check refused it; nothing played), `setup` (the inputs could not be opened as
+    asked), `capture` (the device failed while capturing), `interrupted` (an input
+    reported an interrupted capture) or `save` (the take writer failed, or the take
+    ID is already listed). The cause is chained."""
 
     def __init__(self, stage: Stage, message: str):
         super().__init__(message)
@@ -416,14 +416,16 @@ def record_take(
     A take ID already listed, a portion not spelled as the manifest spells it, a
     drive that is not (frames, channels) with at least one frame and exactly the
     device's output channels (no more than `SPEAKERS`), a block size that is not
-    positive, or a drive off the 24-bit grid is refused before anything opens. Every other
-    failure raises `TakeFailed` after playback is stopped and the inputs released.
+    positive, a `capture_frames` given and below 1, or a drive off the 24-bit grid
+    is refused before anything opens; the drive, block size and capture length are
+    refused as `TakeFailed('drive', ...)`. Every other failure raises `TakeFailed`
+    after playback is stopped and the inputs released.
     """
     portion = Portion(portion)
     if take_listed(take_id, manifest=manifest):
         raise TakeFailed("save", f"{manifest} already lists take {take_id!r}")
     device = session.device
-    _check_drive_shape(drive, device.output_channels, block_frames, take_id)
+    _check_drive_shape(drive, device.output_channels, block_frames, capture_frames, take_id)
     try:
         grid = quantize_drive(drive)
     except ValueError as error:
@@ -486,10 +488,15 @@ def record_take(
 
 
 def _check_drive_shape(
-    drive: np.ndarray, output_channels: int, block_frames: int, take_id: str
+    drive: np.ndarray,
+    output_channels: int,
+    block_frames: int,
+    capture_frames: int | None,
+    take_id: str,
 ) -> None:
     """Refuse, as `TakeFailed('drive', ...)`, a drive the device cannot play as one
-    channel per speaker, or a block size that is not positive."""
+    channel per speaker, a block size that is not positive, or a capture length
+    given and not positive."""
     shape = np.shape(drive)
     channels = output_channels
     if channels > len(SPEAKERS):
@@ -507,6 +514,11 @@ def _check_drive_shape(
     if block_frames < 1:
         raise TakeFailed(
             "drive", f"take {take_id!r}: block_frames must be positive, not {block_frames}"
+        )
+    if capture_frames is not None and capture_frames < 1:
+        raise TakeFailed(
+            "drive",
+            f"take {take_id!r}: capture_frames must be positive, not {capture_frames}",
         )
 
 

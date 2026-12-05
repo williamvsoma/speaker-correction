@@ -269,22 +269,26 @@ def test_a_drive_beyond_the_24_bit_grid_is_refused_before_anything_opens(folders
 
 
 @pytest.mark.parametrize(
-    "signal, block_frames",
+    "signal, block_frames, capture_frames",
     [
-        (drive()[:, 0], 1000),  # 1-D: no speaker channels
-        (np.zeros((FRAMES, 3)), 1000),  # a channel more than the device plays
-        (np.zeros((0, 2)), 1000),  # no frames
-        (drive(), 0),  # no block size
+        (drive()[:, 0], 1000, None),  # 1-D: no speaker channels
+        (np.zeros((FRAMES, 3)), 1000, None),  # a channel more than the device plays
+        (np.zeros((0, 2)), 1000, None),  # no frames
+        (drive(), 0, None),  # no block size
+        (drive(), 1000, 0),  # nothing to capture
+        (drive(), 1000, -5),  # a negative capture length
     ],
-    ids=["1-D", "3 channels", "no frames", "no block"],
+    ids=["1-D", "3 channels", "no frames", "no block", "no capture", "negative capture"],
 )
 def test_a_drive_not_shaped_for_the_device_is_refused_before_anything_opens(
-    folders, signal, block_frames
+    folders, signal, block_frames, capture_frames
 ):
     device = rig()
 
     with pytest.raises(TakeFailed) as failed:
-        record(folders, device, signal, block_frames=block_frames)
+        record(
+            folders, device, signal, block_frames=block_frames, capture_frames=capture_frames
+        )
 
     assert failed.value.stage == "drive"
     assert device.log == []

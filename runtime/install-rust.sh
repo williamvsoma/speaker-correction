@@ -9,5 +9,7 @@ if ! command -v rustup >/dev/null 2>&1; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
     sh -s -- -y --quiet --profile minimal --default-toolchain none --no-modify-path
 fi
-rustup toolchain install
+# No self-update: in a sandbox the rustup may be the host's, in a read-only
+# folder, and an update of itself fails the install.
+rustup toolchain install --no-self-update
 cargo --version

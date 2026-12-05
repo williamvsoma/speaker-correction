@@ -105,7 +105,7 @@ required_takes = ["2027-01-10-T0-music-01", "2027-01-10-T1-music-01"]
 
 Its `run.py` takes one more option, `--data-root <folder>`, the data folder the takes are in, and reads them with `speaker_correction.takes.load_take(take_id, data_folder=Path(arguments.data_root))`. The runner looks for takes in `~/data/speaker-correction/` ([ADR 0004](../adr/0004-recordings-and-training-runs.md)), or in the folder `jobs serve --data-root <folder>` (or `run-one`, `list`) names, and passes the script that same folder, made absolute. `experiment <name>` by hand does the same. A script on generated data, whose `job.toml` names no takes, is not given `--data-root`.
 
-The recordings reach the desktop by `rsync`, so a job can be merged before its takes are there. Before it would launch the job, the runner checks its takes, in two steps:
+The recordings reach the desktop by `rsync` (`rig/sync-takes.sh DESKTOP to-desktop`, run on the MacBook), so a job can be merged before its takes are there. Before it would launch the job, the runner checks its takes, in two steps:
 
 1. It reads each named take's portion from the manifest, before it opens or hashes any FLAC. A job naming a `locked_test` take is **refused** with the take named, and never launched, unless its `job.toml` declares `opens_locked_test = true`. Only the locked-test evaluation, run once after every choice is frozen, declares it (D-31, [held-out data](../../03-architecture/training.md#held-out-data)).
 2. It looks for each take's FLAC files in the data folder and checks each against its SHA-256 checksum in the manifest. While a take has no manifest entry, or a file is absent or does not match its checksum (still being copied, say), the job is **waiting**, with the take and the file named.
@@ -222,7 +222,7 @@ uv run speaker-correction experiment release-quiet --session <id>   # when the s
 - The reservation stays until `release-quiet` for the same session. It survives the collection program exiting, crashing or being cancelled, and it never expires. So the collection program releases it however the session ends, and if it could not, release it by hand with the session's id, which the refused launch prints.
 - `release-quiet` is safe to repeat: with nothing held it says `no quiet reservation was held`. Another session's id is refused.
 
-The reservation lives in `.runs/quiet-reservation.json`, which Git ignores. It holds the MacBook checkout quiet only. The desktop's job runner and Sandcastle are paused over SSH, as ADR 0004 says.
+The reservation lives in `.runs/quiet-reservation.json`, which Git ignores. It holds the MacBook checkout quiet only. The desktop's job runner and Sandcastle are paused over SSH, as ADR 0004 says; Sandcastle with [`collection-control.sh`](sandcastle.md#pausing-for-a-collection-session).
 
 ## How the result reaches Sandcastle
 

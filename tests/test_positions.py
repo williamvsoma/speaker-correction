@@ -333,7 +333,7 @@ CUBE = {
 }
 
 
-def test_a_generated_volume_repeats_from_its_seed_and_shares_the_time_reference():
+def test_a_generated_volume_repeats_from_its_seed_and_delays_each_position_by_its_own_arrival():
     volume = generate_listening_volume(seed=0, positions=CUBE, speakers=2)
     again = generate_listening_volume(seed=0, positions=CUBE, speakers=2)
 
@@ -342,12 +342,13 @@ def test_a_generated_volume_repeats_from_its_seed_and_shares_the_time_reference(
         assert len(rooms) == 2
         for room, same in zip(rooms, again[position], strict=True):
             numpy.testing.assert_array_equal(room.impulse_response, same.impulse_response)
-    # The centre of the volume is the reference for time alignment: every
-    # position's target allows the centre's travel time for each speaker.
+    # P-33: at each position each speaker is delayed by its own travel time to
+    # that position, read from the first arrival.
+    for rooms in volume.values():
+        for room in rooms:
+            assert numpy.argmax(numpy.abs(room.impulse_response)) == room.travel_delay
     for speaker in range(2):
-        centre = volume["centre"][speaker]
-        assert numpy.argmax(numpy.abs(centre.impulse_response)) == centre.travel_delay
-        assert {rooms[speaker].travel_delay for rooms in volume.values()} == {centre.travel_delay}
+        assert volume["front"][speaker].travel_delay != volume["back"][speaker].travel_delay
 
 
 def test_the_speakers_are_in_front_so_the_back_hears_them_later():

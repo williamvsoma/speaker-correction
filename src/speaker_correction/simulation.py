@@ -26,8 +26,8 @@ requested position, by ID. `fit_linear` fits one set of filters to the
 requested positions, minimising the mean over positions of each position's
 `waveform_error`, and `held_out_error_by_position` scores the same filters at
 any position of the volume, fitted or not (Q-04). `generate_listening_volume`
-generates such a volume, with the centre of the volume as the reference for
-time alignment.
+generates such a volume, with each position delayed by its own first arrival
+per speaker (P-33).
 """
 
 import math
@@ -62,11 +62,10 @@ class Room:
     """A simulated linear path from the DAC to the mic.
 
     `travel_delay` is the delay the target allows for the travel time, in
-    samples. For one position it is the first arrival, where the direct sound
-    sits in `impulse_response`. In a listening volume it is the travel time to
-    the reference position, the centre of the volume, so every position is
-    aligned to the same time; a position nearer or farther hears the direct
-    sound earlier or later.
+    samples: the first arrival, where the direct sound sits in
+    `impulse_response`. In a listening volume each position has its own room
+    per speaker, so each position and speaker is delayed by its own travel
+    time to that position (P-33).
     """
 
     impulse_response: numpy.ndarray
@@ -251,8 +250,8 @@ def generate_listening_volume(
     plane standing wave. At each position the direct sound and every
     reflection arrive after their own distance (to the nearest sample) and
     fall with it, so the positions agree in the bass and differ where a
-    centimetre matters. Every position's `travel_delay` is the centre's: the
-    centre is the reference for time alignment (measurement.md, Positions).
+    centimetre matters. Each room's `travel_delay` is that position's own direct
+    arrival from that speaker (P-33).
     """
     if speakers not in (1, 2):
         raise ValueError(f"a listening volume has one or two speakers, not {speakers}")
@@ -287,7 +286,6 @@ def generate_listening_volume(
         mode_direction = rng.normal(size=3)
         mode_direction /= numpy.linalg.norm(mode_direction)
         mode_phase = rng.uniform(0.0, 2.0 * numpy.pi)
-        travel_delay = int(delay(numpy.array(distance)))
         rooms = {}
         for position, place in places.items():
             response = numpy.zeros(frames)
@@ -308,7 +306,7 @@ def generate_listening_volume(
                 * numpy.sin(2 * numpy.pi * mode_hz * after)
                 * numpy.exp(-after / decay_s)
             )
-            rooms[position] = Room(response, travel_delay, sample_rate)
+            rooms[position] = Room(response, arrival, sample_rate)
         by_speaker.append(rooms)
     if speakers == 1:
         return dict(by_speaker[0])

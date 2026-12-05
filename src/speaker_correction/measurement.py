@@ -399,6 +399,7 @@ def record_take(
     block_frames: int = 4800,
     capture_frames: int | None = None,
     stimulus_frames: Mapping[str, tuple[int, int]] | None = None,
+    markers: Mapping[str, Scalar] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -418,6 +419,8 @@ def record_take(
     `stimulus_frames` names parts of the drive, each `(start, end)` frames into it
     (the sweep of a sweep take, `sweep_stimulus`); the drive's playback table holds
     each as `<name>_start_frame` and `<name>_end_frame` on the playback clock.
+    `markers` goes to the manifest as the take's `[take.markers]` table (the sweep
+    markers of a long take, `long_take`).
 
     A take ID already listed, a portion not spelled as the manifest spells it, a
     drive that is not (frames, channels) with at least one frame and exactly the
@@ -481,6 +484,7 @@ def record_take(
                 },
                 inputs=_mic_inputs(capture),
                 drive=_played_drive(grid, played, capture, session, frames, parts),
+                markers=markers,
                 manifest=manifest,
                 data_folder=data_folder,
             )

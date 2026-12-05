@@ -8,7 +8,9 @@
 //! the expected one's, however the stream is cut into blocks. Generated
 //! samples only: nothing plays.
 
-use speaker_correction_core::{Corrector, LinearFilters, LinearPaths, PolynomialResidual};
+use speaker_correction_core::{
+    Corrector, LinearFilters, LinearPaths, PolynomialResidual, PowerHistory,
+};
 
 const INPUT: &[u8] = include_bytes!("../../reference/speaker-gain/input.f32");
 const LINEAR: &[u8] = include_bytes!("../../reference/speaker-gain/linear.f32");
@@ -103,6 +105,7 @@ fn corrector_with(gains: [f64; 2], coefficients: Vec<f64>) -> Corrector<Polynomi
         linear_filters(),
         PolynomialResidual::new(coefficients),
         gains,
+        PowerHistory::new(48_000.0, 0.8),
     )
 }
 

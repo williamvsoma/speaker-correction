@@ -9,12 +9,14 @@ use alloc::vec::Vec;
 /// gives each speaker its own copy, so each has its own state.
 ///
 /// It is given the speaker's drive already multiplied by the speaker gain
-/// (P-30), one sample at a time in order, and gives the correction of that
-/// sample on the same gain-scaled scale. The power history the network is
-/// also to see is not passed yet (#340).
+/// (P-30), one sample at a time in order, with that speaker's power history
+/// (`PowerHistory`: the running average of the gain-scaled drive's square,
+/// this sample included; corrector.md, Inputs), and gives the correction of
+/// that sample on the same gain-scaled scale.
 pub trait Residual {
-    /// Take in the next gain-scaled drive sample and give its correction.
-    fn step(&mut self, scaled: f64) -> f64;
+    /// Take in the next gain-scaled drive sample and its speaker's power
+    /// history at that sample, and give the sample's correction.
+    fn step(&mut self, scaled: f64, power: f64) -> f64;
 
     /// Put the residual back to rest, as built: whatever it holds of earlier
     /// samples forgotten. Allocates nothing.
@@ -29,7 +31,8 @@ pub trait Residual {
 /// a2·u² + a3·u³ + ...
 /// ```
 ///
-/// with no memory. No coefficients, or all zero, give no correction.
+/// with no memory; like the Python one, it does not use the power history.
+/// No coefficients, or all zero, give no correction.
 #[derive(Clone, Debug)]
 pub struct PolynomialResidual {
     coefficients: Vec<f64>,
@@ -58,12 +61,12 @@ impl PolynomialResidual {
 }
 
 impl Residual for PolynomialResidual {
-    fn step(&mut self, scaled: f64) -> f64 {
-        let mut power = scaled;
+    fn step(&mut self, scaled: f64, _power: f64) -> f64 {
+        let mut term = scaled;
         let mut correction = 0.0;
         for &coefficient in &self.coefficients {
-            power *= scaled;
-            correction += coefficient * power;
+            term *= scaled;
+            correction += coefficient * term;
         }
         correction
     }

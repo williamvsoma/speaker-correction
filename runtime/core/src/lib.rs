@@ -15,6 +15,7 @@ mod export;
 mod fir;
 mod json;
 mod linear;
+mod power;
 mod residual;
 mod sha256;
 mod stereo;
@@ -25,6 +26,7 @@ pub use export::{
 };
 pub use fir::Fir;
 pub use linear::LinearFilters;
+pub use power::PowerHistory;
 pub use residual::{PolynomialResidual, Residual};
 pub use sha256::sha256_hex;
 pub use stereo::{LinearPaths, StereoFir};

@@ -10,9 +10,9 @@ from speaker_correction.loss import waveform_error
 from speaker_correction.simulation import (
     fit_linear,
     generate_input,
+    generate_room,
     held_out_error,
     no_correction,
-    simulate_room,
 )
 from speaker_correction.weighting import iso226_contour, iso226_weighting
 
@@ -131,7 +131,7 @@ def test_a_sample_rate_without_1_khz_is_refused(sample_rate_hz):
 
 def test_a_tiny_fit_and_its_held_out_score_accept_the_filter():
     simulated_listening_level_phon = 75
-    room = simulate_room(seed=0, length_s=0.01)
+    room = generate_room(seed=0, length_s=0.01)
     weighting = iso226_weighting(room.sample_rate, simulated_listening_level_phon)
     fitting = generate_input(seed=1, frames=4_000)
     held_out = generate_input(seed=2, frames=4_000)

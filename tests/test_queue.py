@@ -103,6 +103,7 @@ def test_jobs_list_shows_pending_and_completed_jobs(repository, monkeypatch, cap
     status = main(["jobs", "list"])
 
     lines = capsys.readouterr().out.splitlines()
+    assert lines.pop(0) == "runner: none"
     assert lines[0].split() == ["completed", "complete"]
     assert lines[1].startswith("invalid") and "boolean" in lines[1]
     assert lines[2].split() == ["queued", "pending"]

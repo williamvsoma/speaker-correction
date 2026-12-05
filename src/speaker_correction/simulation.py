@@ -1,8 +1,10 @@
-"""A simulated room, a linear corrector fitted to it, and the error on held-out
-input: the thin end-to-end slice of ADR 0001 (P-09).
+"""A simulated speaker and room, a linear corrector fitted to it, and the error
+on held-out input: the thin end-to-end slice of ADR 0001 (P-09).
 
 The room is purely linear (P-37): one impulse response from the signal sent to
-the DAC to the mic. The corrector is one causal FIR filter, fitted by regularised
+the DAC to the mic. The speaker may add distortion with known parameters before
+the room (H1); `simulate_room` gives the mic signal and `simulated_distortion`
+its nonlinear contribution. The corrector is one causal FIR filter, fitted by regularised
 least squares (P-05) so that the mic signal approaches the target: the input
 delayed by the travel time plus the lookahead (P-33, with one speaker and the
 calibration constant at 1). Nothing here plays or records.
@@ -15,7 +17,7 @@ import scipy.linalg
 import scipy.signal
 import scipy.sparse.linalg
 
-from speaker_correction.loss import Weighting, waveform_error, weight
+from speaker_correction.loss import Weighting, check_effort_lambda, waveform_error, weight
 
 SAMPLE_RATE = 48_000
 """The sample rate of the rig (D-23)."""
@@ -64,7 +66,7 @@ def no_correction(lookahead: int = 0) -> LinearCorrector:
     return LinearCorrector(taps=taps, lookahead=lookahead)
 
 
-def simulate_room(
+def generate_room(
     seed: int,
     sample_rate: int = SAMPLE_RATE,
     length_s: float = 0.1,
@@ -95,6 +97,64 @@ def simulate_room(
     mode = 0.02 * numpy.sin(2 * numpy.pi * mode_hz * after) * numpy.exp(-after / decay_s)
     response[travel_delay:] += mode
     return Room(impulse_response=response, travel_delay=travel_delay, sample_rate=sample_rate)
+
+
+@dataclass(frozen=True)
+class SpeakerDistortion:
+    """The simulated speaker's distortion: known parameters, kept as ground truth.
+
+    The drive `u` sent to the DAC leaves the speaker as
+
+        u + coefficients[0]·u² + coefficients[1]·u³ + ...
+
+    a memoryless polynomial, so the distortion depends on level (H1): at twice
+    the drive, the term in u^k is 2^k times as large. A tone at amplitude A gets
+    harmonics (an a2 of `coefficients[0]` puts a2·A²/2 at twice its frequency),
+    and two tones get intermodulation at their sum and difference. No
+    coefficients is a linear speaker.
+    """
+
+    coefficients: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        coefficients = tuple(float(c) for c in self.coefficients)
+        if not all(numpy.isfinite(coefficients)):
+            raise ValueError(f"the distortion coefficients must be finite: {coefficients}")
+        object.__setattr__(self, "coefficients", coefficients)
+
+    def nonlinear(self, drive: numpy.ndarray) -> numpy.ndarray:
+        """What the speaker adds to `drive`, before the room."""
+        drive = numpy.asarray(drive, dtype=numpy.float64)
+        added = numpy.zeros_like(drive)
+        for power, coefficient in enumerate(self.coefficients, start=2):
+            added += coefficient * drive**power
+        return added
+
+
+def simulate_room(
+    u: numpy.ndarray, room: Room, speaker_distortion: SpeakerDistortion | None = None
+) -> numpy.ndarray:
+    """The simulated mic signal for the drive `u`: the speaker's distortion, then
+    the linear room (P-03's order: driver model, then room impulse response).
+
+    It is the linear contribution, `room.play(u)`, plus `simulated_distortion`.
+    Without `speaker_distortion` the speaker is linear.
+    """
+    u = numpy.asarray(u, dtype=numpy.float64)
+    if speaker_distortion is None:
+        return room.play(u)
+    return room.play(u + speaker_distortion.nonlinear(u))
+
+
+def simulated_distortion(
+    u: numpy.ndarray, room: Room, speaker_distortion: SpeakerDistortion
+) -> numpy.ndarray:
+    """The nonlinear contribution at the mic for the drive `u`: what the
+    speaker's distortion adds, carried through the linear room. With the linear
+    contribution, `room.play(u)`, it sums to `simulate_room(u, room,
+    speaker_distortion)`. It is the ground truth a corrector's neural parts are
+    compared against."""
+    return room.play(speaker_distortion.nonlinear(u))
 
 
 def generate_input(seed: int, frames: int, rms: float = 0.1) -> numpy.ndarray:
@@ -129,6 +189,8 @@ def fit_linear(
     lookahead: int = 2048,
     regularisation: float = 1e-6,
     weighting: Weighting = "none",
+    effort_lambda: float = 0.0,
+    effort_filter: Weighting = "none",
 ) -> LinearCorrector:
     """Fit a FIR corrector by regularised least squares on one input.
 
@@ -141,7 +203,13 @@ def fit_linear(
     The default filter is about 85 ms at 48 kHz, with half of it as lookahead, as
     D-33 proposes for the 500 ms filter. `regularisation` is relative to the
     weighted mic signal's energy.
+
+    `effort_lambda` adds the effort penalty (P-01): the fit minimises
+    `waveform_error` plus `effort_penalty` of the drive, the corrector's output
+    sent to the simulated speaker, through `effort_filter`. Both terms average
+    over the same samples. At 0 (the default) nothing is charged for drive.
     """
+    effort_lambda = check_effort_lambda(effort_lambda)
     if not 0 <= lookahead < taps:
         raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
     signal = numpy.asarray(signal, dtype=numpy.float64)
@@ -152,38 +220,61 @@ def fit_linear(
     _check_target_reaches(room, signal, lookahead)
     recorded = weight(room.play(signal), weighting)
     wanted = weight(target(room, signal, lookahead), weighting)
-    coefficients = _solve_valid_least_squares(recorded, wanted, taps, regularisation)
+    # The drive is the corrector applied to the input, so its effort-filtered
+    # samples are the taps applied to the effort-filtered input.
+    try:
+        charged_input = weight(signal, effort_filter)
+    except ValueError as problem:
+        raise ValueError(f"effort filter: {problem}") from None
+    coefficients = _solve_valid_least_squares(
+        recorded, wanted, taps, regularisation, effort_lambda, charged_input
+    )
     return LinearCorrector(taps=coefficients, lookahead=lookahead)
 
 
 def _solve_valid_least_squares(
-    recorded: numpy.ndarray, wanted: numpy.ndarray, taps: int, regularisation: float
+    recorded: numpy.ndarray,
+    wanted: numpy.ndarray,
+    taps: int,
+    regularisation: float,
+    effort_lambda: float,
+    charged_input: numpy.ndarray,
 ) -> numpy.ndarray:
-    """Solve (X^T X + regularisation * E * I) w = X^T wanted, where X is the
-    convolution matrix of `recorded` cut to its length (the samples the error
-    scores) and E is the energy of `recorded`.
+    """Solve (X^T X + effort_lambda * U^T U + regularisation * E * I) w = X^T wanted,
+    where X and U are the convolution matrices of `recorded` and `charged_input`
+    cut to their length (the samples the error and the effort penalty average
+    over) and E is the energy of `recorded`. Dividing by the length gives the
+    gradient of waveform error plus effort penalty.
 
-    X is never formed: conjugate gradients apply it by FFT convolution, so memory
-    stays O(taps + signal length). The Toeplitz normal equations of the full
-    convolution, which also count the corrector's taps - 1 tail rows past the
-    signal's end, are the preconditioner.
+    X and U are never formed: conjugate gradients apply them by FFT convolution,
+    so memory stays O(taps + signal length). The Toeplitz normal equations of the
+    full convolutions, which also count the corrector's taps - 1 tail rows past
+    the signal's end, are the preconditioner.
     """
     frames = recorded.size
-    reversed_recorded = recorded[::-1]
-    autocorrelation = scipy.signal.fftconvolve(recorded, reversed_recorded)[frames - 1 :]
+    autocorrelation = _autocorrelation(recorded)
     energy = autocorrelation[0]
     damping = regularisation * energy
+    charged = effort_lambda > 0.0
 
-    def correlate_back(residual: numpy.ndarray) -> numpy.ndarray:
-        """X^T residual: lags 0 to taps - 1 of residual against `recorded`."""
-        return scipy.signal.oaconvolve(residual, reversed_recorded)[frames - 1 : frames - 1 + taps]
+    def correlate_back(residual: numpy.ndarray, against: numpy.ndarray) -> numpy.ndarray:
+        """Lags 0 to taps - 1 of residual against `against`: X^T residual for X its
+        convolution matrix."""
+        return scipy.signal.oaconvolve(residual, against[::-1])[frames - 1 : frames - 1 + taps]
+
+    def gram(signal: numpy.ndarray, coefficients: numpy.ndarray) -> numpy.ndarray:
+        return correlate_back(scipy.signal.oaconvolve(signal, coefficients)[:frames], signal)
 
     def normal(coefficients: numpy.ndarray) -> numpy.ndarray:
-        mic = scipy.signal.oaconvolve(recorded, coefficients)[:frames]
-        return correlate_back(mic) + damping * coefficients
+        product = gram(recorded, coefficients) + damping * coefficients
+        if charged:
+            product += effort_lambda * gram(charged_input, coefficients)
+        return product
 
-    right_hand_side = correlate_back(wanted)
+    right_hand_side = correlate_back(wanted, recorded)
     preconditioner_column = autocorrelation[:taps].copy()
+    if charged:
+        preconditioner_column += effort_lambda * _autocorrelation(charged_input)[:taps]
     preconditioner_column[0] += damping
     # Gohberg-Semencul: from the first column of the Toeplitz inverse, one
     # Levinson solve, the inverse applies as triangular Toeplitz products by FFT.
@@ -215,6 +306,11 @@ def _solve_valid_least_squares(
     if info != 0:
         raise RuntimeError(f"the least-squares fit did not converge ({info} iterations)")
     return coefficients
+
+
+def _autocorrelation(signal: numpy.ndarray) -> numpy.ndarray:
+    """Lags 0 onward of `signal` against itself."""
+    return scipy.signal.fftconvolve(signal, signal[::-1])[signal.size - 1 :]
 
 
 def held_out_error(

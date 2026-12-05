@@ -311,12 +311,33 @@ def test_a_recorded_long_take_keeps_its_markers_and_where_they_played(folders):
         {"ids": "marker00 marker01"},
         {"schedule": "ten-minute", "interval_s": 300.0},
         {"marker02_frame": 5},
+        # The end marker starts before the previous marker's block is over.
+        {"marker03_frame": "marker02_frame + 10"},
+        # The drive is not as long as the markers and the material between them.
+        {"drive_frames": 5},
+        # A check predicted from markers that are not its neighbours.
+        {"marker01_fit": "marker00 marker03"},
+        # A marker with two neighbours left out of the checks (P-17 checks every one).
+        {"checks": "marker01", "marker02_fit": None},
+        # A fit that does not use every marker, each once, in order.
+        {"fit": "marker00"},
+        {"fit": "marker00 marker01 marker02 marker03 marker03"},
+        {"fit": "marker01 marker00 marker02 marker03"},
     ],
 )
 def test_a_marker_table_that_does_not_hold_together_is_refused(change):
     plan = plan_markers(25 * 60 * RATE, marker_stimulus(), TEN_MINUTES)
+    table = plan.table()
+    assert plan.ids == ("marker00", "marker01", "marker02", "marker03")
+    for key, value in change.items():
+        if value is None:
+            del table[key]
+        elif value == "marker02_frame + 10":
+            table[key] = table["marker02_frame"] + 10
+        else:
+            table[key] = value
     with pytest.raises(ValueError):
-        marker_plan_from_table({**plan.table(), **change})
+        marker_plan_from_table(table)
 
 
 @pytest.mark.parametrize(

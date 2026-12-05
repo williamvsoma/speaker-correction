@@ -195,8 +195,11 @@ def marker_plan_from_table(table: Mapping[str, Scalar]) -> MarkerPlan:
     """The plan a `[take.markers]` table holds (`MarkerPlan.table`). ValueError for
     a table that does not hold together: a key missing or unknown, a schedule
     named as a planned one at another interval, markers that are not where the
-    schedule puts them, or an assignment that names a marker not in the take or
-    checks a marker against itself."""
+    schedule puts them, an end marker less than one marker block (the reference's
+    `lead_s`, sweep and `tail_s`) after the one before, a drive that does not end
+    with the end marker's block, a fit that is not every marker once in order, or
+    checks that are not every marker with two neighbours, each predicted from
+    those two."""
     missing = [key for key in _KEYS if key not in table]
     if missing:
         raise ValueError(f"the marker table has no {', '.join(missing)}")
@@ -229,23 +232,33 @@ def marker_plan_from_table(table: Mapping[str, Scalar]) -> MarkerPlan:
 
     frames = tuple(int(table[f"{i}_frame"]) for i in ids)
     lead = round(options["lead_s"] * rate)
+    block = lead + sweep_frames + round(options["tail_s"] * rate)
     interior = [frames[0] + k * interval for k in range(len(ids) - 1)]
-    if frames[0] != lead or list(frames[:-1]) != interior or frames[-1] <= frames[-2]:
+    if frames[0] != lead or list(frames[:-1]) != interior or frames[-1] - frames[-2] < block:
         raise ValueError(
-            f"the markers at {frames} are not at the start and every {interval} frames"
+            f"the markers at {frames} are not at the start and every {interval} frames, "
+            f"with the end marker at least one block of {block} frames after the one before"
+        )
+    drive_frames = int(table["drive_frames"])
+    if drive_frames != frames[-1] - lead + block:
+        raise ValueError(
+            f"the drive of {drive_frames} frames does not end with the end marker's block"
         )
     fit = tuple(str(table["fit"]).split())
-    if any(i not in ids for i in fit):
-        raise ValueError(f"the fit names markers not in the take: {fit}")
+    if fit != ids:
+        raise ValueError(f"the fit uses every marker, each once, in order, not {fit}")
+    if checked != ids[1:-1]:
+        raise ValueError(f"every marker with two neighbours is checked, not {checked}")
     checks = []
-    for marker_id in checked:
-        if marker_id not in ids or f"{marker_id}_fit" not in table:
-            raise ValueError(f"marker {marker_id} is checked but not in the take or not assigned")
+    for k, marker_id in enumerate(checked, start=1):
+        if f"{marker_id}_fit" not in table:
+            raise ValueError(f"marker {marker_id} is checked but not assigned")
         pair = tuple(str(table[f"{marker_id}_fit"]).split())
-        if len(pair) != 2 or marker_id in pair:
-            raise ValueError(f"marker {marker_id} cannot be checked against {pair}")
-        if any(i not in ids for i in pair):
-            raise ValueError(f"marker {marker_id} is predicted from markers not in the take")
+        if pair != (ids[k - 1], ids[k + 1]):
+            raise ValueError(
+                f"marker {marker_id} is predicted from its neighbours "
+                f"{ids[k - 1]} and {ids[k + 1]}, not {pair}"
+            )
         checks.append(MarkerCheck(marker_id, (pair[0], pair[1])))
     return MarkerPlan(
         schedule=schedule,
@@ -253,7 +266,7 @@ def marker_plan_from_table(table: Mapping[str, Scalar]) -> MarkerPlan:
         sample_rate=rate,
         interval_frames=interval,
         sweep_frames=sweep_frames,
-        drive_frames=int(table["drive_frames"]),
+        drive_frames=drive_frames,
         ids=ids,
         frames=frames,
         fit=fit,

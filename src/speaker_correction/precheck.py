@@ -48,7 +48,7 @@ from speaker_correction.rig import MEASURED_PATH, MissingMeasurement, read_measu
 from speaker_correction.sustained import SustainedLevels, SustainedState, measure_sustained, rest
 from speaker_correction.true_peak import true_peak
 
-PlaybackState = tuple[SustainedState, ...]
+PlaybackHistory = tuple[SustainedState, ...]
 """Where each speaker's sustained measurement stands after what it has played: one
 `SustainedState` per speaker, left (0) then right (1)."""
 
@@ -171,7 +171,7 @@ class Verdict:
     """
 
     failures: tuple[Failure, ...]
-    projected: PlaybackState | None = None
+    projected: PlaybackHistory | None = None
 
     @property
     def plays(self) -> bool:
@@ -183,7 +183,7 @@ class Verdict:
         return "refused: " + "; ".join(str(failure) for failure in self.failures)
 
 
-def cold_state(sample_rate: float, speakers: int = SPEAKERS) -> PlaybackState:
+def cold_state(sample_rate: float, speakers: int = SPEAKERS) -> PlaybackHistory:
     """The playback history at the start of a session: every speaker's averages
     cold, at `sample_rate`."""
     if not 1 <= speakers <= SPEAKERS:
@@ -234,7 +234,7 @@ def precheck(
 
 def played(
     state: Sequence[SustainedState], samples: numpy.ndarray, sample_rate: float
-) -> PlaybackState:
+) -> PlaybackHistory:
     """The playback history after `samples` played, carrying on from `state`: for a
     sound stopped part way, the samples that did play. Nothing is checked, and
     `state` is not changed. Samples that are not finite numbers are a ValueError:
@@ -250,7 +250,7 @@ def played(
     )
 
 
-def rested(state: Sequence[SustainedState], seconds: float) -> PlaybackState:
+def rested(state: Sequence[SustainedState], seconds: float) -> PlaybackHistory:
     """The playback history after `seconds` of silence on every speaker: the
     averages fall as a coil cools. `state` is not changed."""
     if not seconds >= 0:
@@ -276,7 +276,7 @@ def _speaker_signals(samples: numpy.ndarray, sample_rate: float) -> numpy.ndarra
 
 def _state_for(
     signals: numpy.ndarray, sample_rate: float, state: Sequence[SustainedState] | None
-) -> PlaybackState:
+) -> PlaybackHistory:
     speakers = signals.shape[1]
     if state is None:
         return cold_state(sample_rate, speakers)
@@ -368,13 +368,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--rest",
         type=float,
-        default=0.0,
+        default=None,
         metavar="SECONDS",
         help="with --in-sequence, the silence between one file and the next (default: 0)",
     )
     parser.add_argument("files", nargs="+")
     arguments = parser.parse_args(argv)
-    if not arguments.rest >= 0:
+    if arguments.rest is None:
+        arguments.rest = 0.0
+    elif not arguments.in_sequence:
+        parser.error("--rest only applies with --in-sequence")  # exits 2, not silently ignored
+    elif not arguments.rest >= 0:
         parser.error(f"--rest must be 0 seconds or more, not {arguments.rest}")
 
     try:
@@ -382,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     except (LookupError, ValueError, OSError) as error:
         parser.error(str(error))  # exits 2: nothing is judged against limits it cannot read
     refused = False
-    history: PlaybackState | None = None
+    history: PlaybackHistory | None = None
     for path in arguments.files:
         try:
             verdict = precheck_file(path, limits, history)

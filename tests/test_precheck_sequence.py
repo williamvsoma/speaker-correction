@@ -245,10 +245,10 @@ def test_a_signal_that_is_not_finite_projects_no_state_and_cannot_be_played_into
         played(cold_state(SAMPLE_RATE, speakers=1), samples, SAMPLE_RATE)
 
 
-def write(path, samples):
+def write(path, samples, sample_rate=SAMPLE_RATE):
     import soundfile
 
-    soundfile.write(path, samples, SAMPLE_RATE, subtype="FLOAT")
+    soundfile.write(path, samples, sample_rate, subtype="FLOAT")
 
 
 def test_the_command_checks_files_in_sequence(tmp_path, capsys):
@@ -261,3 +261,47 @@ def test_the_command_checks_files_in_sequence(tmp_path, capsys):
     assert out[-2].endswith("plays: within every limit checked")
     assert "speaker 0: tweeter slow average exceeds its limit by 0.8" in out[-1]
     assert main(["--in-sequence", "--rest", "60", str(path), str(path)]) == 0
+
+
+def test_the_command_refuses_a_rest_outside_a_sequence(tmp_path, capsys):
+    path = tmp_path / "repeated.wav"
+    write(path, numpy.column_stack([REPEATED, QUIET]))
+
+    with pytest.raises(SystemExit) as exit:
+        main(["--rest", "5", str(path), str(path)])
+    assert exit.value.code == 2
+    assert "--rest only applies with --in-sequence" in capsys.readouterr().err
+
+
+def test_the_command_refuses_a_negative_rest(tmp_path, capsys):
+    path = tmp_path / "repeated.wav"
+    write(path, numpy.column_stack([REPEATED, QUIET]))
+
+    with pytest.raises(SystemExit) as exit:
+        main(["--in-sequence", "--rest", "-1", str(path), str(path)])
+    assert exit.value.code == 2
+    assert "--rest must be 0 seconds or more, not -1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("samples", "sample_rate"),
+    [
+        (numpy.column_stack([QUIET, QUIET]), 44100),
+        (QUIET, SAMPLE_RATE),
+    ],
+    ids=["another sample rate", "another channel count"],
+)
+def test_the_command_refuses_a_file_that_cannot_carry_on_the_sequence(
+    tmp_path, capsys, samples, sample_rate
+):
+    first = tmp_path / "first.wav"
+    write(first, numpy.column_stack([QUIET, QUIET]))
+    second = tmp_path / "second.wav"
+    write(second, samples, sample_rate)
+
+    with pytest.raises(SystemExit) as exit:
+        main(["--in-sequence", str(first), str(second)])
+    assert exit.value.code == 2
+    err = capsys.readouterr().err
+    assert f"{second}:" in err
+    assert f"{first}:" not in err

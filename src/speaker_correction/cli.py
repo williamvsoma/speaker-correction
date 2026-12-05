@@ -40,17 +40,21 @@ speaker-correction stop clear --by William|agent --reason <why> [--data-root <fo
     collection agent, with a reason for the log and the next take's manifest.
     A clear plays nothing; the next take is asked for separately.
 
-speaker-correction collect <plan.toml> --position <position> [--resume] [--data-root <folder>]
-speaker-correction collect <plan.toml> --status [--data-root <folder>]
+speaker-correction collect <plan.toml> --position <position> [--resume]
+        [--data-root <folder>] [--manifest <rig/takes.toml>]
+speaker-correction collect <plan.toml> --status
+        [--data-root <folder>] [--manifest <rig/takes.toml>]
     Run a take plan's unfinished takes in order at the mic position the mics are
-    at now, each through the pre-check and the one-take path, and report each
-    recorded take by its manifest ID (collection.py). It ends when the plan is
-    complete (exit 0), when the next take needs the mics moved (exit 3), or at a
-    take that failed: refused, not saved, a latched stop (exit 1, naming the take
-    and the stage). A started plan runs again only with --resume, from its first
-    unfinished take. --status prints every planned take's last status and plays
-    nothing. No audio device adapter is built yet, so a run refuses and plays
-    nothing.
+    at now, each through the pre-check, the level guard (D-29) and the one-take
+    path, and report each recorded take by its manifest ID (collection.py). It
+    ends when the plan is complete (exit 0), when the next take needs the mics
+    moved (exit 3), or at a take that failed: refused, guard refused, not saved,
+    a latched stop (exit 1, naming the take and the stage). A started plan runs
+    again only with --resume, from its first unfinished take. --status prints
+    every planned take's last status and plays nothing. The command cannot yet
+    get the UMIK-1 calibration and device latency the level guard needs, and no
+    audio device adapter is built, so a run refuses before a session opens and
+    plays nothing.
 
 speaker-correction runtime-reference [--output-dir <folder>]
     Write the reference files the Rust corrector is tested against (ADR 0002)
@@ -70,6 +74,7 @@ from speaker_correction.collection import (
     STOPPED,
     CollectionRefused,
     NoAudioDevice,
+    NoLevelGuard,
     PlanError,
     collect,
     plan_status,
@@ -338,16 +343,18 @@ def collect_command(arguments: argparse.Namespace) -> int:
                     line += f"  ({status.stage}): {status.message}"
                 print(line)
             return 0
+        guard = collection.command_guard()
         report = collect(
             plan,
             position=arguments.position,
             session=collection.open_session(),
+            guard=guard,
             resume=arguments.resume,
             manifest=manifest,
             data_folder=data_root,
             progress=print,
         )
-    except (PlanError, CollectionRefused, NoAudioDevice) as error:
+    except (PlanError, CollectionRefused, NoLevelGuard, NoAudioDevice) as error:
         print(f"speaker-correction: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

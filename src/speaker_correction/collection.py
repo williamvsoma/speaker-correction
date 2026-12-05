@@ -26,12 +26,16 @@ form the manifest keeps it in.
 caller says the mics are at now (P-25). Each take goes through the one-take path,
 `measurement.record_take`: its drive is made from its reference and checked from
 the session's playback history, then checked once more by the session before any
-frame plays (P-27), captured, and saved and listed in the manifest. The run ends:
+frame plays (P-27), guarded by the level guard the caller's guard factory arms for
+it (D-29, P-35; `unattended_guard`), captured, and saved and listed in the
+manifest. The guard factory is required, so no run plays unguarded by accident.
+The run ends:
 
 - `complete`: every planned take is recorded;
 - `move`: the next unfinished take is at another position. Nothing more plays;
   the agent asks William to move the mics, and the run goes on with `resume`;
-- `stopped`: a take failed. A refused pre-check, a failed save, a latched stop
+- `stopped`: a take failed. A refused pre-check, a refused level guard (stage
+  `guard`, nothing opened), a failed save, a latched stop
   (`stop_latch`) or any other `TakeFailed` ends the run at that take, and the
   report names the take and the stage it failed at. A stop the level or capture
   guard made is latched by `record_take` and refuses every take until William or
@@ -51,9 +55,11 @@ recorded take whose plan entry no longer matches its manifest entry refuses the
 resume as well.
 
 Nothing here opens a device: the session (and its device) comes from the caller.
-The command (`speaker-correction collect`) gets it from `open_session`, which has
-no device to give until the macOS adapter is built, so on any machine today it
-refuses and plays nothing.
+The command (`speaker-correction collect`) gets its guard factory from
+`command_guard` and its session from `open_session`. It has no verified UMIK-1
+calibration or device latency to arm the guard with yet, and no device until the
+macOS adapter is built, so on any machine today it refuses before a session opens
+and plays nothing.
 """
 
 import json
@@ -66,7 +72,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from speaker_correction.fixed_level import SignalRefused
-from speaker_correction.level_guard import LevelGuard
+from speaker_correction.level_guard import POLICY_PATH, GuardRefused, LevelGuard, arm_unattended
 from speaker_correction.measurement import (
     CaptureSetup,
     TakeFailed,
@@ -76,6 +82,7 @@ from speaker_correction.measurement import (
 )
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.portions import Portion
+from speaker_correction.rig import MEASURED_PATH
 from speaker_correction.stop_latch import StopLatch
 from speaker_correction.sweep_stimulus import (
     SWEEP,
@@ -91,6 +98,7 @@ from speaker_correction.takes import (
     manifest_entry,
     take_listed,
 )
+from speaker_correction.umik_calibration import UmikCalibration
 
 SETUPS: dict[str, Callable[[], CaptureSetup]] = {
     "two-mic": two_mic_setup,
@@ -127,6 +135,15 @@ class CollectionRefused(RuntimeError):
 
 class NoAudioDevice(RuntimeError):
     """This machine has no audio device adapter to collect with."""
+
+
+class NoLevelGuard(RuntimeError):
+    """The command cannot arm the level guard for an unattended take (D-29), so it
+    refuses the run before a session opens."""
+
+
+GuardFactory = Callable[["PlannedTake"], LevelGuard | None]
+"""Arms the level guard for one planned take; raises `GuardRefused` when it cannot."""
 
 
 @dataclass(frozen=True)
@@ -357,8 +374,8 @@ def collect(
     *,
     position: str,
     session: PlaybackSession,
+    guard: GuardFactory,
     resume: bool = False,
-    guard: Callable[[PlannedTake], LevelGuard | None] | None = None,
     stop_latch: StopLatch | None = None,
     block_frames: int | None = None,
     manifest: Path = MANIFEST_PATH,
@@ -369,8 +386,11 @@ def collect(
     """Run `plan`'s unfinished takes in order while they are at `position`, the
     mic position the mics are at now, on the session's device.
 
-    Each take is recorded by `measurement.record_take` (with `guard(take)`, when a
-    guard factory is given, and `stop_latch`). `progress` is told of each take as it
+    Each take is recorded by `measurement.record_take` with the level guard
+    `guard(take)` and `stop_latch`. The guard factory is required: an unattended
+    run without the D-29 stop rule cannot happen by leaving it out
+    (`unattended_guard`). A factory that raises `GuardRefused` fails that take at
+    stage `guard`, before anything opens. `progress` is told of each take as it
     starts, completes or fails. Returns the `CollectionReport`; a failed take ends
     the run as `stopped` rather than raising. Raises `CollectionRefused`, with
     nothing opened, for a plan already started without `resume`, or a recorded take
@@ -451,7 +471,7 @@ def _record(
     take: PlannedTake,
     session: PlaybackSession,
     setup: CaptureSetup,
-    guard: Callable[[PlannedTake], LevelGuard | None] | None,
+    guard: GuardFactory,
     stop_latch: StopLatch | None,
     manifest: Path,
     data_folder: Path,
@@ -480,6 +500,12 @@ def _record(
     except ValueError as error:
         return failed("drive", f"take {take.take_id!r}: nothing played: {error}")
     try:
+        armed = guard(take)
+    except (GuardRefused, TakeFailed) as error:
+        return failed(
+            "guard", f"take {take.take_id!r}: nothing played, the level guard refused: {error}"
+        )
+    try:
         record_take(
             made.drive,
             take_id=take.take_id,
@@ -490,7 +516,7 @@ def _record(
             day=take.day,
             stimulus=made.reference,
             portion=take.portion,
-            guard=None if guard is None else guard(take),
+            guard=armed,
             stimulus_frames={SWEEP: made.sweep_frames},
             stop_latch=stop_latch,
             manifest=manifest,
@@ -519,6 +545,45 @@ def _count(statuses: Sequence[TakeStatus]) -> str:
         for state in (RECORDED, FAILED, INTERRUPTED, PLANNED)
     }
     return ", ".join(f"{n} {state}" for state, n in counts.items() if n)
+
+
+def unattended_guard(
+    *,
+    calibration: UmikCalibration,
+    latency_frames: int,
+    measured: Path = MEASURED_PATH,
+    policy: Path = POLICY_PATH,
+) -> GuardFactory:
+    """The guard factory for an unattended run: `level_guard.arm_unattended` for each
+    take's stimulus kind (a sweep), its reference's speakers and its position. It
+    refuses every take while `rig/stop-rule.md` is pending or a committed key is
+    missing (`GuardRefused`)."""
+
+    def arm(take: PlannedTake) -> LevelGuard:
+        _, settings = sweep_from_reference(take.stimulus)
+        speakers = settings["speakers"]
+        return arm_unattended(
+            stimulus=SWEEP,
+            speakers=speakers[0] if len(speakers) == 1 else "both",
+            position=take.position,
+            calibration=calibration,
+            latency_frames=latency_frames,
+            measured=measured,
+            policy=policy,
+        )
+
+    return arm
+
+
+def command_guard() -> GuardFactory:
+    """The guard factory for the command. `unattended_guard` needs the verified UMIK-1
+    calibration and the device's latency, and the command has no way to get either
+    yet, so this refuses: the run stops before a session opens."""
+    raise NoLevelGuard(
+        "the level guard cannot be armed: the command has no verified UMIK-1 calibration "
+        "or device latency to arm it with, and no unattended take plays without the D-29 "
+        "stop rule (rig/stop-rule.md); nothing played"
+    )
 
 
 def open_session() -> PlaybackSession:

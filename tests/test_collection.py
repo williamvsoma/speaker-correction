@@ -43,7 +43,9 @@ from speaker_correction.collection import (
     collect,
     plan_status,
     read_plan,
+    unattended_guard,
 )
+from speaker_correction.level_guard import GuardRefused
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS, cold_state, played, precheck
 from speaker_correction.stop_latch import STOP_FILE, StopLatch
@@ -114,13 +116,21 @@ def folders(tmp_path):
     return data, manifest
 
 
-def run(folders, plan, device, clock, *, position="T0", resume=False, lines=None):
+def unguarded(take):
+    """A guard factory that arms no level guard: the fake device has no SPL to guard."""
+    return None
+
+
+def run(
+    folders, plan, device, clock, *, position="T0", resume=False, lines=None, guard=unguarded
+):
     data, manifest = folders
     return collect(
         read_plan(plan),
         position=position,
         session=PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
         resume=resume,
+        guard=guard,
         block_frames=BLOCK,
         manifest=manifest,
         data_folder=data,
@@ -314,6 +324,84 @@ def test_a_stop_during_the_run_latches_and_holds_on_resume_until_cleared(tmp_pat
     assert cleared.recorded == ("s0002", "s0003")
 
 
+# --- Every take goes through the level guard (D-29, P-35) -------------------
+
+
+def test_the_guard_factory_is_required(tmp_path, folders):
+    data, manifest = folders
+    clock = FakeClock(0.0)
+    with pytest.raises(TypeError, match="guard"):
+        collect(  # type: ignore[call-arg]
+            read_plan(three(tmp_path)),
+            position="T0",
+            session=PlaybackSession(rig(clock), limits=STARTING_SUSTAINED_LIMITS, clock=clock),
+            manifest=manifest,
+            data_folder=data,
+        )
+
+
+def test_a_refused_guard_stops_the_run_at_that_take_before_anything_opens(tmp_path, folders):
+    plan = three(tmp_path)
+    data, _ = folders
+
+    def refuse_second(take):
+        if take.take_id == "s0002":
+            raise GuardRefused("rig/stop-rule.md is still marked status: pending")
+        return None
+
+    clock = FakeClock(0.0)
+    device = rig(clock)
+    report = run(folders, plan, device, clock, guard=refuse_second)
+
+    assert report.outcome == STOPPED
+    assert report.recorded == ("s0001",)
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0002", "guard")
+    assert "status: pending" in report.stopped.message
+    kept = json.loads((data / "collections" / "day1.json").read_text(encoding="utf-8"))
+    second = next(take for take in kept["takes"] if take["id"] == "s0002")
+    assert (second["state"], second["stage"]) == (FAILED, "guard")
+    assert kept["stopped_at"] == "s0002"
+    assert len(device.played) == 1  # the first take's drive only
+    assert sum(isinstance(entry, Opened) for entry in device.log) == 1
+
+
+def test_a_pending_stop_rule_refuses_every_unattended_take(tmp_path, folders):
+    plan = three(tmp_path)
+    policy = tmp_path / "stop-rule.md"
+    policy.write_text("---\nstatus: pending\n---\n", encoding="utf-8")
+    guard = unattended_guard(
+        calibration=None,  # type: ignore[arg-type]
+        latency_frames=0,
+        measured=tmp_path / "measured.toml",
+        policy=policy,
+    )
+
+    clock = FakeClock(0.0)
+    device = rig(clock)
+    report = run(folders, plan, device, clock, guard=guard)
+
+    assert report.recorded == ()
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0001", "guard")
+    assert "pending" in report.stopped.message
+    assert device.played == ()
+    assert not any(isinstance(entry, Opened | Played) for entry in device.log)
+
+
+def test_the_unattended_guard_is_armed_for_each_take_as_planned(tmp_path, monkeypatch):
+    plan = read_plan(three(tmp_path, position="T1"))
+    armed = []
+    monkeypatch.setattr(collection, "arm_unattended", lambda **given: armed.append(given))
+    guard = unattended_guard(calibration="cal", latency_frames=7)  # type: ignore[arg-type]
+    for take in plan.takes:
+        guard(take)
+    assert [(a["stimulus"], a["speakers"], a["position"]) for a in armed] == [
+        ("sweep", "left", "T0"),
+        ("sweep", "right", "T1"),
+        ("sweep", "both", "T0"),
+    ]
+    assert {(a["calibration"], a["latency_frames"]) for a in armed} == {("cal", 7)}
+
+
 # --- Completed takes stay, and only an explicit resume goes on ---------------
 
 
@@ -471,6 +559,7 @@ def test_the_command_runs_the_plan_on_the_device_it_is_given(
         "open_session",
         lambda: PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
     )
+    monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
     common = ["--data-root", str(data), "--manifest", str(manifest)]
 
     assert main(["collect", str(plan), "--position", "T0", *common]) == 1
@@ -485,7 +574,27 @@ def test_the_command_runs_the_plan_on_the_device_it_is_given(
     assert "s0001  recorded" in shown and "s0002  failed" in shown and "s0003  planned" in shown
 
 
-def test_the_command_without_a_device_adapter_plays_nothing(tmp_path, folders, capsys):
+def test_the_command_refuses_a_run_it_cannot_guard_before_opening_a_session(
+    tmp_path, folders, capsys, monkeypatch
+):
+    plan = three(tmp_path)
+    data, manifest = folders
+    opened = []
+    monkeypatch.setattr(collection, "open_session", lambda: opened.append(1))
+    common = ["--data-root", str(data), "--manifest", str(manifest)]
+
+    assert main(["collect", str(plan), "--position", "T0", *common]) == 1
+    err = capsys.readouterr().err
+    assert "D-29" in err and "rig/stop-rule.md" in err
+    assert opened == []
+    assert not take_listed("s0001", manifest=manifest)
+    assert not (data / "collections" / "day1.json").exists()
+
+
+def test_the_command_without_a_device_adapter_plays_nothing(
+    tmp_path, folders, capsys, monkeypatch
+):
+    monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
     plan = three(tmp_path)
     data, manifest = folders
     assert (

@@ -52,7 +52,11 @@ For the marker method, use a short sweep. A single-sample click has little energ
 
 Use the fixed sweeps as timing markers and interpolate between them (P-34). Follow the ten-minute sweep plan (P-10). Set a tolerance by frequency band before measuring and check it against independent markers. At 10 kHz, a tenth of a sample at 48 kHz is already 7.5 degrees of phase.
 
+`speaker_correction.timing_tolerances.timing_tolerances` turns that policy into numbers: given each band's edges in Hz and the phase error it may carry, it gives each band's tolerance in seconds and in samples at 48 kHz, taken at the band's upper edge, where a timing error moves the phase most. The same allowance gives a lower band a wider tolerance. It reads no take, so what a recording shows cannot widen it. Its rows, keyed by band, go in `rig/measured.toml` as `alignment.timing_bands`.
+
 Use the two mics on hand first (D-19). Stage 2 checks alignment throughout a long recording (Q-14). If the test fails, use an XLR measurement mic through the interface.
+
+One take is `speaker_correction.measurement.record_take`. It rounds the drive to the interface's 24 bits, checks it with the pre-check (P-27), and captures both mics while it plays. It saves each mic's native samples, with its device, channel, clock and read-back settings and where it started on its clock. The AudioBox input also says at which of its samples playback began, so the alignment step can place it. The drive itself is saved as 24-bit FLAC beside the mic recordings, with its checksum, routing, the frames it played on the playback clock and the level it was checked at. Any take can then be played again exactly from the [take manifest](../GLOSSARY.md#take-manifest) and the data folder. A refused drive, an interrupted capture or a failed save lists nothing in the manifest, and the streams are released either way.
 
 ## Level calibration (P-12)
 
@@ -117,7 +121,7 @@ Before the first unattended run, define the level measure, time window, expected
 
 ### Level limits checked before playback (P-27)
 
-William and Claude agree on this. The playback function checks every signal before it plays. There are two kinds of limit.
+William and Claude agree on this. The playback function checks every signal before it plays. In the measurement program it is `speaker_correction.playback.play_checked`: it checks the final speaker channels with the pre-check and hands the device the checked samples only if they pass. A `PlaybackSession` keeps the [playback history](../GLOSSARY.md#playback-history) between sounds: the silence since the last sound by its clock, and what played of each sound. A refused sound adds nothing. There are two kinds of limit.
 
 1. **Peak.** The limit is digital [full scale](../GLOSSARY.md#full-scale). The gain setting fixes it (D-27), so there is no number to choose. A processed file above full scale is invalid and never plays (P-01). Check [true peak](../GLOSSARY.md#true-peak), including peaks between samples, against full scale (P-35).
 2. **Sustained.** No test sound may load the woofer or the tweeter harder than the loudest music does at the same peak. The corrector is only ever used on music, so nothing is learned by going further. The limits are therefore measured on the music itself, separately for the woofer's range and the tweeter's range. The two ranges meet at the Rokit's 2.6 kHz [crossover](../GLOSSARY.md#crossover).

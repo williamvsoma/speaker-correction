@@ -8,7 +8,7 @@ audio device and use `FakeAudioDevice`, which plays nothing and records nothing:
 it keeps what it is sent and gives back what its inputs were scripted with
 (ADR 0001, ADR 0003).
 
-An `AudioDevice` has four calls:
+An `AudioDevice` has five calls:
 
 - `open_inputs(requests, sample_rate=, drift_correction=, software_monitoring=)`
   opens the requested inputs for the next take, each under its role, and sets
@@ -18,8 +18,8 @@ An `AudioDevice` has four calls:
   not have raises `DeviceError`.
 - `play(samples)` starts playing the speaker channels, (frames, channels) floats,
   and says on which clock, and at which frame of it, the first frame went out.
-  The device gets the samples as they are: checking them before they play is the
-  caller's (P-27).
+  The device gets the samples as they are: the measurement program reaches it
+  only through `playback.play_checked`, which checks them first (P-27).
 - `stop()` stops playback. It is harmless when nothing plays.
 - `read_block(role, frames)` captures the next block of one opened input. Each
   input is named by its role in the take (`ROLES`: `measurement` for the UMIK-1
@@ -29,6 +29,9 @@ An `AudioDevice` has four calls:
   step (P-11, P-34). The block's capture status says whether capture was
   interrupted, and why. An interrupted block holds the frames captured before
   the interruption; the input gives nothing after it.
+- `close_inputs()` releases the opened inputs' streams. It is harmless when none
+  is open. The measurement program calls it when a take ends, whether the take
+  completed or failed.
 """
 
 from collections.abc import Iterable, Sequence
@@ -159,6 +162,8 @@ class AudioDevice(Protocol):
 
     def read_block(self, role: str, frames: int) -> CaptureBlock: ...
 
+    def close_inputs(self) -> None: ...
+
 
 AS_REQUESTED: Literal["as requested"] = "as requested"
 """A fake input's setting that reads back as it was asked for."""
@@ -221,11 +226,18 @@ class Stopped:
     was_playing: bool
 
 
+@dataclass(frozen=True)
+class Closed:
+    """The opened inputs were released; `roles` names those that were open."""
+
+    roles: tuple[str, ...]
+
+
 class FakeAudioDevice:
     """An in-memory `AudioDevice` for tests and the Linux check.
 
     It keeps a copy of each signal it is sent in `played`, and logs every call in
-    order in `log` (`Opened`, `Played`, `Captured`, `Stopped`), so a test sees
+    order in `log` (`Opened`, `Played`, `Captured`, `Stopped`, `Closed`), so a test sees
     what was asked for, and when playback was stopped relative to the blocks
     captured. Its inputs give back their scripted samples whatever was played,
     each on its own clock, once opened. Playback goes out on `output_clock` at
@@ -262,7 +274,7 @@ class FakeAudioDevice:
         self._playback_frame = playback_frame
         self._playing = False
         self._played: list[np.ndarray] = []
-        self.log: list[Opened | Played | Captured | Stopped] = []
+        self.log: list[Opened | Played | Captured | Stopped | Closed] = []
 
     @property
     def sample_rate(self) -> int:
@@ -285,6 +297,11 @@ class FakeAudioDevice:
     @property
     def playing(self) -> bool:
         return self._playing
+
+    @property
+    def opened(self) -> tuple[str, ...]:
+        """The roles of the inputs open now."""
+        return tuple(self._opened)
 
     def script(self, role: str) -> ScriptedInput:
         """The script of the input opened under `role`, or else scripted with it."""
@@ -361,6 +378,10 @@ class FakeAudioDevice:
     def stop(self) -> None:
         self.log.append(Stopped(was_playing=self._playing))
         self._playing = False
+
+    def close_inputs(self) -> None:
+        self.log.append(Closed(roles=tuple(self._opened)))
+        self._opened = {}
 
     def read_block(self, role: str, frames: int) -> CaptureBlock:
         if role not in self._opened:

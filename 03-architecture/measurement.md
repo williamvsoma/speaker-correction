@@ -179,7 +179,7 @@ Music alone is a poor stimulus for the linear part: it has little energy in some
 
 Play each stimulus at several volumes. Keep every training recording at or below the chosen ceiling (D-22, D-24, Q-06).
 
-Sweeps, multitones and any tones must also pass the sustained limits (P-27). Tell the agent to keep held tones at or above 45 Hz (P-28). No sweep or tone level is planned yet. With the starting values, a sweep from 20 Hz to 20 kHz may be about −24 [dBFS](../GLOSSARY.md#dbfs), and a steady multitone shaped like pink noise about −22 dBFS (P-28). See [level limits](level-limits.md#what-the-limits-allow).
+Sweeps, multitones and any tones must also pass the sustained limits (P-27). Sweeps for alignment, impulse responses, timing markers and drift (P-10, P-34) all come from `log_sweep.generate_log_sweep`: the caller gives the endpoints, the duration and the fixed level, and the sweep comes back only once the pre-check passes it. Tell the agent to keep held tones at or above 45 Hz (P-28). No sweep or tone level is planned yet. With the starting values, a sweep from 20 Hz to 20 kHz may be about −24 [dBFS](../GLOSSARY.md#dbfs), and a steady multitone shaped like pink noise about −22 dBFS (P-28). See [level limits](level-limits.md#what-the-limits-allow).
 
 Record each stimulus three ways: left speaker alone, right speaker alone and both together (D-16). Keep the input to each speaker the same in its solo and both-together takes. Keep the mic and gain fixed and align the recordings to the playback clock.
 

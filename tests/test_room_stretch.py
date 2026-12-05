@@ -24,7 +24,11 @@ from speaker_correction.log_sweep import LogSweep
 from speaker_correction.measurement import two_mic_setup
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS, cold_state
-from speaker_correction.room_stretch import FACTOR_TOLERANCE, RoomStretch
+from speaker_correction.room_stretch import (
+    FACTOR_TOLERANCE,
+    MAX_RESIDUAL_FRAMES,
+    RoomStretch,
+)
 from speaker_correction.sweep_response import extract_sweep_response
 from speaker_correction.sweep_stimulus import record_sweep_take, sweep_stimulus
 
@@ -274,3 +278,36 @@ def test_a_take_id_needs_the_input_to_read(folders):
 
     with pytest.raises(ValueError, match="role"):
         estimate_room_stretch("drift0001", "drift0002", manifest=manifest, data_folder=data)
+
+
+@pytest.mark.parametrize("max_stretch", [0.02, 0.05])
+def test_windows_that_match_another_arrival_never_give_a_usable_wrong_factor(
+    folders, max_stretch
+):
+    # A wide search lets a window over a weak reflection match a stronger arrival
+    # within reach (the 0.2 reflection at 348 frames against the direct sound at 137).
+    record(folders, "drift0001", room())
+    record(folders, "drift0002", room(1.006))
+
+    found = stretch(folders, "drift0001", "drift0002", max_stretch=max_stretch)
+
+    if found.factor is None:
+        assert not found.usable
+        assert found.problems
+    else:
+        assert found.factor == pytest.approx(1.006, abs=FACTOR_TOLERANCE)
+        assert found.residual_frames <= MAX_RESIDUAL_FRAMES
+
+
+def test_the_comparison_can_be_limited_to_a_span(folders):
+    record(folders, "drift0001", room())
+    record(folders, "drift0002", room(STRETCH))
+
+    found = stretch(folders, "drift0001", "drift0002", span_frames=(0, 5000))
+
+    assert found.usable
+    assert found.factor == pytest.approx(STRETCH, abs=FACTOR_TOLERANCE)
+    start, end = found.span_frames
+    assert 0 <= start < end <= 5000
+    assert found.windows >= 4
+    assert np.all((found.window_times >= start) & (found.window_times <= end))

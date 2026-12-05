@@ -21,13 +21,21 @@ Hann windows of `WINDOW_FRAMES`; each window that holds enough of the response
 (within `DYNAMIC_RANGE_DB` of the strongest) is cross-correlated with the later
 response, to a fraction of a frame, within the delays `max_stretch` allows. A window
 whose content the later response does not hold again (normalized correlation below
-`MIN_CORRELATION`) is left out. The delays are then fitted by a straight line in
-the windows' times: its slope is `factor - 1`, its value at the reference time
-`shift_frames`.
+`MIN_CORRELATION`) is left out, and so is one whose best delay lies on the edge of
+the allowed delays, since its true delay is outside them. The delays are then fitted
+by a straight line in the windows' times: its slope is `factor - 1`, its value at the
+reference time `shift_frames`.
+
+Normalizing removes gain, so a window over a weak reflection can match a stronger
+arrival within reach. The fit is therefore robust: while the window farthest from the
+line misses it by more than `OUTLIER_FRAMES`, that window is dropped and the line
+refitted. Dropped windows do not count towards `MIN_WINDOWS`.
 
 A single arrival has a delay but no stretch. When fewer than `MIN_WINDOWS` windows
 agree, or they span less than `MIN_SPAN_S`, the response lacks the timing information
 to tell a stretch: `factor` is None, `estimated` is False and `problems` says why.
+When the windows left still miss the line by more than `MAX_RESIDUAL_FRAMES` RMS,
+their delays do not agree on one stretch, and `factor` is None too.
 Problems of the snapshots themselves (missing or clipped frames) are listed too.
 Nothing here plays or records.
 """
@@ -59,6 +67,14 @@ normalized correlation."""
 
 MIN_WINDOWS = 4
 """The fewest windows that make a stretch estimate."""
+
+OUTLIER_FRAMES = 0.5
+"""A window whose delay misses the fitted line by more than this many frames is
+dropped from the fit."""
+
+MAX_RESIDUAL_FRAMES = 0.25
+"""The largest RMS error of the fit, in frames, at which the windows' delays still
+agree on one stretch."""
 
 MIN_SPAN_S = 0.01
 """The shortest time the used windows must span to make a stretch estimate."""
@@ -186,6 +202,7 @@ def estimate_room_stretch(
     ]
     factor = shift = residual = error = None
     span = None
+    starts, times, delays = _drop_outliers(starts, times, delays, reference_frame)
     span_s = (times.max() - times.min()) / rate if len(times) else 0.0
     if len(times) < MIN_WINDOWS or span_s < MIN_SPAN_S:
         problems.insert(
@@ -195,17 +212,22 @@ def estimate_room_stretch(
             f"over {MIN_SPAN_S * 1000:g} ms",
         )
     else:
-        design = np.column_stack([np.ones(len(times)), times - reference_frame])
-        (shift, slope), *_ = np.linalg.lstsq(design, delays, rcond=None)
-        fitted = design @ np.array([shift, slope])
-        dof = max(len(times) - 2, 1)
-        sigma2 = float(np.sum((delays - fitted) ** 2)) / dof
-        covariance = sigma2 * np.linalg.inv(design.T @ design)
-        factor = float(1.0 + slope)
-        shift = float(shift)
+        design, fitted, (fit_shift, slope) = _fit_line(times, delays, reference_frame)
         residual = float(np.sqrt(np.mean((delays - fitted) ** 2)))
-        error = float(np.sqrt(covariance[1, 1]))
         span = (int(starts.min()), int(min(hi, starts.max() + WINDOW_FRAMES)))
+        if residual > MAX_RESIDUAL_FRAMES:
+            problems.insert(
+                0,
+                "the windows' delays do not agree on one stretch: they miss the fitted "
+                f"line by {residual:.2f} frames RMS, above {MAX_RESIDUAL_FRAMES:g}",
+            )
+        else:
+            dof = max(len(times) - 2, 1)
+            sigma2 = float(np.sum((delays - fitted) ** 2)) / dof
+            covariance = sigma2 * np.linalg.inv(design.T @ design)
+            factor = float(1.0 + slope)
+            shift = float(fit_shift)
+            error = float(np.sqrt(covariance[1, 1]))
 
     times.flags.writeable = False
     delays.flags.writeable = False
@@ -272,6 +294,32 @@ def _check_same_grid(first: SweepResponse, second: SweepResponse) -> None:
         )
 
 
+def _fit_line(
+    times: np.ndarray, delays: np.ndarray, reference_frame: int
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
+    """The least-squares line of the delays in the windows' times: the design matrix,
+    the fitted delays, and the line's (value at the reference time, slope)."""
+    design = np.column_stack([np.ones(len(times)), times - reference_frame])
+    (shift, slope), *_ = np.linalg.lstsq(design, delays, rcond=None)
+    return design, design @ np.array([shift, slope]), (float(shift), float(slope))
+
+
+def _drop_outliers(
+    starts: np.ndarray, times: np.ndarray, delays: np.ndarray, reference_frame: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The windows left once those off the line are dropped, the farthest first and the
+    line refitted each time, until every one left lies within `OUTLIER_FRAMES` of it."""
+    keep = np.ones(len(times), dtype=bool)
+    while keep.sum() > 2:
+        _, fitted, _ = _fit_line(times[keep], delays[keep], reference_frame)
+        misses = np.abs(delays[keep] - fitted)
+        worst = int(np.argmax(misses))
+        if misses[worst] <= OUTLIER_FRAMES:
+            break
+        keep[np.flatnonzero(keep)[worst]] = False
+    return starts[keep], times[keep], delays[keep]
+
+
 def _local_delays(
     h1: np.ndarray, h2: np.ndarray, lo: int, hi: int, reach: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -302,12 +350,12 @@ def _local_delays(
         fine = np.fft.irfft(spectrum, size * _UPSAMPLE) * _UPSAMPLE
         allowed = fine[: 2 * reach * _UPSAMPLE + 1]
         peak = int(np.argmax(allowed))
-        if 0 < peak < len(allowed) - 1:
-            a, b, c = allowed[peak - 1 : peak + 2]
-            bend = a - 2 * b + c
-            offset = 0.5 * (a - c) / bend if bend < 0 else 0.0
-        else:
-            offset = 0.0
+        if not 0 < peak < len(allowed) - 1:
+            # On the edge of the allowed delays: the true delay is outside them.
+            continue
+        a, b, c = allowed[peak - 1 : peak + 2]
+        bend = a - 2 * b + c
+        offset = 0.5 * (a - c) / bend if bend < 0 else 0.0
         delay = (peak + offset) / _UPSAMPLE - reach
         whole = int(round(delay))
         # Normalized so that the same content, however shifted, correlates to 1:

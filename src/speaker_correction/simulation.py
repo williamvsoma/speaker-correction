@@ -11,11 +11,18 @@ calibration constant at 1). Nothing here plays or records.
 from dataclasses import dataclass
 
 import numpy
+import scipy.fft
 import scipy.linalg
 import scipy.signal
 import scipy.sparse.linalg
 
-from speaker_correction.loss import Weighting, waveform_error, weight
+from speaker_correction.loss import (
+    BandWeighting,
+    Weighting,
+    error_bank,
+    split_into_bands,
+    waveform_error,
+)
 
 SAMPLE_RATE = 48_000
 """The sample rate of the rig (D-23)."""
@@ -134,13 +141,15 @@ def fit_linear(
 
     It minimises the same `waveform_error` that `held_out_error` scores, over the
     same samples, with the same `weighting`. The room, the corrector and the error
-    filter are linear, causal and start from rest, so their order does not change
-    the first `signal.size` samples: the corrector is fitted from the weighted mic
-    signal of the uncorrected input to the weighted target.
+    filters are linear, causal and start from rest, so their order does not change
+    the first `signal.size` samples: the corrector is fitted from the mic signal
+    of the uncorrected input, through each error filter, to the target through the
+    same filter. A band weighting normalises each band to the energy of this
+    input's target in that band (`loss.error_bank`).
 
     The default filter is about 85 ms at 48 kHz, with half of it as lookahead, as
     D-33 proposes for the 500 ms filter. `regularisation` is relative to the
-    weighted mic signal's energy.
+    weighted mic signal's energy: its weighted error against silence.
     """
     if not 0 <= lookahead < taps:
         raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
@@ -150,40 +159,68 @@ def fit_linear(
             f"a fitting signal of {signal.size} samples is shorter than the filter ({taps} taps)"
         )
     _check_target_reaches(room, signal, lookahead)
-    recorded = weight(room.play(signal), weighting)
-    wanted = weight(target(room, signal, lookahead), weighting)
-    coefficients = _solve_valid_least_squares(recorded, wanted, taps, regularisation)
+    _check_sample_rate(room, weighting)
+    wanted = target(room, signal, lookahead)
+    filters, gains = error_bank(weighting, wanted)
+    active = gains > 0
+    coefficients = _solve_valid_least_squares(
+        split_into_bands(room.play(signal), filters[active]),
+        split_into_bands(wanted, filters[active]),
+        gains[active],
+        taps,
+        regularisation,
+    )
     return LinearCorrector(taps=coefficients, lookahead=lookahead)
 
 
+def _check_sample_rate(room: Room, weighting: Weighting) -> None:
+    if isinstance(weighting, BandWeighting) and weighting.sample_rate_hz != room.sample_rate:
+        raise ValueError(
+            f"the bands are for a sample rate of {weighting.sample_rate_hz:g} Hz "
+            f"and the room's is {room.sample_rate} Hz"
+        )
+
+
 def _solve_valid_least_squares(
-    recorded: numpy.ndarray, wanted: numpy.ndarray, taps: int, regularisation: float
+    recorded: numpy.ndarray,
+    wanted: numpy.ndarray,
+    gains: numpy.ndarray,
+    taps: int,
+    regularisation: float,
 ) -> numpy.ndarray:
-    """Solve (X^T X + regularisation * E * I) w = X^T wanted, where X is the
-    convolution matrix of `recorded` cut to its length (the samples the error
-    scores) and E is the energy of `recorded`.
+    """Solve (sum_b g_b X_b^T X_b + regularisation * E * I) w = sum_b g_b X_b^T
+    wanted_b, where X_b is the convolution matrix of `recorded[b]` (the mic signal
+    through error filter b) cut to its length (the samples the error scores), g_b
+    the filter's gain and E = sum_b g_b |recorded[b]|² the weighted mic energy.
 
-    X is never formed: conjugate gradients apply it by FFT convolution, so memory
-    stays O(taps + signal length). The Toeplitz normal equations of the full
-    convolution, which also count the corrector's taps - 1 tail rows past the
-    signal's end, are the preconditioner.
+    No X_b is formed: conjugate gradients apply them by FFT, with each band's
+    transform computed once, so memory stays O(bands × (taps + signal length)).
+    The Toeplitz normal equations of the full convolution, which also count the
+    corrector's taps - 1 tail rows past the signal's end, are the preconditioner.
     """
-    frames = recorded.size
-    reversed_recorded = recorded[::-1]
-    autocorrelation = scipy.signal.fftconvolve(recorded, reversed_recorded)[frames - 1 :]
-    energy = autocorrelation[0]
-    damping = regularisation * energy
+    frames = recorded.shape[-1]
+    # Long enough that no product below wraps around: the mic signal's frames
+    # plus the corrector's taps.
+    size = scipy.fft.next_fast_len(frames + taps, real=True)
+    spectra = scipy.fft.rfft(recorded, size, axis=-1)
+    weighted_conjugates = gains[:, None] * numpy.conj(spectra)
 
-    def correlate_back(residual: numpy.ndarray) -> numpy.ndarray:
-        """X^T residual: lags 0 to taps - 1 of residual against `recorded`."""
-        return scipy.signal.oaconvolve(residual, reversed_recorded)[frames - 1 : frames - 1 + taps]
+    def correlate_back(band_spectra: numpy.ndarray) -> numpy.ndarray:
+        """sum_b g_b X_b^T v_b, from the spectra of v_b: lags 0 to taps - 1."""
+        summed = numpy.sum(weighted_conjugates * band_spectra, axis=0)
+        return scipy.fft.irfft(summed, size)[:taps]
+
+    autocorrelation = correlate_back(spectra)
+    damping = regularisation * autocorrelation[0]
 
     def normal(coefficients: numpy.ndarray) -> numpy.ndarray:
-        mic = scipy.signal.oaconvolve(recorded, coefficients)[:frames]
-        return correlate_back(mic) + damping * coefficients
+        mic = scipy.fft.irfft(spectra * scipy.fft.rfft(coefficients, size), size, axis=-1)
+        return correlate_back(scipy.fft.rfft(mic[:, :frames], size, axis=-1)) + (
+            damping * coefficients
+        )
 
-    right_hand_side = correlate_back(wanted)
-    preconditioner_column = autocorrelation[:taps].copy()
+    right_hand_side = correlate_back(scipy.fft.rfft(wanted, size, axis=-1))
+    preconditioner_column = autocorrelation.copy()
     preconditioner_column[0] += damping
     # Gohberg-Semencul: from the first column of the Toeplitz inverse, one
     # Levinson solve, the inverse applies as triangular Toeplitz products by FFT.
@@ -228,5 +265,6 @@ def held_out_error(
     the mean squared sample error."""
     signal = numpy.asarray(signal, dtype=numpy.float64)
     _check_target_reaches(room, signal, corrector.lookahead)
+    _check_sample_rate(room, weighting)
     recorded = room.play(corrector.apply(signal))
     return waveform_error(recorded, target(room, signal, corrector.lookahead), weighting)

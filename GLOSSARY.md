@@ -211,6 +211,10 @@ The frequency below which a room's sound is dominated by separate room modes, th
 
 A measured curve showing how much sound pressure each frequency needs in order to sound equally loud. The ear is most sensitive around 2 to 5 kHz. The curves change shape with loudness. Standardised as ISO 226.
 
+## Auditory band
+
+One of the overlapping frequency bands the ear resolves sound into. Its width is the equivalent rectangular bandwidth (ERB) measured by Glasberg and Moore: `24.7 × (4.37 f / 1000 + 1)` Hz at centre frequency `f`, about 27 Hz at 20 Hz, 133 Hz at 1 kHz and 2.2 kHz at 20 kHz. The auditory-band error weighting places one band per ERB from 20 Hz to 20 kHz, 41 bands at 48 kHz, and counts the error in each band relative to the target's energy in that band (Q-10).
+
 ## Masking
 
 A loud sound can hide a quieter sound close to it in frequency and time. A small playback error may be inaudible during a cymbal crash and audible under a solo flute.

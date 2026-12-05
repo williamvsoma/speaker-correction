@@ -4,16 +4,18 @@ error filter."""
 
 import numpy
 import pytest
+import scipy.linalg
 import torch
 
 import speaker_correction
-from speaker_correction.loss import waveform_error
+from speaker_correction.loss import waveform_error, weight
 from speaker_correction.simulation import (
     LinearCorrector,
     Room,
     fit_linear,
     generate_input,
     held_out_error,
+    simulate_room,
     target,
 )
 
@@ -161,3 +163,46 @@ def test_the_scored_error_is_the_shared_waveform_error():
 
 def test_the_package_exposes_the_waveform_error():
     assert speaker_correction.waveform_error is waveform_error
+
+
+def _dense_reference_fit(
+    room: Room, signal: numpy.ndarray, taps: int, lookahead: int, regularisation: float, weighting
+) -> numpy.ndarray:
+    """The fit solved densely: the valid-sample convolution matrix of the weighted
+    mic signal and its normal equations, with the relative regularisation."""
+    recorded = weight(room.play(signal), weighting)
+    wanted = weight(target(room, signal, lookahead), weighting)
+    first_row = numpy.zeros(taps)
+    first_row[0] = recorded[0]
+    matrix = scipy.linalg.toeplitz(recorded, first_row)
+    normal = matrix.T @ matrix + regularisation * (recorded @ recorded) * numpy.eye(taps)
+    return scipy.linalg.solve(normal, matrix.T @ wanted, assume_a="pos")
+
+
+@pytest.mark.parametrize(
+    ("room", "frames", "taps", "lookahead", "regularisation", "weighting"),
+    [
+        (_tiny_room(), 300, 12, 3, 0.0, "none"),
+        (_tiny_room(), 300, 12, 3, 1e-3, [1.0, -0.9]),
+        (simulate_room(seed=0, length_s=0.01), 2_000, 256, 128, 1e-6, "none"),
+        (simulate_room(seed=1, length_s=0.01), 2_000, 256, 128, 1e-6, [0.25, 0.5, 0.25]),
+    ],
+)
+def test_the_fit_matches_a_dense_reference_solve(
+    room, frames, taps, lookahead, regularisation, weighting
+):
+    signal = generate_input(seed=8, frames=frames)
+    reference = _dense_reference_fit(room, signal, taps, lookahead, regularisation, weighting)
+
+    corrector = fit_linear(
+        room,
+        signal,
+        taps=taps,
+        lookahead=lookahead,
+        regularisation=regularisation,
+        weighting=weighting,
+    )
+
+    numpy.testing.assert_allclose(
+        corrector.taps, reference, rtol=0, atol=1e-8 * numpy.abs(reference).max()
+    )

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import numpy
 import scipy.linalg
 import scipy.signal
+import scipy.sparse.linalg
 
 from speaker_correction.loss import Weighting, waveform_error, weight
 
@@ -151,23 +152,69 @@ def fit_linear(
     _check_target_reaches(room, signal, lookahead)
     recorded = weight(room.play(signal), weighting)
     wanted = weight(target(room, signal, lookahead), weighting)
-    autocorrelation = scipy.signal.correlate(recorded, recorded, method="fft")
-    crosscorrelation = scipy.signal.correlate(wanted, recorded, method="fft")
-    zero_lag = recorded.size - 1
-    # The autocorrelation counts every sample of the full convolution, including
-    # the corrector's tail past the signal's end, which the error does not score.
-    # Take those taps - 1 rows back out: row m holds recorded[size + m - k] at
-    # each tap k > m, the taps that still reach into the signal.
-    tail = numpy.zeros(taps)
-    tail[1:] = recorded[::-1][: taps - 1]
-    beyond = scipy.linalg.toeplitz(numpy.zeros(taps - 1), tail)
-    normal = scipy.linalg.toeplitz(autocorrelation[zero_lag : zero_lag + taps])
-    normal -= beyond.T @ beyond
-    normal[numpy.diag_indices(taps)] += regularisation * autocorrelation[zero_lag]
-    coefficients = scipy.linalg.solve(
-        normal, crosscorrelation[zero_lag : zero_lag + taps], assume_a="pos"
-    )
+    coefficients = _solve_valid_least_squares(recorded, wanted, taps, regularisation)
     return LinearCorrector(taps=coefficients, lookahead=lookahead)
+
+
+def _solve_valid_least_squares(
+    recorded: numpy.ndarray, wanted: numpy.ndarray, taps: int, regularisation: float
+) -> numpy.ndarray:
+    """Solve (X^T X + regularisation * E * I) w = X^T wanted, where X is the
+    convolution matrix of `recorded` cut to its length (the samples the error
+    scores) and E is the energy of `recorded`.
+
+    X is never formed: conjugate gradients apply it by FFT convolution, so memory
+    stays O(taps + signal length). The Toeplitz normal equations of the full
+    convolution, which also count the corrector's taps - 1 tail rows past the
+    signal's end, are the preconditioner.
+    """
+    frames = recorded.size
+    reversed_recorded = recorded[::-1]
+    autocorrelation = scipy.signal.fftconvolve(recorded, reversed_recorded)[frames - 1 :]
+    energy = autocorrelation[0]
+    damping = regularisation * energy
+
+    def correlate_back(residual: numpy.ndarray) -> numpy.ndarray:
+        """X^T residual: lags 0 to taps - 1 of residual against `recorded`."""
+        return scipy.signal.oaconvolve(residual, reversed_recorded)[frames - 1 : frames - 1 + taps]
+
+    def normal(coefficients: numpy.ndarray) -> numpy.ndarray:
+        mic = scipy.signal.oaconvolve(recorded, coefficients)[:frames]
+        return correlate_back(mic) + damping * coefficients
+
+    right_hand_side = correlate_back(wanted)
+    preconditioner_column = autocorrelation[:taps].copy()
+    preconditioner_column[0] += damping
+    # Gohberg-Semencul: from the first column of the Toeplitz inverse, one
+    # Levinson solve, the inverse applies as triangular Toeplitz products by FFT.
+    first = scipy.linalg.solve_toeplitz(preconditioner_column, numpy.eye(1, taps)[0])
+    shifted = numpy.concatenate(([0.0], first[:0:-1]))
+
+    def lower(column: numpy.ndarray, v: numpy.ndarray) -> numpy.ndarray:
+        return scipy.signal.oaconvolve(column, v)[:taps]
+
+    def upper(column: numpy.ndarray, v: numpy.ndarray) -> numpy.ndarray:
+        return scipy.signal.oaconvolve(column[::-1], v)[taps - 1 : 2 * taps - 1]
+
+    def toeplitz_inverse(v: numpy.ndarray) -> numpy.ndarray:
+        return (lower(first, upper(first, v)) - lower(shifted, upper(shifted, v))) / first[0]
+
+    operator = scipy.sparse.linalg.LinearOperator((taps, taps), matvec=normal, dtype=float)
+    preconditioner = scipy.sparse.linalg.LinearOperator(
+        (taps, taps), matvec=toeplitz_inverse, dtype=float
+    )
+    coefficients, info = scipy.sparse.linalg.cg(
+        operator,
+        right_hand_side,
+        x0=toeplitz_inverse(right_hand_side),
+        rtol=1e-13,
+        atol=0.0,
+        maxiter=10 * taps,
+        M=preconditioner,
+    )
+    if info != 0:
+        raise RuntimeError(f"the least-squares fit did not converge ({info} iterations)")
+    return coefficients
 
 
 def held_out_error(

@@ -1,0 +1,91 @@
+{
+  "about": "Bypass reference for the Rust corrector (ADR 0002): the Python system's corrected and uncorrected output of one input, and a stream switched off and on again, to be matched by the Rust core. Not for playback.",
+  "regenerate": "uv run speaker-correction runtime-reference",
+  "generator": "speaker_correction.runtime_bypass",
+  "sample_format": "float32 little-endian",
+  "full_scale": 1.0,
+  "layout": "interleaved frames",
+  "channels": [
+    "left",
+    "right"
+  ],
+  "sample_rate": 48000,
+  "frames": 2900,
+  "input": "input.f32",
+  "source": {
+    "rms": 0.2,
+    "seeds": [
+      3470,
+      3471
+    ]
+  },
+  "volume_db": -6.0,
+  "input_note": "the plain volume-adjusted input: the seeded source at volume_db (D-21), rounded to float32, as the corrector reads it",
+  "paths": {
+    "left_to_left": "left_to_left.f32",
+    "right_to_right": "right_to_right.f32",
+    "left_to_right": "left_to_right.f32",
+    "right_to_left": "right_to_left.f32"
+  },
+  "paths_note": "the streaming reference's four paths",
+  "lookahead": 6,
+  "arrival_times": [
+    120,
+    116
+  ],
+  "alignment": [
+    0,
+    4
+  ],
+  "delays": [
+    6,
+    10
+  ],
+  "latency": 10,
+  "tail": 10,
+  "emitted": 2910,
+  "expected": "expected.f32",
+  "expected_note": "corrected: apply_linear of the input and the tail; speaker s's drive frame n answers to the target's moment n - delays[s]",
+  "bypass": "bypass.f32",
+  "bypass_delay": 6,
+  "bypass_note": "uncorrected: speaker s's drive frame n is input frame n - bypass_delay of its own channel, bit for bit, silence before; the Python system's no_stereo_correction(lookahead), whose apply_linear gives the same samples within FFT rounding",
+  "switched": "switched.f32",
+  "block_sizes": [
+    64,
+    192,
+    480
+  ],
+  "partition": [
+    1,
+    64,
+    333,
+    7,
+    480,
+    2,
+    128,
+    5
+  ],
+  "partition_note": "a changing partition: block sizes taken in turn, cycled",
+  "switches": [
+    {
+      "frame": 960,
+      "to": "off"
+    },
+    {
+      "frame": 1920,
+      "to": "on"
+    }
+  ],
+  "switched_note": "a stream switched off at the first switch's drive frame and on at the second's: expected before the first and from the second, bypass between",
+  "switch_timing": "a switch takes effect at the next block boundary: the whole block starting at its frame is bypass (off) or corrected (on); the filters run through bypass, so corrected frames after it are the whole-file ones",
+  "skipped_at_off": [
+    0,
+    4
+  ],
+  "repeated_at_on": [
+    0,
+    4
+  ],
+  "moments_note": "at the off switch speaker s jumps from moment n - delays[s] to n - bypass_delay, so its alignment's moments are not played; at the on switch they are played twice",
+  "tolerance": 1e-06
+}

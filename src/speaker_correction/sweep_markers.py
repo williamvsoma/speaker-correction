@@ -31,7 +31,9 @@ The window runs `search_s` before and after the scheduled position, widened by
 own clock has no marker found yet, the window also runs `start_allowance_s`
 further on, for the unknown time its capture ran before playback began, so the
 first marker's window runs from the recording's first sample. That end is kept
-before the next marker's earliest start, so the window never reaches it. Each marker found moves
+a whole sweep before the next marker's earliest start, so no lag searched overlaps
+the next sweep, and a first marker that was not heard is missing rather than the
+next one found under its ID. Each marker found moves
 the schedule of those after it onto the mic's own clock: the next window is
 placed from it, so drift does not accumulate past a window.
 
@@ -257,11 +259,13 @@ def locate_in_recording(
         after = half
         if unanchored:
             # Capture began an unknown time before playback: search on over the
-            # allowance, but stop short of the next marker's earliest start.
+            # allowance, but stop where the sweep at the window's last lag would
+            # still end before the next marker's earliest start, so no lag in the
+            # window overlaps the next marker's sweep and takes it for this one.
             after += start_allowance_s * rate
             if k + 1 < len(plan.frames):
                 upcoming = plan.frames[k + 1] * (1 - max_drift_ppm * 1e-6) - 1
-                after = min(after, upcoming - scheduled)
+                after = min(after, upcoming - len(template) - scheduled)
         status, position, window, ratio, runner_up = _locate(
             signal,
             template,

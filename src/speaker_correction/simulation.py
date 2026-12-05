@@ -41,6 +41,13 @@ import scipy.linalg
 import scipy.signal
 import scipy.sparse.linalg
 
+from speaker_correction.cross_feed_constraint import (
+    CROSS_FEED_TOLERANCE,
+    capped_cross_paths,
+    check_cross_feed_tolerance,
+    constrain_cross_feed,
+    cross_feed_excess,
+)
 from speaker_correction.loss import (
     BandWeighting,
     Weighting,
@@ -52,6 +59,7 @@ from speaker_correction.loss import (
 )
 
 if TYPE_CHECKING:
+    from speaker_correction.cross_feed_cap import CrossFeedCap
     from speaker_correction.shared_target import Target
 
 SAMPLE_RATE = 48_000
@@ -659,6 +667,8 @@ def fit_linear(
     positions: Sequence[str] | None = None,
     alignment=None,
     target: "Target | None" = None,
+    cross_feed_cap: "CrossFeedCap | None" = None,
+    cross_feed_tolerance: float = CROSS_FEED_TOLERANCE,
 ) -> "LinearCorrector | LinearFilters":
     """Fit a FIR corrector by regularised least squares on one input (P-05).
 
@@ -732,7 +742,23 @@ def fit_linear(
     gain and bass roll-off, so every method fits and is scored against the
     same samples (P-33). Its lookahead is the fit's; `lookahead_ms`, if also
     given, must round to it. It must hold every position fitted.
+
+    `cross_feed_cap`, a `cross_feed_cap.CrossFeedCap`, for two rooms only,
+    keeps both cross paths within the cap against their direct paths
+    (`cross_feed_constraint`): the least squares solves each cross path in the
+    capped representation, which has no trainable values above the upper limit
+    (D-25); the shared projection `constrain_cross_feed` brings it within the
+    cap, the direct paths are refitted around it, and the projection ends the
+    fit. The fit then checks the filters it returns on the check grid and
+    raises if they exceed the cap there. `cross_feed_tolerance` is the leakage
+    floor and the representation's reconstruction tolerance, as an amplitude
+    ratio to the direct path's largest gain. A joint training run keeps the
+    constraint by calling `constrain_cross_feed` with the same cap and
+    tolerance after each update. Without a cap the cross paths are free at
+    every frequency, as before; the `none` preset also leaves them free.
     """
+    if cross_feed_cap is not None:
+        cross_feed_tolerance = check_cross_feed_tolerance(cross_feed_tolerance)
     effort_lambda = check_effort_lambda(effort_lambda)
     lookback_ms = _check_setting(lookback_ms, "lookback_ms")
     if lookahead_ms is None:
@@ -754,7 +780,9 @@ def fit_linear(
     stereo = not isinstance(placed[0], Room)
     if not stereo and alignment is not None:
         raise ValueError("an alignment is for two speakers; one room takes none")
-    delays = _check_alignment((0, 0) if alignment is None else alignment)
+    if not stereo and cross_feed_cap is not None:
+        raise ValueError("a cross-feed cap is for two speakers; one room has no cross path")
+    delays =_check_alignment((0, 0) if alignment is None else alignment)
     if max(delays) > lookahead:
         raise ValueError(
             f"an alignment delay of {max(delays)} samples is beyond the lookahead "
@@ -846,14 +874,77 @@ def fit_linear(
         )
         targets = numpy.concatenate([targets, numpy.zeros((len(drives), frames))])
     penalty = linear_regularization + linear_smoothing * smoothing_profile(lookahead, lookback)
-    coefficients = _solve_valid_least_squares(
-        responses, response_gains, inputs, feeds, targets, len(scored), penalty
-    )
-    if stereo:
-        return LinearFilters(
-            *coefficients, lookahead=lookahead, sample_rate=sample_rate_hz, alignment=delays
+    problem = (responses, response_gains, inputs, feeds, targets, len(scored), penalty)
+    if cross_feed_cap is None:
+        coefficients = _solve_valid_least_squares(*problem)
+        if stereo:
+            return LinearFilters(
+                *coefficients, lookahead=lookahead, sample_rate=sample_rate_hz, alignment=delays
+            )
+        return LinearCorrector(
+            taps=coefficients[0], lookahead=lookahead, sample_rate=sample_rate_hz
         )
-    return LinearCorrector(taps=coefficients[0], lookahead=lookahead, sample_rate=sample_rate_hz)
+    return _fit_within_cross_feed_cap(
+        problem,
+        cross_feed_cap,
+        cross_feed_tolerance,
+        lookahead=lookahead,
+        sample_rate=sample_rate_hz,
+        alignment=delays,
+    )
+
+
+CROSS_FEED_ROUNDS = 2
+"""How many times the capped fit projects its cross paths and refits the
+direct paths around them before the last projection."""
+
+
+def _fit_within_cross_feed_cap(
+    problem: tuple,
+    cap: "CrossFeedCap",
+    tolerance: float,
+    *,
+    lookahead: int,
+    sample_rate: int,
+    alignment: tuple[int, int],
+) -> LinearFilters:
+    """The four filters fitted within the cross-feed cap: least squares with
+    each cross path in the capped representation, then `CROSS_FEED_ROUNDS` of
+    the shared projection (`constrain_cross_feed`) each followed by a refit of
+    the direct paths with the cross paths held where it put them, then the
+    projection once more, and a check of what is returned on the check grid."""
+    taps = problem[-1].size
+    representation = capped_cross_paths(cap, taps, sample_rate, tolerance)
+    cross_paths = [PATHS.index("left_to_right"), PATHS.index("right_to_left")]
+    bases = [None] * len(PATHS)
+    for path in cross_paths:
+        bases[path] = representation.basis
+
+    def filters_of(coefficients: numpy.ndarray) -> LinearFilters:
+        return LinearFilters(
+            *coefficients, lookahead=lookahead, sample_rate=sample_rate, alignment=alignment
+        )
+
+    filters = filters_of(_solve_valid_least_squares(*problem, bases=bases))
+    held = [None] * len(PATHS)
+    for path in cross_paths:
+        held[path] = numpy.zeros((taps, 0))
+    for _ in range(CROSS_FEED_ROUNDS):
+        constrained = constrain_cross_feed(filters, cap, tolerance)
+        if all(
+            numpy.array_equal(getattr(constrained, PATHS[p]), getattr(filters, PATHS[p]))
+            for p in cross_paths
+        ):
+            break
+        fixed = numpy.zeros((len(PATHS), taps))
+        for path in cross_paths:
+            fixed[path] = getattr(constrained, PATHS[path])
+        filters = filters_of(_solve_valid_least_squares(*problem, bases=held, fixed=fixed))
+    filters = constrain_cross_feed(filters, cap, tolerance)
+    excess = cross_feed_excess(filters, cap, tolerance=tolerance)
+    if excess > 0:
+        raise RuntimeError(f"the capped fit's cross paths exceed the cap by {excess:.3g}")
+    return filters
 
 
 def _check_given_target(given: "Target", signal, lookahead: int, sample_rate_hz: int) -> None:
@@ -898,6 +989,8 @@ def _solve_valid_least_squares(
     targets: numpy.ndarray,
     scored: int,
     penalty: numpy.ndarray,
+    bases: "Sequence[numpy.ndarray | None] | None" = None,
+    fixed: numpy.ndarray | None = None,
 ) -> numpy.ndarray:
     """Solve for P filters w_p of `taps` = `penalty.size` taps each, all at once:
 
@@ -905,6 +998,16 @@ def _solve_valid_least_squares(
 
     `penalty` charges each tap of every filter: the regularisation plus the
     smoothing's share.
+
+    `bases`, one per filter, restricts the solution: None leaves filter p's
+    taps free; an array B_p (taps, K) with orthonormal columns makes them
+    w_p = B_p v_p and solves for the K values v_p (the cross-feed cap's capped
+    representation); K = 0 solves nothing for it. `fixed` (P, taps), zero by
+    default, is added to every filter: a filter with K = 0 stays there, and
+    the others are solved with its part of the scored signals in place. The
+    system is then its restriction to the values, P^T (A w_fixed + A P v) =
+    P^T b, preconditioned by P^T M P with M the preconditioner below over the
+    filters solved for.
 
     Filter p takes the input `inputs[feeds[p]]`. In term t its output reaches
     what is scored through `responses[t, p]`: a room then an error filter, or the
@@ -960,33 +1063,77 @@ def _solve_valid_least_squares(
         return (back + damping_by_tap * coefficients).ravel()
 
     right_hand_side = correlate_back(scipy.fft.rfft(targets, size, axis=-1)).ravel()
+    if bases is None:
+        bases = [None] * filters
+    offset = numpy.zeros((filters, taps)) if fixed is None else numpy.asarray(fixed, dtype=float)
+    # Filters with no value to solve for stay at `fixed`: their part of the
+    # scored signals moves to the right-hand side.
+    active = [p for p, basis in enumerate(bases) if basis is None or basis.shape[1] > 0]
+    if numpy.any(offset):
+        right_hand_side = right_hand_side - normal(offset.ravel())
     # cross[p, q, k] = sum_t g_t sum_n X_tp[n] X_tq[n + k]: the normal equations
     # of the full convolutions at lag k (lag -k at size - k).
     cross = scipy.fft.irfft(
         numpy.einsum("tpf,tqf->pqf", weighted_conjugates, spectra), size, axis=-1
     )
-    if filters == 1:
-        column = cross[0, 0, :taps].copy()
+    if len(active) == 1:
+        column = cross[active[0], active[0], :taps].copy()
         column[0] += damping
-        precondition = _toeplitz_inverse(column)
+        precondition_active = _toeplitz_inverse(column)
     else:
-        precondition = _block_circulant_inverse(cross, taps, damping)
+        precondition_active = _block_circulant_inverse(
+            cross[numpy.ix_(active, active)], taps, damping
+        )
+    sizes = [taps if bases[p] is None else bases[p].shape[1] for p in active]
+    splits = numpy.cumsum(sizes)[:-1]
 
-    shape = (filters * taps, filters * taps)
-    operator = scipy.sparse.linalg.LinearOperator(shape, matvec=normal, dtype=float)
+    def expand(values: numpy.ndarray) -> numpy.ndarray:
+        """The active filters' taps (active, taps) from their values."""
+        parts = numpy.split(values, splits)
+        return numpy.stack(
+            [
+                part if bases[p] is None else bases[p] @ part
+                for p, part in zip(active, parts, strict=True)
+            ]
+        )
+
+    def reduce(by_filter: numpy.ndarray) -> numpy.ndarray:
+        """The transpose of `expand`: the active filters' taps to their values."""
+        return numpy.concatenate(
+            [
+                row if bases[p] is None else bases[p].T @ row
+                for p, row in zip(active, by_filter, strict=True)
+            ]
+        )
+
+    def everywhere(values: numpy.ndarray) -> numpy.ndarray:
+        coefficients = numpy.zeros((filters, taps))
+        coefficients[active] = expand(values)
+        return coefficients
+
+    def reduced_normal(values: numpy.ndarray) -> numpy.ndarray:
+        return reduce(normal(everywhere(values).ravel()).reshape(filters, taps)[active])
+
+    def precondition(values: numpy.ndarray) -> numpy.ndarray:
+        applied = precondition_active(expand(values).ravel())
+        return reduce(applied.reshape(len(active), taps))
+
+    reduced_right_hand_side = reduce(right_hand_side.reshape(filters, taps)[active])
+    shape = (sum(sizes), sum(sizes))
+    operator = scipy.sparse.linalg.LinearOperator(shape, matvec=reduced_normal, dtype=float)
     preconditioner = scipy.sparse.linalg.LinearOperator(shape, matvec=precondition, dtype=float)
-    coefficients, info = scipy.sparse.linalg.cg(
+    values, info = scipy.sparse.linalg.cg(
         operator,
-        right_hand_side,
-        x0=precondition(right_hand_side),
+        reduced_right_hand_side,
+        x0=precondition(reduced_right_hand_side),
         rtol=1e-13,
         atol=0.0,
-        maxiter=10 * filters * taps,
+        maxiter=10 * sum(sizes),
         M=preconditioner,
     )
     if info != 0:
         raise RuntimeError(f"the least-squares fit did not converge ({info} iterations)")
-    return coefficients.reshape(filters, taps)
+    return everywhere(values) + offset
 
 
 def _toeplitz_inverse(column: numpy.ndarray):

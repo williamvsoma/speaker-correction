@@ -38,6 +38,8 @@ The filter has two lengths, set independently (D-07):
 | Lookback | Cancel what the room does after the sound has left the speaker | Compute only | 500 ms × 48,000 samples per second = 24,000 taps (proposed) |
 | Lookahead | Correct phase that is not minimum phase | Latency in real time | 250 ms for files processed ahead of time (D-33) |
 
+One time convention holds for every lookahead, so a lookahead sweep (Q-28) compares like with like. The target is the input delayed by the travel time plus the lookahead ([Target](training.md#target)). Each tap sits at an offset from the target's moment: the lookahead's taps at future offsets, before it, and the lookback's at past offsets, after it. Each length is given in milliseconds and counted in whole samples at the run's sample rate, and the fit reports both in samples. Changing the lookahead leaves the past offsets where they were. Fitting and scoring count every sample of the signal, starting from silence; before the target's delay the target is silence.
+
 Room modes in the bass can ring for hundreds of milliseconds in a domestic room. That makes 500 ms a starting value. To cancel a ring, the filter must still be acting while it rings.
 
 William says long lookahead may turn out to be unnecessary. Start generously because the files are processed ahead of time (P-24, D-33). William accepted Claude’s suggestion to start with 250 ms. A filter 500 ms long in total can then reach 250 ms either side. Train at several lookahead values and plot validation error against lookahead (Q-28). Choose the real-time limit when real-time playback is built.

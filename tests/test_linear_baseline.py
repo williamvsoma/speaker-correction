@@ -40,9 +40,11 @@ def test_the_lookback_sets_the_past_offsets_the_filter_supports():
     lookahead = 4
 
     short = fit_linear(
-        room, signal, lookback_ms=0.5, lookahead=lookahead, linear_regularization=0.0
+        room, signal, lookback_ms=0.5, lookahead_ms=lookahead / 48, linear_regularization=0.0
     )
-    long = fit_linear(room, signal, lookback_ms=6.0, lookahead=lookahead, linear_regularization=0.0)
+    long = fit_linear(
+        room, signal, lookback_ms=6.0, lookahead_ms=lookahead / 48, linear_regularization=0.0
+    )
 
     # 0.5 ms and 6 ms at 48 kHz: 24 and 288 past samples, beside the lookahead.
     assert (short.lookback, long.lookback) == (24, 288)
@@ -64,7 +66,11 @@ def test_the_lookback_sets_the_past_offsets_the_filter_supports():
 def test_the_lookback_is_counted_at_the_given_sample_rate():
     room = Room(impulse_response=numpy.array([1.0, 0.3]), travel_delay=0, sample_rate=8_000)
     corrector = fit_linear(
-        room, generate_input(seed=3, frames=500), lookback_ms=2.0, lookahead=2, sample_rate_hz=8_000
+        room,
+        generate_input(seed=3, frames=500),
+        lookback_ms=2.0,
+        lookahead_ms=2 * 1000 / 8_000,
+        sample_rate_hz=8_000,
     )
     assert corrector.lookback == 16
 
@@ -72,7 +78,7 @@ def test_the_lookback_is_counted_at_the_given_sample_rate():
 def test_the_fit_refuses_a_sample_rate_other_than_the_rooms():
     room = Room(impulse_response=numpy.array([1.0, 0.3]), travel_delay=0, sample_rate=8_000)
     with pytest.raises(ValueError, match="sample rate"):
-        fit_linear(room, generate_input(seed=3, frames=500), lookback_ms=2.0, lookahead=2)
+        fit_linear(room, generate_input(seed=3, frames=500), lookback_ms=2.0, lookahead_ms=2 / 48)
 
 
 @pytest.mark.parametrize(
@@ -80,14 +86,14 @@ def test_the_fit_refuses_a_sample_rate_other_than_the_rooms():
     [
         {"lookback_ms": -1.0},
         {"lookback_ms": float("nan")},
-        {"lookahead": -1},
+        {"lookahead_ms": -1.0},
         {"linear_smoothing": -0.1},
         {"linear_smoothing": float("inf")},
         {"linear_regularization": -1e-6},
     ],
 )
 def test_the_fit_refuses_settings_out_of_range(arguments):
-    settings = {"lookback_ms": 0.5, "lookahead": 4} | arguments
+    settings = {"lookback_ms": 0.5, "lookahead_ms": 4 / 48} | arguments
     with pytest.raises(ValueError):
         fit_linear(_echo_room(), generate_input(seed=1, frames=2_000), **settings)
 
@@ -156,7 +162,7 @@ def test_the_smoothed_fit_is_regularised_least_squares(
         room,
         signal,
         lookback_ms=lookback * 1000 / SAMPLE_RATE,
-        lookahead=lookahead,
+        lookahead_ms=lookahead / 48,
         linear_smoothing=smoothing,
         linear_regularization=regularization,
     )
@@ -169,7 +175,7 @@ def test_the_smoothed_fit_is_regularised_least_squares(
 def test_smoothing_shortens_the_filter_and_smooths_its_response():
     room = generate_room(seed=0, length_s=0.02)
     signal = generate_input(seed=6, frames=9_600)
-    settings = {"lookback_ms": 10.0, "lookahead": 64}
+    settings = {"lookback_ms": 10.0, "lookahead_ms": 64 / 48}
 
     plain = fit_linear(room, signal, **settings)
     smoothed = fit_linear(room, signal, linear_smoothing=1.0, **settings)
@@ -190,7 +196,7 @@ def test_smoothing_shortens_the_filter_and_smooths_its_response():
 def test_the_four_filters_take_the_lookback_and_smoothing():
     rooms = (generate_room(seed=1, length_s=0.01), generate_room(seed=2, length_s=0.01))
     x = generate_stereo_input(seed=7, frames=2_000)
-    settings = {"lookback_ms": 2.0, "lookahead": 32}
+    settings = {"lookback_ms": 2.0, "lookahead_ms": 32 / 48}
 
     plain = fit_linear(rooms, x, **settings)
     smoothed = fit_linear(rooms, x, linear_smoothing=1.0, **settings)
@@ -204,8 +210,8 @@ def test_the_four_filters_take_the_lookback_and_smoothing():
 def test_each_fit_returns_its_own_read_only_filters():
     room = _echo_room()
     signal = generate_input(seed=8, frames=2_000)
-    first = fit_linear(room, signal, lookback_ms=1.0, lookahead=4)
-    second = fit_linear(room, signal, lookback_ms=1.0, lookahead=4)
+    first = fit_linear(room, signal, lookback_ms=1.0, lookahead_ms=4 / 48)
+    second = fit_linear(room, signal, lookback_ms=1.0, lookahead_ms=4 / 48)
 
     numpy.testing.assert_array_equal(first.taps, second.taps)
     assert not numpy.shares_memory(first.taps, second.taps)
@@ -225,7 +231,7 @@ def test_each_fit_returns_its_own_read_only_filters():
 def test_the_four_filters_are_read_only_copies():
     rooms = (generate_room(seed=1, length_s=0.01), generate_room(seed=2, length_s=0.01))
     filters = fit_linear(
-        rooms, generate_stereo_input(seed=7, frames=1_000), lookback_ms=1.0, lookahead=8
+        rooms, generate_stereo_input(seed=7, frames=1_000), lookback_ms=1.0, lookahead_ms=8 / 48
     )
     with pytest.raises(ValueError, match="read-only"):
         filters.left_to_right[0] = 1.0
@@ -239,18 +245,23 @@ def test_the_baseline_is_the_candidate_with_the_lowest_validation_error():
     smoothings = (0.0, 1.0)
 
     baseline = select_linear_baseline(
-        room, fitting, validation, lookbacks_ms=lookbacks_ms, smoothings=smoothings, lookahead=4
+        room,
+        fitting,
+        validation,
+        lookbacks_ms=lookbacks_ms,
+        smoothings=smoothings,
+        lookahead_ms=4 / 48,
     )
 
     assert set(baseline.validation_errors) == {(b, s) for b in lookbacks_ms for s in smoothings}
     for (lookback_ms, smoothing), error in baseline.validation_errors.items():
         fresh = fit_linear(
-            room, fitting, lookback_ms=lookback_ms, lookahead=4, linear_smoothing=smoothing
+            room, fitting, lookback_ms=lookback_ms, lookahead_ms=4 / 48, linear_smoothing=smoothing
         )
         assert error == held_out_error(room, fresh, validation)
     best = min(baseline.validation_errors, key=baseline.validation_errors.get)
     assert (baseline.lookback_ms, baseline.linear_smoothing) == best == (2.0, 0.0)
-    fresh = fit_linear(room, fitting, lookback_ms=2.0, lookahead=4)
+    fresh = fit_linear(room, fitting, lookback_ms=2.0, lookahead_ms=4 / 48)
     numpy.testing.assert_array_equal(baseline.corrector.taps, fresh.taps)
 
 
@@ -261,7 +272,12 @@ def test_selecting_a_baseline_never_reuses_filters_another_method_changed():
 
     def select():
         return select_linear_baseline(
-            room, fitting, validation, lookbacks_ms=(0.5, 2.0), smoothings=(0.0,), lookahead=4
+            room,
+            fitting,
+            validation,
+            lookbacks_ms=(0.5, 2.0),
+            smoothings=(0.0,),
+            lookahead_ms=4 / 48,
         )
 
     first = select()
@@ -284,7 +300,7 @@ def test_selection_refuses_an_empty_grid():
             generate_input(seed=2, frames=1_000),
             lookbacks_ms=(),
             smoothings=(0.0,),
-            lookahead=4,
+            lookahead_ms=4 / 48,
         )
 
 

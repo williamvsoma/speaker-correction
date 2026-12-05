@@ -95,17 +95,67 @@ def _owned_taps(taps, name: str) -> numpy.ndarray:
     return taps
 
 
+def _check_sample_rate_field(sample_rate) -> None:
+    if sample_rate is not None and not (
+        isinstance(sample_rate, int | numpy.integer) and sample_rate > 0
+    ):
+        raise ValueError(
+            f"the sample rate must be a positive whole number of Hz, not {sample_rate}"
+        )
+
+
+class _Reach:
+    """The lookahead and lookback of a fitted filter, in samples and, when the
+    sample rate it was fitted at is known, in milliseconds.
+
+    The time convention (corrector.md, Linear part): the target is the input
+    delayed by the travel time plus `lookahead`, so mic sample n is scored
+    against input sample n - travel - lookahead, the target's moment. Tap k of
+    a filter sits at offset k - lookahead from it: negative offsets are future
+    samples, the lookahead; positive ones past samples, the lookback."""
+
+    lookahead: int
+    sample_rate: int | None
+
+    @property
+    def lookback(self) -> int:  # pragma: no cover - each class defines its own
+        raise NotImplementedError
+
+    @property
+    def offsets(self) -> numpy.ndarray:
+        """Each tap's offset from the target's moment, in samples: -lookahead
+        (the farthest future sample) to lookback (the farthest past one)."""
+        return numpy.arange(-self.lookahead, self.lookback + 1)
+
+    def _ms(self, samples: int) -> float:
+        if self.sample_rate is None:
+            raise ValueError("this filter was not given the sample rate it was fitted at")
+        return samples * 1000 / self.sample_rate
+
+    @property
+    def lookahead_ms(self) -> float:
+        """The effective lookahead in milliseconds: whole samples at the sample rate."""
+        return self._ms(self.lookahead)
+
+    @property
+    def lookback_ms(self) -> float:
+        """The effective lookback in milliseconds: whole samples at the sample rate."""
+        return self._ms(self.lookback)
+
+
 @dataclass(frozen=True)
-class LinearCorrector:
+class LinearCorrector(_Reach):
     """A causal FIR filter. Its `lookahead`, in samples, is how far ahead of the
     target's moment it can see: the target is delayed by that much. The taps
-    after the target's moment are its `lookback`.
+    after the target's moment are its `lookback`. `sample_rate` is the rate it
+    was fitted at, which counts its samples (None for a filter built by hand).
 
     The taps are a read-only copy, so a corrector's filter is its own: a method
     that starts from it (the joint system, P-05) changes a copy, never it."""
 
     taps: numpy.ndarray
     lookahead: int
+    sample_rate: int | None = None
 
     def __post_init__(self) -> None:
         taps = _owned_taps(self.taps, "taps")
@@ -113,6 +163,7 @@ class LinearCorrector:
             raise ValueError(
                 f"the lookahead ({self.lookahead}) must be under the filter length ({taps.size})"
             )
+        _check_sample_rate_field(self.sample_rate)
         object.__setattr__(self, "taps", taps)
 
     @property
@@ -135,20 +186,23 @@ def no_correction(lookahead: int = 0) -> LinearCorrector:
 
 
 @dataclass(frozen=True)
-class LinearFilters:
+class LinearFilters(_Reach):
     """The stereo linear corrector: four causal FIR filters (D-14). The first
     channel named is the input's, the second the speaker's: `left_to_right`
     carries the left input to the right speaker's drive. They share one
-    `lookahead`, in samples: the target is delayed by that much (P-33). Each
-    filter is a read-only copy, as in `LinearCorrector`."""
+    `lookahead`, in samples: the target is delayed by that much (P-33), and
+    `sample_rate`, as in `LinearCorrector`. Each filter is a read-only copy, as
+    in `LinearCorrector`."""
 
     left_to_left: numpy.ndarray
     right_to_right: numpy.ndarray
     left_to_right: numpy.ndarray
     right_to_left: numpy.ndarray
     lookahead: int
+    sample_rate: int | None = None
 
     def __post_init__(self) -> None:
+        _check_sample_rate_field(self.sample_rate)
         for name in PATHS:
             object.__setattr__(self, name, _owned_taps(getattr(self, name), name))
 
@@ -162,13 +216,21 @@ PATHS = ("left_to_left", "right_to_right", "left_to_right", "right_to_left")
 """The four signal paths of `LinearFilters`, in the order the fit solves them."""
 
 
-def apply_linear(x: numpy.ndarray, filters: LinearFilters) -> numpy.ndarray:
-    """The two speaker drives (left, right) for the two input channels `x`
-    (2, frames), each cut to the input's length:
+def apply_linear(x: numpy.ndarray, filters: "LinearCorrector | LinearFilters") -> numpy.ndarray:
+    """The speaker drive(s) for the input `x`, cut to the input's length, under
+    the fit's time convention (`LinearCorrector`'s offsets): drive sample n
+    holds the filter's view of input samples n - lookahead - lookback to n,
+    so it answers to the target's moment n - lookahead.
+
+    For one `LinearCorrector`, `x` is one channel and the drive its filtered
+    input. For the four `LinearFilters`, `x` is two channels (2, frames) and
+    the drives (left, right) are
 
         left drive  = left_to_left * left input + right_to_left * right input
         right drive = right_to_right * right input + left_to_right * left input
     """
+    if isinstance(filters, LinearCorrector):
+        return filters.apply(x)
     left, right = _two_channels(x, "the input")
     frames = left.size
 
@@ -548,7 +610,7 @@ def fit_linear(
     signal: numpy.ndarray,
     *,
     lookback_ms: float = LOOKBACK_MS,
-    lookahead: int | None = None,
+    lookahead_ms: float = LOOKAHEAD_MS,
     sample_rate_hz: int = SAMPLE_RATE,
     linear_smoothing: float = 0.0,
     linear_regularization: float = 1e-6,
@@ -559,13 +621,18 @@ def fit_linear(
 ) -> "LinearCorrector | LinearFilters":
     """Fit a FIR corrector by regularised least squares on one input (P-05).
 
-    The filter reaches `lookahead` samples ahead of the target's moment and
+    The filter reaches `lookahead_ms` ahead of the target's moment and
     `lookback_ms` after it, set independently (D-07): `lookahead + lookback + 1`
-    taps, the lookback `round(lookback_ms * sample_rate_hz / 1000)` samples.
-    `sample_rate_hz` must be the room's; it starts at 48 kHz (D-23). The
-    starting lookback is 500 ms and the lookahead, when not given, 250 ms
-    (D-33). Each call solves afresh and returns filters of its own, read-only,
-    so a fit never starts from, nor shares, filters another method has changed.
+    taps, each length `round(ms * sample_rate_hz / 1000)` samples. Changing one
+    leaves the other's taps where they were. `sample_rate_hz` must be the
+    room's; it starts at 48 kHz (D-23). The starting lookback is 500 ms and the
+    lookahead 250 ms (D-33). The fit reports the effective lengths in samples
+    at that rate (`lookahead`, `lookback`, `sample_rate`, `offsets`). The time
+    convention is `LinearCorrector`'s: the target is the input delayed by the
+    travel time plus the lookahead, and every sample of the signal from rest
+    is scored, as `held_out_error` scores it. Each call solves afresh and
+    returns filters of its own, read-only, so a fit never starts from, nor
+    shares, filters another method has changed.
 
     It minimises the same `waveform_error` that `held_out_error` scores, over the
     same samples, with the same `weighting`. The room, the corrector and the error
@@ -610,16 +677,14 @@ def fit_linear(
     """
     effort_lambda = check_effort_lambda(effort_lambda)
     lookback_ms = _check_setting(lookback_ms, "lookback_ms")
+    lookahead_ms = _check_setting(lookahead_ms, "lookahead_ms")
     linear_smoothing = _check_setting(linear_smoothing, "linear_smoothing")
     linear_regularization = _check_setting(linear_regularization, "linear_regularization")
     if not (isinstance(sample_rate_hz, int | numpy.integer) and sample_rate_hz > 0):
         raise ValueError(
             f"the sample rate must be a positive whole number of Hz, not {sample_rate_hz}"
         )
-    if lookahead is None:
-        lookahead = round(LOOKAHEAD_MS * sample_rate_hz / 1000)
-    if not (isinstance(lookahead, int | numpy.integer) and lookahead >= 0):
-        raise ValueError(f"the lookahead must be a whole number of samples, not {lookahead}")
+    lookahead = round(lookahead_ms * sample_rate_hz / 1000)
     lookback = round(lookback_ms * sample_rate_hz / 1000)
     taps = lookahead + lookback + 1
     volume = _positions(room, positions)
@@ -702,8 +767,8 @@ def fit_linear(
         responses, response_gains, inputs, feeds, targets, len(scored), penalty
     )
     if stereo:
-        return LinearFilters(*coefficients, lookahead=lookahead)
-    return LinearCorrector(taps=coefficients[0], lookahead=lookahead)
+        return LinearFilters(*coefficients, lookahead=lookahead, sample_rate=sample_rate_hz)
+    return LinearCorrector(taps=coefficients[0], lookahead=lookahead, sample_rate=sample_rate_hz)
 
 
 def _check_sample_rate(room: Room, weighting: Weighting) -> None:
@@ -901,6 +966,11 @@ def held_out_error(
         rooms = _two_rooms(room)
         signal = _two_channels(signal, "a stereo held-out signal")
         drive = apply_linear(signal, corrector)
+    if corrector.sample_rate is not None and corrector.sample_rate != rooms[0].sample_rate:
+        raise ValueError(
+            f"the corrector was fitted at a sample rate of {corrector.sample_rate} Hz "
+            f"and the room's is {rooms[0].sample_rate} Hz"
+        )
     for own_room in rooms:
         _check_target_reaches(own_room, signal, corrector.lookahead)
     _check_sample_rate(rooms[0], weighting)

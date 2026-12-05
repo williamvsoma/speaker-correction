@@ -8,7 +8,7 @@ audio device and use `FakeAudioDevice`, which plays nothing and records nothing:
 it keeps what it is sent and gives back what its inputs were scripted with
 (ADR 0001, ADR 0003).
 
-An `AudioDevice` has four calls:
+An `AudioDevice` has five calls:
 
 - `open_inputs(requests, sample_rate=, drift_correction=, software_monitoring=)`
   opens the requested inputs for the next take, each under its role, and sets
@@ -18,21 +18,27 @@ An `AudioDevice` has four calls:
   not have raises `DeviceError`.
 - `play(samples)` starts playing the speaker channels, (frames, channels) floats,
   and says on which clock, and at which frame of it, the first frame went out.
-  The device gets the samples as they are: checking them before they play is the
-  caller's (P-27).
+  The device gets the samples as they are: the measurement program reaches it
+  only through `playback.play_checked`, which checks them first (P-27).
 - `stop()` stops playback. It is harmless when nothing plays.
-- `read_block(role, frames)` captures the next block of one opened input. Each
-  input is named by its role in the take (`ROLES`: `measurement` for the UMIK-1
-  and `timing` for the condenser in the two-mic setup, D-19) and runs on its own
-  clock, so each block says where on that clock it starts. Samples are the
-  input's native ones: integers from the mic, untouched, for the later alignment
-  step (P-11, P-34). The block's capture status says whether capture was
-  interrupted, and why. An interrupted block holds the frames captured before
-  the interruption; the input gives nothing after it.
+- `read_block(role, frames, timeout=None)` captures the next block of one opened
+  input. Each input is named by its role in the take (`ROLES`: `measurement` for
+  the UMIK-1 and `timing` for the condenser in the two-mic setup, D-19) and runs
+  on its own clock, so each block says where on that clock it starts. Samples are
+  the input's native ones: integers from the mic, untouched, for the later
+  alignment step (P-11, P-34). The block's capture status says whether capture
+  was interrupted, and why. An interrupted block holds the frames captured before
+  the interruption; the input gives nothing after it. With a `timeout` in
+  seconds, the device waits no longer than that for the block and raises
+  `CaptureTimeout` when it has not come, so an input that stops delivering
+  without saying so cannot hold a take up (rig/stop-rule.md, missing capture).
+- `close_inputs()` releases the opened inputs' streams. It is harmless when none
+  is open. The measurement program calls it when a take ends, whether the take
+  completed or failed.
 """
 
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
@@ -60,6 +66,10 @@ loopback is the interface's output wired back to one of its inputs."""
 
 class DeviceError(RuntimeError):
     """The device cannot do what it was asked."""
+
+
+class CaptureTimeout(DeviceError):
+    """An input delivered no block within the time `read_block` was given."""
 
 
 @dataclass(frozen=True)
@@ -157,7 +167,9 @@ class AudioDevice(Protocol):
 
     def stop(self) -> None: ...
 
-    def read_block(self, role: str, frames: int) -> CaptureBlock: ...
+    def read_block(self, role: str, frames: int, timeout: float | None = None) -> CaptureBlock: ...
+
+    def close_inputs(self) -> None: ...
 
 
 AS_REQUESTED: Literal["as requested"] = "as requested"
@@ -171,6 +183,13 @@ class ScriptedInput:
     """What one input of the fake gives back: these native samples, then an
     interruption at frame `interrupt_at` with `reason`, if one is given.
 
+    Faults no status reports: from frame `stall_at` on, the input delivers
+    nothing, and a read reaching past it waits out its timeout; from the first
+    block starting at or after frame `gap_at`, the input's clock runs
+    `gap_frames` ahead of its samples, as if those frames were lost; the block
+    starting at frame `n` arrives `late[n]` seconds after it was due (on a fake
+    with a clock).
+
     The input is found by its `identity`'s device and channel. Once opened it
     takes the requested role and mic, and keeps its device, channel and clock.
     It reads back `sample_rate` whatever was asked for, and `drift_correction`
@@ -182,6 +201,10 @@ class ScriptedInput:
     samples: np.ndarray
     interrupt_at: int | None = None
     reason: str = "capture was interrupted"
+    stall_at: int | None = None
+    gap_at: int | None = None
+    gap_frames: int = 0
+    late: Mapping[int, float] = field(default_factory=dict)
     sample_rate: int | None = SAMPLE_RATE
     drift_correction: Scripted = AS_REQUESTED
     software_monitoring: Scripted = AS_REQUESTED
@@ -207,30 +230,63 @@ class Played:
 
 @dataclass(frozen=True)
 class Captured:
-    """The fake gave back a block."""
+    """The fake gave back a block, at `at` on its clock (`None` without one)."""
 
     role: str
     frames: int
     status: CaptureStatus
+    at: float | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
 class Stopped:
-    """Playback was stopped; `was_playing` says whether anything was playing."""
+    """Playback was stopped; `was_playing` says whether anything was playing. `at`
+    is the time on the fake's clock (`None` without one)."""
 
     was_playing: bool
+    at: float | None = field(default=None, compare=False)
+
+
+class FakeClock:
+    """A computer clock for the fake, in seconds. It moves only when moved: by
+    `advance`, or by a `FakeAudioDevice` waiting for its blocks."""
+
+    def __init__(self, now: float = 0.0):
+        self.now = float(now)
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        if seconds < 0:
+            raise ValueError(f"a clock does not go back {-seconds} s")
+        self.now += seconds
+
+
+@dataclass(frozen=True)
+class Closed:
+    """The opened inputs were released; `roles` names those that were open."""
+
+    roles: tuple[str, ...]
 
 
 class FakeAudioDevice:
     """An in-memory `AudioDevice` for tests and the Linux check.
 
     It keeps a copy of each signal it is sent in `played`, and logs every call in
-    order in `log` (`Opened`, `Played`, `Captured`, `Stopped`), so a test sees
+    order in `log` (`Opened`, `Played`, `Captured`, `Stopped`, `Closed`), so a test sees
     what was asked for, and when playback was stopped relative to the blocks
     captured. Its inputs give back their scripted samples whatever was played,
     each on its own clock, once opened. Playback goes out on `output_clock` at
     its frame `playback_frame`. Reading past a script that has no interruption
     left raises `DeviceError`: a test scripts as much as it reads.
+
+    With a `clock` (a `FakeClock`, shared with the playback session), the fake
+    keeps time as a device would: once playback starts, each block arrives when
+    its last frame has been captured, `frames / sample_rate` after the start for
+    the frames read since then (later by the script's `late`), and the clock is
+    moved on to that moment. A read the script stalls moves it on by the timeout
+    and raises `CaptureTimeout`. `Captured` and `Stopped` then carry the time.
     """
 
     def __init__(
@@ -241,6 +297,7 @@ class FakeAudioDevice:
         sample_rate: int = SAMPLE_RATE,
         output_clock: str = AUDIOBOX,
         playback_frame: int = 0,
+        clock: FakeClock | None = None,
     ):
         self._scripts: dict[str, ScriptedInput] = {}
         for item in inputs:
@@ -262,7 +319,10 @@ class FakeAudioDevice:
         self._playback_frame = playback_frame
         self._playing = False
         self._played: list[np.ndarray] = []
-        self.log: list[Opened | Played | Captured | Stopped] = []
+        self._clock = clock
+        self._started_at: float | None = None
+        self._since_start: dict[str, int] = {}
+        self.log: list[Opened | Played | Captured | Stopped | Closed] = []
 
     @property
     def sample_rate(self) -> int:
@@ -285,6 +345,11 @@ class FakeAudioDevice:
     @property
     def playing(self) -> bool:
         return self._playing
+
+    @property
+    def opened(self) -> tuple[str, ...]:
+        """The roles of the inputs open now."""
+        return tuple(self._opened)
 
     def script(self, role: str) -> ScriptedInput:
         """The script of the input opened under `role`, or else scripted with it."""
@@ -355,14 +420,20 @@ class FakeAudioDevice:
             raise DeviceError("the device is already playing; stop it first")
         self._played.append(samples.copy())
         self._playing = True
+        self._started_at = self._now()
+        self._since_start = dict.fromkeys(self._scripts, 0)
         self.log.append(Played(frames=samples.shape[0], channels=samples.shape[1]))
         return PlaybackStart(clock=self._output_clock, frame=self._playback_frame)
 
     def stop(self) -> None:
-        self.log.append(Stopped(was_playing=self._playing))
+        self.log.append(Stopped(was_playing=self._playing, at=self._now()))
         self._playing = False
 
-    def read_block(self, role: str, frames: int) -> CaptureBlock:
+    def close_inputs(self) -> None:
+        self.log.append(Closed(roles=tuple(self._opened)))
+        self._opened = {}
+
+    def read_block(self, role: str, frames: int, timeout: float | None = None) -> CaptureBlock:
         if role not in self._opened:
             raise DeviceError(f"the device has no opened input with role {role!r}")
         key, identity = self._opened[role]
@@ -372,22 +443,49 @@ class FakeAudioDevice:
         start = self._positions[key]
         end = start + frames
         status = CaptureStatus()
-        if script.interrupt_at is not None and end > script.interrupt_at:
+        interrupted = script.interrupt_at is not None and end > script.interrupt_at
+        if interrupted:
             end = max(start, script.interrupt_at)
             status = CaptureStatus(interrupted=True, reason=script.reason)
-        elif end > len(script.samples):
+        if script.stall_at is not None and end > script.stall_at:
+            if timeout is None:
+                raise DeviceError(
+                    f"input {role!r} delivers nothing from frame {script.stall_at}, and "
+                    "the read has no timeout"
+                )
+            if self._clock is not None:
+                self._clock.advance(timeout)
+            raise CaptureTimeout(f"input {role!r} delivered no block within {timeout:.3f} s")
+        if not interrupted and end > len(script.samples):
             raise DeviceError(
                 f"input {role!r} has no more scripted samples: {len(script.samples)} "
                 f"scripted, {end} asked for"
             )
+        self._wait_for(key, end - start, script.late.get(start, 0.0))
         self._positions[key] = end
-        self.log.append(Captured(role=role, frames=end - start, status=status))
+        self.log.append(Captured(role=role, frames=end - start, status=status, at=self._now()))
+        clock_start = start
+        if script.gap_at is not None and start >= script.gap_at:
+            clock_start += script.gap_frames
         return CaptureBlock(
             identity=identity,
-            start_frame=start,
+            start_frame=clock_start,
             samples=script.samples[start:end].copy(),
             status=status,
         )
+
+    def _now(self) -> float | None:
+        return self._clock() if self._clock is not None else None
+
+    def _wait_for(self, key: str, frames: int, late: float) -> None:
+        """Move the clock on to when `frames` more frames of input `key` have been
+        captured since playback started, and `late` seconds past that."""
+        if self._clock is None or self._started_at is None or not self._playing:
+            return
+        self._since_start[key] += frames
+        arrives = self._started_at + self._since_start[key] / self._sample_rate + late
+        if arrives > self._clock():
+            self._clock.advance(arrives - self._clock())
 
 
 def _place(script: ScriptedInput) -> tuple[str, int]:

@@ -3,7 +3,10 @@
 # Every recorded take, by ID. The recordings themselves are lossless FLAC in
 # ~/data/speaker-correction/ on each machine, outside the repository; each
 # [[take.input]] names its file relative to that folder, with its SHA-256
-# checksum. A take's portion is spelled training, validation or locked_test
+# checksum. A take recorded by the measurement program has a [take.drive] too:
+# the exact drive that passed the pre-check and played, as 24-bit FLAC in the
+# same folder, with its checksum, routing, playback frames and checked level.
+# A take's portion is spelled training, validation or locked_test
 # (05-plan/experiment-design/portions.md).
 #
 # Entries are added by speaker_correction.takes.write_take and read with

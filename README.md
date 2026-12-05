@@ -37,6 +37,7 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [03-architecture/measurement.md](03-architecture/measurement.md) | Rig, mic positions, stimuli, and the repeatability floor |
 | [03-architecture/runtime.md](03-architecture/runtime.md) | Latency, compute, hardware and safety |
 | [runtime/](runtime/) | The listening-time corrector's Rust workspace ([ADR 0002](docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md)): `core`, the arithmetic on samples, builds and tests anywhere with no audio device or macOS SDK. `install-rust.sh` installs the Rust that `rust-toolchain.toml` names |
+| [runtime/reference/linear/](runtime/reference/linear/README.md) | The Python system's output that the Rust linear filters are tested against, sample for sample, and how to regenerate it (`uv run speaker-correction runtime-reference`) |
 | [rig/measured.toml](rig/measured.toml) | Numbers measured on the rig, each committed by the issue that measures it ([ADR 0003](docs/adr/0003-who-does-what.md)) |
 | [rig/stop-rule.md](rig/stop-rule.md) | The stop rule's level measures, window, expected ranges, reaction time and trials (D-29, P-35), with `rig/stop-rule-evidence.py`, which prints its generated evidence. Pending until William approves it |
 | [rig/takes.toml](rig/takes.toml) | The [take manifest](GLOSSARY.md#take-manifest): every take's ID, FLAC path in `~/data/speaker-correction/`, checksum, position, level, day, stimulus and portion ([ADR 0004](docs/adr/0004-recordings-and-training-runs.md)) |
@@ -51,7 +52,7 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [05-plan/risks.md](05-plan/risks.md) | What could make this fail |
 | [05-plan/at-home-checklist.md](05-plan/at-home-checklist.md) | Things to check on the rig at home |
 | [05-plan/build-checklist.md](05-plan/build-checklist.md) | Things to do and check when building |
-| [05-plan/experiment-design/](05-plan/experiment-design/) | The experiment design, fixed before any tuning: [portions](05-plan/experiment-design/portions.md) of training, validation and locked test data, and the [target and error measure](05-plan/experiment-design/target.md) every method is scored with |
+| [05-plan/experiment-design/](05-plan/experiment-design/) | The experiment design, fixed before any tuning: [portions](05-plan/experiment-design/portions.md) of training, validation and locked test data, the [target and error measure](05-plan/experiment-design/target.md) every method is scored with, and the [recording plan](05-plan/experiment-design/recording-plan.md) of mic positions, takes and days |
 | [05-plan/setup-guide.md](05-plan/setup-guide.md) | How to set up speakers, interface, mics and room for measuring |
 | [06-research/](06-research/) | Background research with sources; written by a research agent |
 

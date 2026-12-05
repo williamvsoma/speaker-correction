@@ -91,6 +91,10 @@ A simulation of the speakers and room. Given the signal sent to the DAC, it pred
 
 Temporal convolutional network: a stack of 1-D convolution layers with nonlinear activations between them. Dilated kernels let a few layers cover thousands of samples.
 
+## Receptive field
+
+How many input samples one output sample of a network depends on: the present sample and its context, the past samples it can see. A [TCN](#tcn)'s is set by its kernels and dilations. Each candidate's is measured on its run's workload, noise as long as the run's input at its sample rate on a copy with random weights, and recorded with its compute (D-13). A context longer than the input then reaches the input's length less one.
+
 ## GRU
 
 Gated recurrent unit: a recurrent network that carries a small state vector from sample to sample.
@@ -252,6 +256,10 @@ One of the overlapping frequency bands the ear resolves sound into. Its width is
 ## Masking
 
 A loud sound can hide a quieter sound close to it in frequency and time. A small playback error may be inaudible during a cymbal crash and audible under a solo flute.
+
+## Bass roll-off
+
+How a speaker's level falls below the lowest frequencies it can make, over about an octave for the Rokits. The target follows the speakers' own roll-off, measured from the close-up recordings of each woofer and port, and is flat above it (P-41, D-03). In code, a `BassRolloff`: a minimum-phase filter with that level. See [near-field measurement](03-architecture/measurement.md#near-field-measurement).
 
 ## Repeatability floor
 

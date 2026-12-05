@@ -225,7 +225,7 @@ The list, kept in the repository, of every recorded take: its file name and chec
 
 ## Job runner
 
-A small program on the Linux desktop that runs queued training and simulation experiments on the GPU, outside the agents' sandboxes, and commits each result. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md).
+A small program on the Linux desktop that serves the queue of training and simulation experiments on the GPU, one job at a time, outside the agents' sandboxes, and commits each result. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md).
 
 ## Quiet reservation
 

@@ -48,6 +48,21 @@ On the desktop at home the checkout is `~/selfhost/sandcastle/speaker-correction
 ~/selfhost/sandcastle/speaker-correction/.sandcastle/at-home.sh   # starts it, or shows the one going; leave with Ctrl-b d
 ```
 
+### Pausing for a collection session
+
+Nothing may run on the desktop while a take is recorded ([ADR 0004](../adr/0004-recordings-and-training-runs.md)). Before the first take, the collection program pauses Sandcastle over SSH, and resumes it when the session ends:
+
+```sh
+ssh desktop selfhost/sandcastle/speaker-correction/.sandcastle/collection-control.sh pause --wait 600
+ssh desktop selfhost/sandcastle/speaker-correction/.sandcastle/collection-control.sh status
+ssh desktop selfhost/sandcastle/speaker-correction/.sandcastle/collection-control.sh resume
+```
+
+- A paused run starts nothing: it holds before each cycle and again before it plans, and looks every 10 seconds whether it has been resumed. Work it has already started, the tickets being built and their pull requests being delivered, is finished first, which can take an hour.
+- The first word printed and the exit status give the state: `paused` (0) once the run holds or waits for work, or no run is alive in the checkout; `pause pending` (3) while it still works; `running` (4, from `status`) with no pause requested; `failed` (1) when the state cannot be read or written; 2 for a command it does not know. `resume` prints `resumed` (0).
+- `pause` records the request and says the state at once; with `--wait <seconds>` it waits up to that long for the pause to be confirmed, saying the state every 30 seconds. A pause still pending after the wait is not confirmed, and the collection program asks William, as ADR 0004 says.
+- Both are safe to repeat. The request stays in `.sandcastle/pause.json` until `resume`: a run stopped and started again during the pause holds before any ticket work, and a pause with no run alive is confirmed. What the run is doing is in `.sandcastle/activity.json`. Git ignores both.
+
 ### More than one machine
 
 Runs on several machines can work the issues side by side, each on a Claude subscription of its own, so each has its own usage windows. A run claims an issue on GitHub with its own label, `building:<runner>`, before it builds the issue or lands its pull request, and takes the label off once the pull request is merged or waits for you. Every run leaves alone an issue that carries another run's label. When two runs claim the same issue at once, the label GitHub recorded first wins and the other run takes its own off (`.sandcastle/claims.mts`).

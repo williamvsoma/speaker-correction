@@ -91,6 +91,10 @@ A simulation of the speakers and room. Given the signal sent to the DAC, it pred
 
 Temporal convolutional network: a stack of 1-D convolution layers with nonlinear activations between them. Dilated kernels let a few layers cover thousands of samples.
 
+## Receptive field
+
+How many input samples one output sample of a network depends on: the present sample and its context, the past samples it can see. A [TCN](#tcn)'s is set by its kernels and dilations. Each candidate's is measured on its run's workload, noise as long as the run's input at its sample rate on a copy with random weights, and recorded with its compute (D-13). A context longer than the input then reaches the input's length less one.
+
 ## GRU
 
 Gated recurrent unit: a recurrent network that carries a small state vector from sample to sample.
@@ -156,6 +160,10 @@ The moment a speaker's direct sound reaches a mic position, before any reflectio
 ## Time alignment
 
 Delaying the nearer speaker so that both speakers' first arrivals meet at the reference position, done before any filter is fitted (D-05). The fit and the score use the same alignment. The stereo target still uses each speaker's own first arrival (P-33).
+
+## Room stretch
+
+How much later or sooner a room's arrivals come in one measurement than in another, in proportion to their time after playback. When the speed of sound changes with temperature, every reflection's travel time scales by the same factor, about 0.18% per degree Celsius. Unlike [clock drift](#clock-drift), it happens in the air, so it shows even when playback and recording share one clock (P-10, P-17).
 
 ## Clock drift
 

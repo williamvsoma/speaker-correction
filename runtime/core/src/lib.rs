@@ -4,7 +4,30 @@
 //! and needs no macOS SDK, so it builds and tests on Linux, where the agents
 //! work, and can be reused by a later physical box (Q-07). The layer that
 //! talks to Core Audio wraps it on macOS.
+//!
+//! It allocates (`alloc`) only when a filter is built, never while it runs.
 #![no_std]
+
+extern crate alloc;
+
+mod corrector;
+mod export;
+mod fir;
+mod json;
+mod linear;
+mod residual;
+mod sha256;
+mod stereo;
+
+pub use corrector::Corrector;
+pub use export::{
+    ExportRefused, ExportedPath, FORMAT_VERSION, LinearExport, MANIFEST, PATHS, Refusal,
+};
+pub use fir::Fir;
+pub use linear::LinearFilters;
+pub use residual::{PolynomialResidual, Residual};
+pub use sha256::sha256_hex;
+pub use stereo::{LinearPaths, StereoFir};
 
 /// Bypass: the corrector switched out. The output is the input, sample for
 /// sample: off means bypass, not silence (ADR 0002).

@@ -37,6 +37,13 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [03-architecture/measurement.md](03-architecture/measurement.md) | Rig, mic positions, stimuli, and the repeatability floor |
 | [03-architecture/runtime.md](03-architecture/runtime.md) | Latency, compute, hardware and safety |
 | [runtime/](runtime/) | The listening-time corrector's Rust workspace ([ADR 0002](docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md)): `core`, the arithmetic on samples, builds and tests anywhere with no audio device or macOS SDK. `install-rust.sh` installs the Rust that `rust-toolchain.toml` names |
+| [runtime/export-format.md](runtime/export-format.md) | The versioned format in which Python hands fitted filters to the Rust corrector, and how to write one (`uv run speaker-correction export-runtime`) |
+| [runtime/reference/linear/](runtime/reference/linear/README.md) | The Python system's output that the Rust linear filters are tested against, sample for sample, and how to regenerate it (`uv run speaker-correction runtime-reference`) |
+| [runtime/reference/timing/](runtime/reference/timing/README.md) | The same for the lookahead and the time alignment: cases with zero and positive lookahead and each speaker delayed in turn, the delay, startup and valid span each speaker's drive has, written by the same command |
+| [runtime/reference/streaming/](runtime/reference/streaming/README.md) | The same for block processing: one input through four paths of unequal length, impulses on both sides of block boundaries, and the whole-file output of it and its tail, for the core fed by a device callback |
+| [runtime/reference/speaker-gain/](runtime/reference/speaker-gain/README.md) | The same for the [speaker gains](GLOSSARY.md#speaker-gain) (P-30): the corrector's output with unequal gains around a stand-in residual, so where the multiplication and the division sit shows, and the linear drive a zero residual must leave |
+| [runtime/reference/bypass/](runtime/reference/bypass/README.md) | The same for the on and off control: one volume-adjusted input, its corrected and uncorrected (bypass) output, and a stream switched off and on again at block boundaries |
+| [runtime/reference/export-linear/](runtime/reference/export-linear/README.md) | The same for a loaded export: the generated Stage 1 linear fit as `export-runtime` writes it, a held-out input and Python's output, which the Rust loader (`LinearExport`) must reproduce in blocks after every check of the format |
 | [rig/measured.toml](rig/measured.toml) | Numbers measured on the rig, each committed by the issue that measures it ([ADR 0003](docs/adr/0003-who-does-what.md)) |
 | [rig/stop-rule.md](rig/stop-rule.md) | The stop rule's level measures, window, expected ranges, reaction time and trials (D-29, P-35), with `rig/stop-rule-evidence.py`, which prints its generated evidence. Pending until William approves it |
 | [rig/takes.toml](rig/takes.toml) | The [take manifest](GLOSSARY.md#take-manifest): every take's ID, FLAC path in `~/data/speaker-correction/`, checksum, position, level, day, stimulus and portion ([ADR 0004](docs/adr/0004-recordings-and-training-runs.md)) |
@@ -52,7 +59,7 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [05-plan/risks.md](05-plan/risks.md) | What could make this fail |
 | [05-plan/at-home-checklist.md](05-plan/at-home-checklist.md) | Things to check on the rig at home |
 | [05-plan/build-checklist.md](05-plan/build-checklist.md) | Things to do and check when building |
-| [05-plan/experiment-design/](05-plan/experiment-design/) | The experiment design, fixed before any tuning: [portions](05-plan/experiment-design/portions.md) of training, validation and locked test data, and the [target and error measure](05-plan/experiment-design/target.md) every method is scored with |
+| [05-plan/experiment-design/](05-plan/experiment-design/) | The experiment design, fixed before any tuning: [portions](05-plan/experiment-design/portions.md) of training, validation and locked test data, the [target and error measure](05-plan/experiment-design/target.md) every method is scored with, and the [recording plan](05-plan/experiment-design/recording-plan.md) of mic positions, takes and days |
 | [05-plan/setup-guide.md](05-plan/setup-guide.md) | How to set up speakers, interface, mics and room for measuring |
 | [06-research/](06-research/) | Background research with sources; written by a research agent |
 

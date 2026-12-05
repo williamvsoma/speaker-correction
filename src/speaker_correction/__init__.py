@@ -11,12 +11,16 @@ from speaker_correction.linear_baseline import (
     select_linear_baseline,
     tune_linear_baseline,
 )
+from speaker_correction.log_sweep import LogSweep, generate_log_sweep
 from speaker_correction.loss import (
     effort_penalty,
     erb_weighting,
     waveform_error,
     waveform_error_by_position,
 )
+from speaker_correction.pink_noise import PinkNoise, generate_pink_noise
+from speaker_correction.processed_output import check_processed_output
+from speaker_correction.room_stretch import estimate_room_stretch
 from speaker_correction.shared_target import (
     score_predictions,
     stereo_target,
@@ -24,6 +28,7 @@ from speaker_correction.shared_target import (
     take_targets,
     with_bass_rolloff,
 )
+from speaker_correction.simulated_scoring import score_simulated_corrector
 from speaker_correction.simulated_takes import generate_simulated_takes
 from speaker_correction.simulation import (
     LinearFilters,
@@ -37,6 +42,7 @@ from speaker_correction.simulation import (
     simulate_room,
     simulated_distortion,
 )
+from speaker_correction.timing_tolerances import timing_tolerances
 from speaker_correction.umik_calibration import read_umik_90_calibration
 from speaker_correction.umik_phase import estimate_umik_phase
 from speaker_correction.weighting import iso226_weighting
@@ -44,19 +50,25 @@ from speaker_correction.weighting import iso226_weighting
 __all__ = [
     "BoostResponse",
     "LinearFilters",
+    "LogSweep",
+    "PinkNoise",
     "SpeakerDistortion",
     "align_speakers",
     "apply_linear",
     "boost_response",
+    "check_processed_output",
     "constrain_cross_feed",
     "effort_penalty",
     "erb_weighting",
     "estimate_arrival_times",
+    "estimate_room_stretch",
     "estimate_umik_phase",
     "fit_forward_model",
     "fit_linear",
     "fit_linear_baseline",
     "generate_listening_volume",
+    "generate_log_sweep",
+    "generate_pink_noise",
     "generate_simulated_takes",
     "generate_room",
     "held_out_error",
@@ -65,12 +77,14 @@ __all__ = [
     "predict_mics",
     "read_umik_90_calibration",
     "score_predictions",
+    "score_simulated_corrector",
     "select_linear_baseline",
     "simulate_room",
     "simulated_distortion",
     "stereo_target",
     "synthetic_bass_rolloff",
     "take_targets",
+    "timing_tolerances",
     "tune_linear_baseline",
     "waveform_error",
     "waveform_error_by_position",

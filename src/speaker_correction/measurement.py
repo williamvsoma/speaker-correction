@@ -68,6 +68,7 @@ from speaker_correction.audio_device import (
     PlaybackStart,
 )
 from speaker_correction.fixed_level import rms_level_dbfs
+from speaker_correction.level_guard import GuardRefused, LevelFault, LevelGuard
 from speaker_correction.playback import PlaybackRefused, PlaybackSession
 from speaker_correction.portions import Portion
 from speaker_correction.takes import (
@@ -281,6 +282,7 @@ def play_and_capture(
     setup: CaptureSetup,
     block_frames: int = 4800,
     capture_frames: int | None = None,
+    guard: LevelGuard | None = None,
 ) -> Capture:
     """Open the inputs of `setup` on the session's device, then play `signal`,
     (frames, channels), through the pre-check (`PlaybackSession.play_checked`),
@@ -293,11 +295,25 @@ def play_and_capture(
     interruption.
     Playback is then stopped, and the session adds the frames captured (or more,
     if its clock says more went out) to its playback history.
+
+    With a `guard` (`level_guard`), each block of the setup's UMIK-1 input is
+    checked as it arrives, before any further block is read. A level outside a
+    bound stops playback and raises `LevelFault` with the reading and the bound.
+    A setup without the UMIK-1, or a drive the guard does not admit, raises
+    `GuardRefused` before anything opens.
     """
     if block_frames <= 0:
         raise ValueError(f"block_frames must be positive, not {block_frames}")
     total = len(signal) if capture_frames is None else capture_frames
     device = session.device
+    watch = None
+    if guard is not None:
+        guarded = [request.role for request in setup.inputs if request.device == UMIK_1]
+        if not guarded:
+            raise GuardRefused(
+                f"capture setup {setup.name!r} has no UMIK-1 input for the level guard"
+            )
+        watch = guard.watch(signal, device.sample_rate, role=guarded[0])
     settings = open_capture(device, setup)
     roles = setup.roles
     identities = {item.identity.role: item.identity for item in settings}
@@ -316,6 +332,12 @@ def play_and_capture(
                     starts[role] = block.start_frame
                 blocks[role].append(block.samples)
                 statuses[role] = block.status
+                if watch is not None and role == watch.role:
+                    try:
+                        watch.check(block)
+                    except LevelFault:
+                        done += frames  # the faulty block played; count it
+                        raise
                 if block.status.interrupted:
                     break
             done += frames
@@ -346,7 +368,7 @@ SPEAKERS = ("left", "right")
 """Output channel 0 feeds the left speaker and 1 the right, as the pre-check
 counts them."""
 
-Stage = Literal["drive", "refused", "setup", "capture", "interrupted", "save"]
+Stage = Literal["drive", "refused", "guard", "setup", "capture", "interrupted", "stopped", "save"]
 
 
 class TakeFailed(RuntimeError):
@@ -355,14 +377,18 @@ class TakeFailed(RuntimeError):
     `stage` says where it failed: `drive` (the drive is not shaped for the device,
     the block size is not positive, a capture length is given and is not positive,
     or the drive does not fit the 24-bit grid; nothing was opened), `refused` (the
-    pre-check refused it; nothing played), `setup` (the inputs could not be opened as
-    asked), `capture` (the device failed while capturing), `interrupted` (an input
-    reported an interrupted capture) or `save` (the take writer failed, or the take
-    ID is already listed). The cause is chained."""
+    pre-check refused it; nothing played), `guard` (the level guard does not admit
+    the drive or the setup; nothing played), `setup` (the inputs could not be opened
+    as asked), `capture` (the device failed while capturing), `interrupted` (an input
+    reported an interrupted capture), `stopped` (the level guard stopped playback;
+    `fault` holds the `LevelFault`, with the reading and the violated bound) or `save`
+    (the take writer failed, or the take ID is already listed). The cause is
+    chained."""
 
-    def __init__(self, stage: Stage, message: str):
+    def __init__(self, stage: Stage, message: str, *, fault: LevelFault | None = None):
         super().__init__(message)
         self.stage = stage
+        self.fault = fault
 
 
 def quantize_drive(samples: np.ndarray) -> np.ndarray:
@@ -397,6 +423,7 @@ def record_take(
     portion: str,
     block_frames: int = 4800,
     capture_frames: int | None = None,
+    guard: LevelGuard | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -420,6 +447,17 @@ def record_take(
     is refused before anything opens; the drive, block size and capture length are
     refused as `TakeFailed('drive', ...)`. Every other failure raises `TakeFailed`
     after playback is stopped and the inputs released.
+
+    With a `guard` (`level_guard.arm_unattended` or `arm_pilot`), the UMIK-1 is
+    checked block by block while the drive plays (`play_and_capture`). A level
+    outside a bound stops playback and raises `TakeFailed('stopped', ...)` carrying
+    the fault. A guard armed for another `position`, or for other speakers than the
+    drive's channels carrying signal (`LevelGuard.admit`), refuses the take with
+    `TakeFailed('guard', ...)` before anything opens. A completed take's capture
+    table records the guard (`LevelGuard.manifest_entries`): its mode, ceiling,
+    calibration constant, the stimulus kind, speakers and position it was armed for
+    with the applied range's bounds and takes, and, for a pilot take, the quiet
+    bound and who approved it.
     """
     portion = Portion(portion)
     if take_listed(take_id, manifest=manifest):
@@ -431,6 +469,11 @@ def record_take(
     except ValueError as error:
         raise TakeFailed("drive", f"take {take_id!r}: {error}") from error
     played = grid / DRIVE_FULL_SCALE
+    if guard is not None:
+        try:
+            guard.admit(played, position)
+        except GuardRefused as error:
+            raise TakeFailed("guard", f"take {take_id!r}: nothing played: {error}") from error
 
     try:
         try:
@@ -440,11 +483,18 @@ def record_take(
                 setup=setup,
                 block_frames=block_frames,
                 capture_frames=capture_frames,
+                guard=guard,
             )
         except PlaybackRefused as error:
             raise TakeFailed(
                 "refused", f"take {take_id!r}: nothing played, the drive was {error}"
             ) from error
+        except GuardRefused as error:
+            raise TakeFailed("guard", f"take {take_id!r}: nothing played: {error}") from error
+        except LevelFault as fault:
+            raise TakeFailed(
+                "stopped", f"take {take_id!r}: playback stopped, {fault}", fault=fault
+            ) from fault
         except CaptureSetupError as error:
             raise TakeFailed("setup", f"take {take_id!r}: {error}") from error
         except DeviceError as error:
@@ -470,6 +520,7 @@ def record_take(
                     "sample_rate": SAMPLE_RATE,
                     "block_frames": block_frames,
                     "frames": frames,
+                    **(guard.manifest_entries() if guard is not None else {}),
                 },
                 inputs=_mic_inputs(capture),
                 drive=_played_drive(grid, played, capture, session, frames),

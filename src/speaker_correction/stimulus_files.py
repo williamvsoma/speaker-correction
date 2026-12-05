@@ -27,6 +27,14 @@ goes out (P-27, P-35, level-limits.md, The check). A refused drive raises
 `PlaybackRefused`, which carries each failed limit, its speaker and its excess in
 dB; the device gets no sample of it. The inputs are released either way.
 
+A stop holds until it is cleared (`stop_latch`, D-29, P-35, rig/stop-rule.md § The
+hold and who clears it), for passages as for takes. While a stop is latched (by
+default `stop.json` in the data folder) every passage and comparison is refused
+with `StopLatched` before the file or the device is looked at: nothing opens and
+nothing plays. A passage that the capture guard (missing or clipped capture) or
+the level guard stops latches its stop, after playback has stopped and the inputs
+are released, and raises `PassageStopped`.
+
 Nothing here opens a device: the session and its device come from the caller.
 """
 
@@ -39,8 +47,12 @@ import numpy as np
 import soundfile
 
 from speaker_correction.audio_device import SAMPLE_RATE
+from speaker_correction.capture_faults import CaptureFault
+from speaker_correction.level_guard import LevelFault
 from speaker_correction.measurement import Capture, CaptureSetup, play_and_capture
 from speaker_correction.playback import PlaybackSession
+from speaker_correction.stop_latch import STOP_FILE, StopLatch, StopLatched
+from speaker_correction.takes import DATA_FOLDER
 
 Kind = Literal["music", "film", "speech", "comparison"]
 KINDS: tuple[str, ...] = ("music", "film", "speech", "comparison")
@@ -53,6 +65,28 @@ PASSAGES: tuple[str, ...] = ("stereo", "left", "right", "opposite")
 opposite polarity."""
 
 SPEAKERS = 2
+
+
+class PassageStopped(RuntimeError):
+    """A passage or comparison was stopped while it played, and its stop is latched.
+
+    `stage` is `missing` or `clipped` (the capture guard: `fault` is the
+    `capture_faults.CaptureFault`, naming the input and the cause) or `stopped`
+    (the level guard: `fault` is the `LevelFault`). `capture` holds what was
+    captured up to the stop, or `None` for a level fault. A stop that could not be
+    latched is said so in the message."""
+
+    def __init__(
+        self,
+        stage: str,
+        message: str,
+        fault: CaptureFault | LevelFault,
+        capture: Capture | None = None,
+    ):
+        super().__init__(message)
+        self.stage = stage
+        self.fault = fault
+        self.capture = capture
 
 
 @dataclass(frozen=True, eq=False)
@@ -136,17 +170,23 @@ def play_passage(
     session: PlaybackSession,
     setup: CaptureSetup,
     block_frames: int = 4800,
+    stop_latch: StopLatch | None = None,
 ) -> Capture:
     """Play `stimulus` as `passage` at `level_db` through the pre-check on the
     session's device, capturing every input of `setup`. A refused passage raises
-    `PlaybackRefused` and plays nothing."""
+    `PlaybackRefused` and plays nothing. A latched stop in `stop_latch` (by
+    default `stop.json` in the data folder) raises `StopLatched` before anything
+    opens; a passage stopped for missing or clipped capture, or by the level guard,
+    latches its stop and raises `PassageStopped`."""
+    label = f"{passage} passage of {stimulus.path.name}"
+    latch = _refuse_if_latched(stop_latch, label)
     if stimulus.sample_rate != session.device.sample_rate:
         raise ValueError(
             f"{stimulus.path} is at {stimulus.sample_rate} Hz, the device plays "
             f"{session.device.sample_rate} Hz"
         )
     drive = training_passage(stimulus, passage, level_db=level_db)
-    return _play(drive, session, setup, block_frames)
+    return _play(drive, session, setup, block_frames, latch, label)
 
 
 def play_comparison(
@@ -156,14 +196,20 @@ def play_comparison(
     session: PlaybackSession,
     setup: CaptureSetup,
     block_frames: int = 4800,
+    stop_latch: StopLatch | None = None,
 ) -> Capture:
     """Play the already processed file at `path` at `level_db` through the
     pre-check on the session's device, capturing every input of `setup`. A file
     that fails raises `PlaybackRefused`, with each failed limit, its speaker and
-    its excess, and sends no sample."""
+    its excess, and sends no sample. A latched stop in `stop_latch` (by default
+    `stop.json` in the data folder) raises `StopLatched` before the file is read
+    or anything opens; a comparison stopped for missing or clipped capture, or by
+    the level guard, latches its stop and raises `PassageStopped`."""
+    label = f"comparison {Path(path).name}"
+    latch = _refuse_if_latched(stop_latch, label)
     stimulus = read_stimulus(path, kind="comparison", sample_rate=session.device.sample_rate)
     drive = comparison_drive(stimulus, level_db=level_db)
-    return _play(drive, session, setup, block_frames)
+    return _play(drive, session, setup, block_frames, latch, label)
 
 
 def _gain(level_db: float) -> float:
@@ -172,10 +218,57 @@ def _gain(level_db: float) -> float:
     return 10 ** (level_db / 20)
 
 
+def _refuse_if_latched(stop_latch: StopLatch | None, label: str) -> StopLatch:
+    """The latch to use (`stop.json` in the data folder by default); raises
+    `StopLatched` if a stop is latched, so `label` does not start."""
+    latch = StopLatch(DATA_FOLDER / STOP_FILE) if stop_latch is None else stop_latch
+    latch.refuse_start(label)
+    return latch
+
+
 def _play(
-    drive: np.ndarray, session: PlaybackSession, setup: CaptureSetup, block_frames: int
+    drive: np.ndarray,
+    session: PlaybackSession,
+    setup: CaptureSetup,
+    block_frames: int,
+    latch: StopLatch,
+    label: str,
 ) -> Capture:
     try:
-        return play_and_capture(drive, session=session, setup=setup, block_frames=block_frames)
+        try:
+            capture = play_and_capture(
+                drive, session=session, setup=setup, block_frames=block_frames
+            )
+        except LevelFault as fault:
+            raise _latched(
+                latch, label, "stopped", f"{label}: playback stopped, {fault}", fault
+            ) from fault
     finally:
         session.device.close_inputs()
+    if capture.fault is not None:
+        raise _latched(
+            latch,
+            label,
+            capture.fault.kind,
+            f"{label} stopped: {capture.fault}",
+            capture.fault,
+            capture,
+        )
+    return capture
+
+
+def _latched(
+    latch: StopLatch,
+    label: str,
+    stage: str,
+    message: str,
+    fault: CaptureFault | LevelFault,
+    capture: Capture | None = None,
+) -> PassageStopped:
+    """Latch the stop of `label`, and give the `PassageStopped` to raise. A stop
+    that cannot be written is said so in the message: it would not hold."""
+    try:
+        latch.latch(label, stage, fault)
+    except (OSError, StopLatched) as error:
+        message = f"{message}; the stop could not be latched in {latch.path}: {error}"
+    return PassageStopped(stage, message, fault, capture)

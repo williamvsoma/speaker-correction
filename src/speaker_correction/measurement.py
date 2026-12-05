@@ -398,7 +398,16 @@ SPEAKERS = ("left", "right")
 counts them."""
 
 Stage = Literal[
-    "drive", "refused", "guard", "setup", "capture", "missing", "clipped", "stopped", "save"
+    "latched",
+    "drive",
+    "refused",
+    "guard",
+    "setup",
+    "capture",
+    "missing",
+    "clipped",
+    "stopped",
+    "save",
 ]
 
 

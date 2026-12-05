@@ -2,9 +2,11 @@
 § The hold and who clears it).
 
 When the level guard (`level_guard`) or the capture guard (`capture_faults`) stops a
-take, `measurement.record_take` latches the stop: it is written to a plain file,
-`stop.json` in the data folder beside the takes, where the next start reads it. While
-it is there every take asked for is refused before anything opens. Nothing that
+take, `measurement.record_take` latches the stop, and so do
+`stimulus_files.play_passage` and `play_comparison` when they stop a passage: it is
+written to a plain file, `stop.json` in the data folder beside the takes, where the
+next start reads it. While it is there every take, passage and comparison asked for is
+refused before anything opens, so no signal plays. Nothing that
 happens on its own lifts it: not a mic whose capture comes back, not a level back in
 range, not a new take, not a new session or a restart of the measurement program, not
 time. The file never expires.

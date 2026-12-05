@@ -51,12 +51,16 @@ export const numericThreads = {
   MKL_NUM_THREADS: "2",
 };
 
+// What every sandbox is started with. Kept apart from starting one, so a test
+// can read it: on macOS a Seatbelt sandbox cannot be made inside another, and
+// the check runs inside a ticket's sandbox.
+export const sandboxOptions = () => ({
+  env: numericThreads,
+  mounts: CLAUDE_TMPDIR ? macMounts(join(import.meta.dirname, ".."), CLAUDE_TMPDIR) : [],
+});
+
 export const setUpSandboxes = () => {
-  const sandbox = () =>
-    nativeSandbox({
-      env: numericThreads,
-      mounts: CLAUDE_TMPDIR ? macMounts(join(import.meta.dirname, ".."), CLAUDE_TMPDIR) : [],
-    });
+  const sandbox = () => nativeSandbox(sandboxOptions());
 
   // Set up each ticket's checkout. node_modules is copied from the host for
   // speed and `npm install` covers what the copy misses. Once the project has

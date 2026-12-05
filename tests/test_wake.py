@@ -108,7 +108,7 @@ def section(settings=SETTINGS, history=None):
     )
 
 
-def capture(full, *, left=1.0, right=1.0, wake_gain=None, extra=None, seed=7):
+def capture(full, *, left=1.0, right=1.0, wake_gain=None, extra=None, seed=7, latency=LATENCY):
     """The UMIK-1's codes for `full` played: each speaker's sound times its factor
     (0 for a speaker in standby), `wake_gain` on both during the frames before it
     names, plus `extra` pascals, delayed by the latency, over the noise floor."""
@@ -118,7 +118,7 @@ def capture(full, *, left=1.0, right=1.0, wake_gain=None, extra=None, seed=7):
         sound[:frames] *= gain
     if extra is not None:
         sound = sound + extra
-    sound = np.concatenate([np.zeros(LATENCY), sound])[: len(full)]
+    sound = np.concatenate([np.zeros(latency), sound])[: len(full)]
     floor = REFERENCE_PA * 10 ** (FLOOR_DB_SPL / 20)
     pa = sound + floor * np.random.default_rng(seed).normal(size=len(full))
     top = 2**23 - 1
@@ -140,7 +140,7 @@ def fake(codes, clock, interrupt_at=None):
     )
 
 
-def guard(*, wake=True, speakers="left"):
+def guard(*, wake=True, speakers="left", latency=LATENCY):
     sensitivity = Sensitivity(
         k_pa_per_fs=K_PA_PER_FS,
         source="calibration.k_pa_per_fs",
@@ -153,7 +153,7 @@ def guard(*, wake=True, speakers="left"):
         ceiling_db_spl_peak=CEILING,
         expected=ExpectedRange("noise", speakers, ("T0",), LOW, HIGH, CREST, ("c1", "c2")),
         sensitivity=sensitivity,
-        latency_frames=LATENCY,
+        latency_frames=latency,
         wake=WakeRange(("T0",), WAKE_HIGH, WAKE_CREST, ("w1",)) if wake else None,
         stimulus="noise",
         speakers=speakers,
@@ -444,6 +444,47 @@ def test_a_wake_without_the_level_guard_is_refused_before_anything_opens(tmp_pat
 
     assert failed.value.stage == "guard"
     assert device.log == []
+
+
+def test_a_latency_too_long_for_the_check_gap_is_refused_before_anything_opens(tmp_path, manifest):
+    # 0.6 s of latency and a 50 ms block outlast the 0.5 s gap after the right
+    # speaker's check: the asleep verdict would land after the take's drive began.
+    latency = 28800
+    made = section()
+    drive = take_drive()
+    full = np.concatenate([made.drive, drive])
+    clock = FakeClock(0.0)
+    device = fake(capture(full, right=0.0, latency=latency), clock)
+
+    with pytest.raises(TakeFailed) as failed:
+        record(tmp_path, device, clock, drive, made, guard(latency=latency))
+
+    assert failed.value.stage == "wake"
+    message = str(failed.value)
+    assert f"{latency} frames" in message
+    assert f"{BLOCK} frames" in message
+    assert f"{round(CHECK_GAP_S * FS)} frames" in message
+    assert device.log == []
+    assert manifest.read_text(encoding="utf-8") == "# test manifest\n"
+
+
+def test_at_the_longest_latency_the_gap_allows_asleep_still_stops_before_the_take(
+    tmp_path, manifest
+):
+    latency = round(CHECK_GAP_S * FS) - BLOCK
+    made = section()
+    drive = take_drive()
+    full = np.concatenate([made.drive, drive])
+    clock = FakeClock(0.0)
+    device = fake(capture(full, right=0.0, latency=latency), clock)
+
+    with pytest.raises(TakeFailed) as failed:
+        record(tmp_path, device, clock, drive, made, guard(latency=latency))
+
+    assert failed.value.stage == "asleep"
+    assert failed.value.fault.asleep == ("right",)
+    stopped = next(entry for entry in device.log if isinstance(entry, Stopped))
+    assert stopped.at <= made.frames / FS
 
 
 def test_the_guard_admits_the_take_by_its_own_speakers_not_the_wakes(tmp_path, manifest):

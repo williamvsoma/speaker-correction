@@ -90,7 +90,13 @@ from speaker_correction.takes import (
     write_take,
 )
 from speaker_correction.true_peak import true_peak
-from speaker_correction.wake import ANALYSIS, AwakeWatch, SpeakerAsleep, WakeSection
+from speaker_correction.wake import (
+    ANALYSIS,
+    CHECK_GAP_S,
+    AwakeWatch,
+    SpeakerAsleep,
+    WakeSection,
+)
 
 UMIK_1_MIC = "UMIK-1"
 M7 = "PreSonus M7"
@@ -569,7 +575,7 @@ def record_take(
         raise TakeFailed("drive", f"take {take_id!r}: {error}") from error
     played = grid / DRIVE_FULL_SCALE
     if wake is not None:
-        _check_wake(wake, device, guard, take_id)
+        _check_wake(wake, device, guard, block_frames, take_id)
     if guard is not None:
         try:
             guard.admit(played, position)
@@ -682,11 +688,18 @@ def record_take(
 
 
 def _check_wake(
-    wake: WakeSection, device: AudioDevice, guard: LevelGuard | None, take_id: str
+    wake: WakeSection,
+    device: AudioDevice,
+    guard: LevelGuard | None,
+    block_frames: int,
+    take_id: str,
 ) -> None:
     """Refuse a wake step the device cannot play on both speakers at its rate
-    (`TakeFailed('wake', ...)`), or one with no level guard to read the awake check
-    (`TakeFailed('guard', ...)`), before anything opens."""
+    (`TakeFailed('wake', ...)`), one with no level guard to read the awake check
+    (`TakeFailed('guard', ...)`), or one whose asleep verdict could land after the
+    take's drive began: the device latency and one block longer than the
+    `CHECK_GAP_S` gap after the right speaker's check (`TakeFailed('wake', ...)`).
+    All before anything opens."""
     if wake.sample_rate != device.sample_rate or wake.drive.shape[1:] != (device.output_channels,):
         raise TakeFailed(
             "wake",
@@ -699,6 +712,15 @@ def _check_wake(
             "guard",
             f"take {take_id!r}: a wake step needs the level guard armed: the awake check "
             "reads the UMIK-1 with its calibration and latency; nothing played",
+        )
+    gap = round(CHECK_GAP_S * wake.sample_rate)
+    if guard.latency_frames + block_frames > gap:
+        raise TakeFailed(
+            "wake",
+            f"take {take_id!r}: the device latency ({guard.latency_frames} frames) and "
+            f"one block ({block_frames} frames) outlast the {gap} frames of silence "
+            "after the right speaker's awake check, so a speaker in standby would be "
+            "found only after the take's drive began; nothing played",
         )
 
 

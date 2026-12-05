@@ -37,7 +37,8 @@ While it plays, `AwakeWatch` reads the UMIK-1 over each awake check (shifted by 
 device latency): its RMS level in dB SPL, one reading per speaker. When both are in,
 a speaker below `wake.awake_threshold_db_spl` raises `SpeakerAsleep`, naming it,
 before the take's drive reaches the speakers: the gap after the right check is
-longer than a block and the latency. Both readings go into the take's manifest entry
+longer than a block and the latency, and `record_take` refuses a take, before anything
+opens, where it is not. Both readings go into the take's manifest entry
 as the evidence that both speakers were awake when it began.
 
 Nothing here plays or opens a device.

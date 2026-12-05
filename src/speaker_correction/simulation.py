@@ -33,6 +33,7 @@ per speaker (P-33).
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy
 import scipy.fft
@@ -49,6 +50,9 @@ from speaker_correction.loss import (
     split_into_bands,
     waveform_error,
 )
+
+if TYPE_CHECKING:
+    from speaker_correction.shared_target import Target
 
 SAMPLE_RATE = 48_000
 """The sample rate of the rig (D-23)."""
@@ -609,6 +613,10 @@ def target(
     return delayed
 
 
+_travel_target = target
+"""`target`, under a name the functions that take a supplied `target` keep."""
+
+
 def _check_target_reaches(room: Room, signal: numpy.ndarray, lookahead: int) -> None:
     delay = room.travel_delay + lookahead
     frames = signal.shape[-1]
@@ -641,7 +649,7 @@ def fit_linear(
     signal: numpy.ndarray,
     *,
     lookback_ms: float = LOOKBACK_MS,
-    lookahead_ms: float = LOOKAHEAD_MS,
+    lookahead_ms: float | None = None,
     sample_rate_hz: int = SAMPLE_RATE,
     linear_smoothing: float = 0.0,
     linear_regularization: float = 1e-6,
@@ -650,6 +658,7 @@ def fit_linear(
     effort_filter: Weighting = "none",
     positions: Sequence[str] | None = None,
     alignment=None,
+    target: "Target | None" = None,
 ) -> "LinearCorrector | LinearFilters":
     """Fit a FIR corrector by regularised least squares on one input (P-05).
 
@@ -716,9 +725,18 @@ def fit_linear(
     difference within the lookahead. A causal filter can bring a drive earlier
     only by up to its lookahead, so an alignment delay above the lookahead is
     refused rather than fitted to filters that barely correct.
+
+    `target`, a `shared_target.Target` built from this `signal`, is what the
+    fit minimises the error against, in place of the target from the rooms'
+    travel delays at calibration gain 1: its own first arrivals, calibration
+    gain and bass roll-off, so every method fits and is scored against the
+    same samples (P-33). Its lookahead is the fit's; `lookahead_ms`, if also
+    given, must round to it. It must hold every position fitted.
     """
     effort_lambda = check_effort_lambda(effort_lambda)
     lookback_ms = _check_setting(lookback_ms, "lookback_ms")
+    if lookahead_ms is None:
+        lookahead_ms = LOOKAHEAD_MS if target is None else target.lookahead * 1000 / sample_rate_hz
     lookahead_ms = _check_setting(lookahead_ms, "lookahead_ms")
     linear_smoothing = _check_setting(linear_smoothing, "linear_smoothing")
     linear_regularization = _check_setting(linear_regularization, "linear_regularization")
@@ -729,6 +747,8 @@ def fit_linear(
     lookahead = round(lookahead_ms * sample_rate_hz / 1000)
     lookback = round(lookback_ms * sample_rate_hz / 1000)
     taps = lookahead + lookback + 1
+    if target is not None:
+        _check_given_target(target, signal, lookahead, sample_rate_hz)
     volume = _positions(room, positions)
     placed = [room] if volume is None else list(volume.values())
     stereo = not isinstance(placed[0], Room)
@@ -762,9 +782,10 @@ def fit_linear(
         raise ValueError(
             f"a fitting signal of {frames} samples is shorter than the filter ({taps} taps)"
         )
-    for rooms in by_position:
-        for own_room in rooms:
-            _check_target_reaches(own_room, signal, lookahead)
+    if target is None:
+        for rooms in by_position:
+            for own_room in rooms:
+                _check_target_reaches(own_room, signal, lookahead)
     _check_sample_rate(by_position[0][0], weighting)
     try:
         error_filter(effort_filter)
@@ -791,8 +812,12 @@ def fit_linear(
     scored = []
     gain_parts = []
     target_parts = []
-    for place, rooms in zip(placed, by_position, strict=True):
-        wanted = target(place, signal, lookahead)
+    ids = [None] if volume is None else list(volume)
+    for position, place, rooms in zip(ids, placed, by_position, strict=True):
+        if target is None:
+            wanted = _travel_target(place, signal, lookahead)
+        else:
+            wanted = target.at(position)
         filters, gains = error_bank(weighting, wanted)
         active = gains > 0
         # Each speaker's response starts later by its alignment delay.
@@ -829,6 +854,21 @@ def fit_linear(
             *coefficients, lookahead=lookahead, sample_rate=sample_rate_hz, alignment=delays
         )
     return LinearCorrector(taps=coefficients[0], lookahead=lookahead, sample_rate=sample_rate_hz)
+
+
+def _check_given_target(given: "Target", signal, lookahead: int, sample_rate_hz: int) -> None:
+    """Refuse a supplied target that was not built for this fit: from this
+    input, at this lookahead and sample rate."""
+    given.check_input(signal)
+    if given.sample_rate != sample_rate_hz:
+        raise ValueError(
+            f"the target is at a sample rate of {given.sample_rate} Hz, not {sample_rate_hz} Hz"
+        )
+    if given.lookahead != lookahead:
+        raise ValueError(
+            f"the target's lookahead is {given.lookahead} samples and the filter's {lookahead}: "
+            "every method shares the target's one lookahead"
+        )
 
 
 def _check_sample_rate(room: Room, weighting: Weighting) -> None:
@@ -998,6 +1038,8 @@ def held_out_error(
     signal: numpy.ndarray,
     weighting: Weighting = "none",
     positions: Sequence[str] | None = None,
+    *,
+    target: "Target | None" = None,
 ) -> float:
     """The `waveform_error` of the corrected mic signal against the target, on an
     input that was not used to fit the corrector. With `weighting="none"` it is
@@ -1008,12 +1050,26 @@ def held_out_error(
 
     For a listening volume it is the mean over `positions` (every position by
     default) of the errors `held_out_error_by_position` gives: the objective
-    `fit_linear` minimises, on another input."""
+    `fit_linear` minimises, on another input.
+
+    With `target`, a `shared_target.Target` built from this `signal` at the
+    corrector's lookahead, the mic signal is scored against its samples
+    instead (P-33)."""
     if isinstance(room, Mapping):
-        errors = held_out_error_by_position(room, corrector, signal, weighting, positions)
+        errors = held_out_error_by_position(
+            room, corrector, signal, weighting, positions, target=target
+        )
         return float(numpy.mean(list(errors.values())))
     if positions is not None:
         _positions(room, positions)
+    return _held_out_error(
+        room, corrector, signal, weighting, None if target is None else target.at(None), target
+    )
+
+
+def _held_out_error(room, corrector, signal, weighting, wanted, given) -> float:
+    """`held_out_error` at one position, against `wanted` from the supplied
+    target `given`, or the travel-delay target when `given` is None."""
     if isinstance(room, Room):
         if not isinstance(corrector, LinearCorrector):
             raise ValueError("one room takes one LinearCorrector")
@@ -1031,11 +1087,15 @@ def held_out_error(
             f"the corrector was fitted at a sample rate of {corrector.sample_rate} Hz "
             f"and the room's is {rooms[0].sample_rate} Hz"
         )
-    for own_room in rooms:
-        _check_target_reaches(own_room, signal, corrector.lookahead)
+    if given is None:
+        for own_room in rooms:
+            _check_target_reaches(own_room, signal, corrector.lookahead)
+        wanted = _travel_target(room, signal, corrector.lookahead)
+    else:
+        _check_given_target(given, signal, corrector.lookahead, rooms[0].sample_rate)
     _check_sample_rate(rooms[0], weighting)
     recorded = simulate_room(drive, room)
-    return waveform_error(recorded, target(room, signal, corrector.lookahead), weighting)
+    return waveform_error(recorded, wanted, weighting)
 
 
 def held_out_error_by_position(
@@ -1044,17 +1104,27 @@ def held_out_error_by_position(
     signal: numpy.ndarray,
     weighting: Weighting = "none",
     positions: Sequence[str] | None = None,
+    *,
+    target: "Target | None" = None,
 ) -> dict[str, float]:
     """The `held_out_error` of one corrector at each position in `positions`
     (every position of the volume by default), by position ID: each position's
     corrected mic signal against its own target, as `waveform_error_by_position`
     scores them. A position kept out of the fit is scored as one fitted to, so
     the same filters can be checked between the fitted points and just outside
-    the volume (Q-04)."""
+    the volume (Q-04). With `target`, each position is scored against the
+    supplied target's samples there, as `held_out_error` does."""
     chosen = _positions(volume, positions)
     if chosen is None:
         raise ValueError("give the rooms by position: a mapping from position ID to its room(s)")
     return {
-        position: held_out_error(rooms, corrector, signal, weighting)
+        position: _held_out_error(
+            rooms,
+            corrector,
+            signal,
+            weighting,
+            None if target is None else target.at(position),
+            target,
+        )
         for position, rooms in chosen.items()
     }

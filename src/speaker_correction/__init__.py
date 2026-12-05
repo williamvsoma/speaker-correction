@@ -2,6 +2,7 @@
 
 import importlib.metadata
 
+from speaker_correction.loss import waveform_error
 from speaker_correction.simulation import (
     SpeakerDistortion,
     fit_linear,
@@ -18,6 +19,7 @@ __all__ = [
     "held_out_error",
     "simulate_room",
     "simulated_distortion",
+    "waveform_error",
 ]
 
 __version__ = importlib.metadata.version("speaker-correction")

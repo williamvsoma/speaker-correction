@@ -90,13 +90,19 @@ class LinearFilters:
     """The stereo linear corrector: four causal FIR filters (D-14). The first
     channel named is the input's, the second the speaker's: `left_to_right`
     carries the left input to the right speaker's drive. They share one
-    `lookahead`, in samples: the target is delayed by that much (P-33)."""
+    `lookahead`, in samples: the target is delayed by that much (P-33).
+
+    `alignment` is the time alignment (D-05): the delay, in samples, of the left
+    and then the right speaker's drive after the filters, from
+    `alignment.align_speakers`. The filters are fitted and scored with it in
+    place."""
 
     left_to_left: numpy.ndarray
     right_to_right: numpy.ndarray
     left_to_right: numpy.ndarray
     right_to_left: numpy.ndarray
     lookahead: int
+    alignment: tuple[int, int] = (0, 0)
 
     def __post_init__(self) -> None:
         for name in PATHS:
@@ -104,6 +110,24 @@ class LinearFilters:
             if taps.ndim != 1 or taps.size == 0 or not numpy.all(numpy.isfinite(taps)):
                 raise ValueError(f"{name} must be a non-empty list of finite taps")
             object.__setattr__(self, name, taps)
+        object.__setattr__(self, "alignment", _check_alignment(self.alignment))
+
+
+def _check_alignment(alignment) -> tuple[int, int]:
+    delays = tuple(alignment)
+    if len(delays) != 2 or not all(
+        isinstance(d, (int, numpy.integer)) and not isinstance(d, bool) and d >= 0
+        for d in delays
+    ):
+        raise ValueError(
+            f"the alignment must be two delays in whole samples from 0 on, "
+            f"the left speaker's then the right's: {alignment}"
+        )
+    return (int(delays[0]), int(delays[1]))
+
+
+def _delayed(response: numpy.ndarray, delay: int) -> numpy.ndarray:
+    return numpy.concatenate([numpy.zeros(delay), response])
 
 
 PATHS = ("left_to_left", "right_to_right", "left_to_right", "right_to_left")
@@ -116,6 +140,8 @@ def apply_linear(x: numpy.ndarray, filters: LinearFilters) -> numpy.ndarray:
 
         left drive  = left_to_left * left input + right_to_left * right input
         right drive = right_to_right * right input + left_to_right * left input
+
+    each then delayed by its speaker's `alignment`.
     """
     left, right = _two_channels(x, "the input")
     frames = left.size
@@ -123,20 +149,25 @@ def apply_linear(x: numpy.ndarray, filters: LinearFilters) -> numpy.ndarray:
     def path(signal: numpy.ndarray, taps: numpy.ndarray) -> numpy.ndarray:
         return scipy.signal.fftconvolve(signal, taps)[:frames]
 
-    return numpy.stack(
+    drives = numpy.stack(
         [
             path(left, filters.left_to_left) + path(right, filters.right_to_left),
             path(right, filters.right_to_right) + path(left, filters.left_to_right),
         ]
     )
+    aligned = numpy.zeros_like(drives)
+    for speaker, delay in enumerate(filters.alignment):
+        aligned[speaker, delay:] = drives[speaker, : max(frames - delay, 0)]
+    return aligned
 
 
-def no_stereo_correction(lookahead: int = 0) -> LinearFilters:
+def no_stereo_correction(lookahead: int = 0, alignment=(0, 0)) -> LinearFilters:
     """Each channel passed to its own speaker, delayed by the lookahead, and
-    nothing across: scored against the same target as filters with that lookahead."""
+    nothing across: scored against the same target as filters with that lookahead.
+    With an `alignment`, each speaker's drive is also delayed by its own."""
     through = no_correction(lookahead).taps
     nothing = numpy.zeros(1)
-    return LinearFilters(through, through, nothing, nothing, lookahead)
+    return LinearFilters(through, through, nothing, nothing, lookahead, alignment)
 
 
 def _two_channels(x: numpy.ndarray, what: str) -> numpy.ndarray:
@@ -320,6 +351,7 @@ def fit_linear(
     weighting: Weighting = "none",
     effort_lambda: float = 0.0,
     effort_filter: Weighting = "none",
+    alignment=None,
 ) -> "LinearCorrector | LinearFilters":
     """Fit a FIR corrector by regularised least squares on one input.
 
@@ -349,11 +381,22 @@ def fit_linear(
     four paths. One mic hears each input's two paths only as their sum, so the
     error alone leaves the split between them open; the regularisation, which
     must be above 0, picks the split that uses the least filter energy.
+
+    `alignment`, for two rooms only, delays the left and the right speaker's
+    drive by its own number of samples before the filters are fitted (D-05,
+    `alignment.align_speakers`), and the filters returned carry it, so
+    `held_out_error` scores them with the same alignment. The target keeps each
+    room's own first arrival (P-33): the alignment moves where each speaker's
+    sound arrives, not where the target asks for it, and the filters make up the
+    difference within the lookahead.
     """
     effort_lambda = check_effort_lambda(effort_lambda)
     if not 0 <= lookahead < taps:
         raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
     stereo = not isinstance(room, Room)
+    if not stereo and alignment is not None:
+        raise ValueError("an alignment is for two speakers; one room takes none")
+    delays = _check_alignment((0, 0) if alignment is None else alignment)
     if stereo:
         rooms = _two_rooms(room)
         signal = _two_channels(signal, "a stereo fitting signal")
@@ -385,19 +428,21 @@ def fit_linear(
         # In the order of PATHS: which input each filter takes, and the speaker
         # whose room carries it to the mic.
         feeds = numpy.array([0, 1, 0, 1])
-        speakers = (rooms[0], rooms[1], rooms[1], rooms[0])
+        # Each speaker's response starts later by its alignment delay.
+        aligned = [_delayed(own.impulse_response, d) for own, d in zip(rooms, delays, strict=True)]
+        speakers = (aligned[0], aligned[1], aligned[1], aligned[0])
         # The left drive is fed by left to left and right to left, the right
         # drive by the other two.
         drives = numpy.array([[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 0.0]])
     else:
         inputs = signal[None, :]
         feeds = numpy.array([0])
-        speakers = (room,)
+        speakers = (room.impulse_response,)
         drives = numpy.ones((1, 1))
     # Each term's response from each filter's output to what it scores: the room
     # then an error filter, or the effort filter into the drives that filter feeds.
     scored = [
-        [scipy.signal.fftconvolve(band, speaker.impulse_response) for speaker in speakers]
+        [scipy.signal.fftconvolve(band, speaker) for speaker in speakers]
         for band in filters[active]
     ]
     responses = _stack_padded(scored)
@@ -405,7 +450,11 @@ def fit_linear(
     targets = split_into_bands(wanted, filters[active])
     if effort_lambda > 0:
         effort_taps = error_filter(effort_filter)
-        charged = drives[:, :, None] * effort_taps
+        # Each drive is charged after its alignment delay, as its speaker gets it.
+        charged = [
+            [feeds_it * _delayed(effort_taps, delay) for feeds_it in row]
+            for row, delay in zip(drives, delays, strict=False)
+        ]
         responses = _stack_padded([*responses, *charged])
         response_gains = numpy.concatenate(
             [response_gains, numpy.full(len(drives), effort_lambda / (len(drives) * frames))]
@@ -415,7 +464,7 @@ def fit_linear(
         responses, response_gains, inputs, feeds, targets, len(scored), taps, regularisation
     )
     if stereo:
-        return LinearFilters(*coefficients, lookahead=lookahead)
+        return LinearFilters(*coefficients, lookahead=lookahead, alignment=delays)
     return LinearCorrector(taps=coefficients[0], lookahead=lookahead)
 
 

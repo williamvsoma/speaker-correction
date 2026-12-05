@@ -2,8 +2,8 @@
 
 The peak limit is digital full scale (D-27). The stored sample peak of each
 speaker's signal is compared with full scale, and the highest fast (0.8 s) average
-of its woofer band with the woofer's fast sustained limit (P-28, `sustained`).
-True peak (P-35), the tweeter band and the slow averages are later checks that
+of its woofer and tweeter bands with each band's fast sustained limit (P-28,
+`sustained`). True peak (P-35) and the slow averages are later checks that
 add their failures to the same verdict. The check never alters the signal, and
 nothing here plays or records.
 """
@@ -17,7 +17,12 @@ from os import PathLike
 import numpy
 import soundfile
 
-from speaker_correction.sustained import FAST_TIME_CONSTANT_S, highest_average_dbfs, woofer_band
+from speaker_correction.sustained import (
+    FAST_TIME_CONSTANT_S,
+    highest_average_dbfs,
+    tweeter_band,
+    woofer_band,
+)
 
 FULL_SCALE = 1.0
 """Full scale for floating-point samples: the largest magnitude the converter can
@@ -27,6 +32,11 @@ WOOFER_FAST_LIMIT_DBFS = -11.0
 """The woofer band's fast (0.8 s) average limit, an RMS level in dBFS: the agreed
 starting value (P-28) until it is measured on William's music (Q-24). It lives
 here, not in a configuration file, so the agent cannot change it (Q-22)."""
+
+TWEETER_FAST_LIMIT_DBFS = -24.0
+"""The tweeter band's fast (0.8 s) average limit, an RMS level in dBFS: the agreed
+starting value (P-28), 13 dB below the woofer's, until it is measured on William's
+music (Q-24). Kept here for the same reason (Q-22)."""
 
 
 @dataclass(frozen=True)
@@ -94,12 +104,15 @@ def _sample_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
 def _sustained_failures(signal: numpy.ndarray, sample_rate: float, speaker: int) -> list[Failure]:
     if not numpy.all(numpy.isfinite(signal)):
         return []  # already refused as not finite; an average of NaN says nothing more
-    woofer_fast = highest_average_dbfs(
-        woofer_band(signal, sample_rate), sample_rate, FAST_TIME_CONSTANT_S
-    )
-    if woofer_fast > WOOFER_FAST_LIMIT_DBFS:
-        return [Failure("woofer fast average", speaker, woofer_fast - WOOFER_FAST_LIMIT_DBFS)]
-    return []
+    failures: list[Failure] = []
+    for name, band, limit in (
+        ("woofer fast average", woofer_band, WOOFER_FAST_LIMIT_DBFS),
+        ("tweeter fast average", tweeter_band, TWEETER_FAST_LIMIT_DBFS),
+    ):
+        level = highest_average_dbfs(band(signal, sample_rate), sample_rate, FAST_TIME_CONSTANT_S)
+        if level > limit:
+            failures.append(Failure(name, speaker, level - limit))
+    return failures
 
 
 def precheck_file(path: str | PathLike[str]) -> Verdict:

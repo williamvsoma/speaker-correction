@@ -10,6 +10,7 @@ from speaker_correction.sustained import (
     FAST_TIME_CONSTANT_S,
     highest_average_dbfs,
     running_average,
+    tweeter_band,
     woofer_band,
 )
 
@@ -24,6 +25,12 @@ def tone(amplitude: float, frequency: float, seconds: float) -> numpy.ndarray:
 
 def woofer_fast_dbfs(signal: numpy.ndarray) -> float:
     return highest_average_dbfs(woofer_band(signal, SAMPLE_RATE), SAMPLE_RATE, FAST_TIME_CONSTANT_S)
+
+
+def tweeter_fast_dbfs(signal: numpy.ndarray) -> float:
+    return highest_average_dbfs(
+        tweeter_band(signal, SAMPLE_RATE), SAMPLE_RATE, FAST_TIME_CONSTANT_S
+    )
 
 
 def test_the_fast_time_constant_is_0_8_s():
@@ -85,9 +92,46 @@ def test_the_woofer_band_is_a_second_order_butterworth_low_pass_at_2_6_khz(frequ
     )
 
 
+def high_pass_loss_db(frequency: float) -> float:
+    # The matching high-pass passes 1 / (1 + (fc / f)^4) of the power, warped the same way.
+    ratio = math.tan(math.pi * 2600 / SAMPLE_RATE) / math.tan(math.pi * frequency / SAMPLE_RATE)
+    return 10 * math.log10(1 + ratio**4)
+
+
+@pytest.mark.parametrize("frequency", [650, 1300, 2600, 5200, 10400])
+def test_the_tweeter_band_is_a_second_order_butterworth_high_pass_at_2_6_khz(frequency):
+    loss_db = high_pass_loss_db(frequency)
+    assert tweeter_fast_dbfs(tone(1.0, frequency, 5)) == pytest.approx(
+        HELD_FULL_SCALE_TONE_DBFS - loss_db, abs=0.05
+    )
+
+
+def test_a_tone_just_below_the_crossover_counts_into_the_tweeter_band():
+    # level-limits.md, Why these bands: a gentle slope leaves no hole below 2.6 kHz.
+    below = tweeter_fast_dbfs(tone(1.0, 2200, 5))
+    assert below == pytest.approx(HELD_FULL_SCALE_TONE_DBFS - high_pass_loss_db(2200), abs=0.05)
+    assert below > HELD_FULL_SCALE_TONE_DBFS - 6
+
+
+def test_a_high_tone_reads_on_the_tweeter_band_as_a_bass_tone_does_on_the_woofer_band():
+    assert tweeter_fast_dbfs(tone(0.1, 15000, 10)) == pytest.approx(
+        woofer_fast_dbfs(tone(0.1, 100, 10)), abs=0.05
+    )
+
+
+def test_the_tweeter_band_uses_the_same_fast_average():
+    burst = numpy.concatenate([tone(1.0, 10000, FAST_TIME_CONSTANT_S), numpy.zeros(SAMPLE_RATE)])
+
+    expected = HELD_FULL_SCALE_TONE_DBFS - high_pass_loss_db(10000)
+    expected += 10 * math.log10(1 - math.exp(-1))
+    assert tweeter_fast_dbfs(burst) == pytest.approx(expected, abs=0.05)
+
+
 def test_silence_reads_minus_infinity():
     assert woofer_fast_dbfs(numpy.zeros(480)) == -math.inf
     assert woofer_fast_dbfs(numpy.zeros(0)) == -math.inf
+    assert tweeter_fast_dbfs(numpy.zeros(480)) == -math.inf
+    assert tweeter_fast_dbfs(numpy.zeros(0)) == -math.inf
 
 
 def test_a_time_constant_that_is_not_positive_is_an_error():

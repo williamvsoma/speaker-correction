@@ -9,6 +9,7 @@ import soundfile
 
 from speaker_correction.precheck import (
     FULL_SCALE,
+    TWEETER_FAST_LIMIT_DBFS,
     WOOFER_FAST_LIMIT_DBFS,
     main,
     precheck,
@@ -213,3 +214,61 @@ def test_a_signal_above_full_scale_and_the_woofer_fast_limit_fails_both():
     limits = {failure.limit for failure in precheck(samples, SAMPLE_RATE).failures}
 
     assert limits == {"sample peak", "woofer fast average"}
+
+
+def high_tone(amplitude: float, frequency: float, seconds: float = 8.0) -> numpy.ndarray:
+    t = numpy.arange(round(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    return amplitude * numpy.sin(2 * numpy.pi * frequency * t)
+
+
+def test_the_tweeter_fast_limit_is_the_agreed_starting_value():
+    assert TWEETER_FAST_LIMIT_DBFS == -24.0
+
+
+def test_a_bright_tone_within_the_peak_and_woofer_limits_is_refused_by_the_tweeter_fast_limit():
+    # A held 10 kHz tone at -20 dBFS: its peak is far below full scale and its woofer
+    # band about 26 dB down, but its tweeter band is 4 dB above the limit.
+    samples = high_tone(amplitude_for_dbfs(-20), 10000)
+    assert numpy.max(numpy.abs(samples)) < FULL_SCALE
+
+    verdict = precheck(samples, SAMPLE_RATE)
+
+    assert not verdict.plays
+    [failure] = verdict.failures
+    assert failure.limit == "tweeter fast average"
+    assert failure.speaker == 0
+    assert failure.excess_db == pytest.approx(4, abs=0.05)
+    assert "tweeter fast average exceeds its limit by" in str(verdict)
+
+
+def test_a_held_high_tone_just_below_the_tweeter_fast_limit_plays():
+    samples = high_tone(amplitude_for_dbfs(TWEETER_FAST_LIMIT_DBFS - 0.05), 15000)
+    assert precheck(samples, SAMPLE_RATE).plays
+
+
+def test_a_tone_just_below_the_crossover_is_refused_on_its_tweeter_band():
+    # level-limits.md, Why these bands: a 2.2 kHz tone at -14 dBFS is within the woofer's
+    # fast limit, but the gentle filter counts enough of it into the tweeter band.
+    verdict = precheck(high_tone(amplitude_for_dbfs(-14), 2200), SAMPLE_RATE)
+
+    [failure] = verdict.failures
+    assert failure.limit == "tweeter fast average"
+    assert failure.excess_db == pytest.approx(5.3, abs=0.1)
+
+
+def test_the_tweeter_fast_limit_is_checked_on_each_speaker():
+    quiet = high_tone(0.001, 5000)
+    loud = high_tone(amplitude_for_dbfs(TWEETER_FAST_LIMIT_DBFS + 1), 5000)
+
+    [failure] = precheck(numpy.column_stack([quiet, loud]), SAMPLE_RATE).failures
+
+    assert failure.speaker == 1
+    assert failure.limit == "tweeter fast average"
+
+
+def test_a_loud_tone_at_the_crossover_fails_both_bands():
+    samples = high_tone(amplitude_for_dbfs(-6), 2600)
+
+    limits = {failure.limit for failure in precheck(samples, SAMPLE_RATE).failures}
+
+    assert limits == {"woofer fast average", "tweeter fast average"}

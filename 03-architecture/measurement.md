@@ -52,6 +52,8 @@ For the marker method, use a short sweep. A single-sample click has little energ
 
 Use the fixed sweeps as timing markers and interpolate between them (P-34). Follow the ten-minute sweep plan (P-10). Set a tolerance by frequency band before measuring and check it against independent markers. At 10 kHz, a tenth of a sample at 48 kHz is already 7.5 degrees of phase.
 
+`speaker_correction.timing_tolerances.timing_tolerances` turns that policy into numbers: given each band's edges in Hz and the phase error it may carry, it gives each band's tolerance in seconds and in samples at 48 kHz, taken at the band's upper edge, where a timing error moves the phase most. The same allowance gives a lower band a wider tolerance. It reads no take, so what a recording shows cannot widen it. Its rows, keyed by band, go in `rig/measured.toml` as `alignment.timing_bands`.
+
 Use the two mics on hand first (D-19). Stage 2 checks alignment throughout a long recording (Q-14). If the test fails, use an XLR measurement mic through the interface.
 
 ## Level calibration (P-12)

@@ -5,6 +5,7 @@ import importlib.metadata
 from speaker_correction.alignment import align_speakers, estimate_arrival_times
 from speaker_correction.boost import BoostResponse, boost_response
 from speaker_correction.cross_feed_constraint import constrain_cross_feed
+from speaker_correction.drift_check import predict_neighbour_sweeps
 from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.linear_baseline import (
     fit_linear_baseline,
@@ -18,7 +19,9 @@ from speaker_correction.loss import (
     waveform_error,
     waveform_error_by_position,
 )
+from speaker_correction.pink_noise import PinkNoise, generate_pink_noise
 from speaker_correction.processed_output import check_processed_output
+from speaker_correction.room_stretch import estimate_room_stretch
 from speaker_correction.shared_target import (
     score_predictions,
     stereo_target,
@@ -49,6 +52,7 @@ __all__ = [
     "BoostResponse",
     "LinearFilters",
     "LogSweep",
+    "PinkNoise",
     "SpeakerDistortion",
     "align_speakers",
     "apply_linear",
@@ -58,18 +62,21 @@ __all__ = [
     "effort_penalty",
     "erb_weighting",
     "estimate_arrival_times",
+    "estimate_room_stretch",
     "estimate_umik_phase",
     "fit_forward_model",
     "fit_linear",
     "fit_linear_baseline",
     "generate_listening_volume",
     "generate_log_sweep",
+    "generate_pink_noise",
     "generate_simulated_takes",
     "generate_room",
     "held_out_error",
     "held_out_error_by_position",
     "iso226_weighting",
     "predict_mics",
+    "predict_neighbour_sweeps",
     "read_umik_90_calibration",
     "score_predictions",
     "score_simulated_corrector",

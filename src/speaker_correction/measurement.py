@@ -29,20 +29,24 @@ Each recording keeps its input's identity, native samples and capture status.
 An input on the playback clock also says where in its samples playback began;
 one on another clock leaves that to the alignment step (P-34).
 
-Playback stops as soon as an input reports an interrupted capture, since a
-missing recording is a reason to stop (P-35, D-29), and it stops whatever else ends
-the take, an error included.
+Playback stops as soon as an input's capture is missing or clipped (P-35, D-29):
+every block of every input is checked as it arrives (`capture_faults`, by the
+limits in rig/stop-rule.md), so an interruption, lost frames, a block overdue, a
+frozen input or a sample on a rail on either mic stops the take, whatever the
+other mic still delivers. Playback also stops whatever else ends the take, an
+error included.
 
 `record_take` is one whole take: it puts the drive on the 24-bit grid, plays it
 through the pre-check while every input of the setup is captured, and saves the
 inputs and the exact drive through the take writer (`takes.write_take`, ADR 0004).
-It returns the take ID only for a take that played, was captured without
-interruption and was saved. Anything else raises `TakeFailed`, naming the stage it
+It returns the take ID only for a take that played, was captured with nothing
+missing or clipped and was saved. Anything else raises `TakeFailed`, naming the stage it
 failed at, and lists nothing in the manifest. Playback is stopped and the inputs'
 streams released either way.
 """
 
 import math
+import operator
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,12 +65,14 @@ from speaker_correction.audio_device import (
     UMIK_1,
     AudioDevice,
     CaptureStatus,
+    CaptureTimeout,
     DeviceError,
     InputIdentity,
     InputRequest,
     InputSettings,
     PlaybackStart,
 )
+from speaker_correction.capture_faults import STOP_RULE, CaptureFault, CaptureGuard, StopRule
 from speaker_correction.fixed_level import rms_level_dbfs
 from speaker_correction.level_guard import GuardRefused, LevelFault, LevelGuard
 from speaker_correction.playback import PlaybackRefused, PlaybackSession
@@ -257,12 +263,14 @@ class Capture:
 
     `settings` are the inputs' settings as the device read them back and
     `open_capture` checked them; `playback` is where playback's first frame went
-    out."""
+    out. `fault` is the missing or clipped capture that stopped the take, if one
+    did (`capture_faults`)."""
 
     setup: CaptureSetup
     recordings: tuple[Recording, ...]
     settings: tuple[InputSettings, ...] = ()
     playback: PlaybackStart | None = None
+    fault: CaptureFault | None = None
 
     @property
     def interrupted(self) -> bool:
@@ -280,9 +288,10 @@ def play_and_capture(
     *,
     session: PlaybackSession,
     setup: CaptureSetup,
-    block_frames: int = 4800,
+    block_frames: int = STOP_RULE.block_frames,
     capture_frames: int | None = None,
     guard: LevelGuard | None = None,
+    rule: StopRule = STOP_RULE,
 ) -> Capture:
     """Open the inputs of `setup` on the session's device, then play `signal`,
     (frames, channels), through the pre-check (`PlaybackSession.play_checked`),
@@ -290,9 +299,14 @@ def play_and_capture(
 
     Setup is checked before anything plays (`open_capture`). A signal the
     pre-check refuses raises `PlaybackRefused`, and no frame of it plays. Each
-    input is read in turn, `block_frames` at a time, until `capture_frames`
-    (normally the signal's length) are captured or an input reports an
-    interruption.
+    input is read in turn, `block_frames` at a time (50 ms by default, the stop
+    rule's block), until `capture_frames` (normally the signal's length) are
+    captured or an input's capture is missing or clipped.
+
+    Every block is checked as it arrives (`capture_faults.CaptureGuard`, by
+    `rule`), and each read waits only until its block is overdue. The first
+    missing or clipped block stops playback before another block is read, and
+    the capture keeps it as `fault`, naming the input and the cause.
     Playback is then stopped, and the session adds the frames captured (or more,
     if its clock says more went out) to its playback history.
 
@@ -320,26 +334,36 @@ def play_and_capture(
     blocks: dict[str, list[np.ndarray]] = {role: [] for role in roles}
     starts: dict[str, int | None] = dict.fromkeys(roles)
     statuses = dict.fromkeys(roles, CaptureStatus())
+    capture_guard = CaptureGuard(clock=session.clock, rule=rule, sample_rate=device.sample_rate)
 
     playback = session.play_checked(signal)
+    capture_guard.start(roles)
     done = 0
+    fault: CaptureFault | None = None
     try:
-        while done < total and not any(s.interrupted for s in statuses.values()):
+        while done < total and fault is None:
             frames = min(block_frames, total - done)
             for role in roles:
-                block = device.read_block(role, frames)
+                try:
+                    block = device.read_block(
+                        role, frames, timeout=capture_guard.timeout(role, frames)
+                    )
+                except CaptureTimeout:
+                    fault = capture_guard.overdue(identities[role], frames)
+                    break
                 if starts[role] is None:
                     starts[role] = block.start_frame
                 blocks[role].append(block.samples)
                 statuses[role] = block.status
+                fault = capture_guard.check(block, frames)
+                if fault is not None:
+                    break
                 if watch is not None and role == watch.role:
                     try:
                         watch.check(block)
                     except LevelFault:
                         done += frames  # the faulty block played; count it
                         raise
-                if block.status.interrupted:
-                    break
             done += frames
     finally:
         session.stop(frames_played=done)
@@ -360,7 +384,11 @@ def play_and_capture(
             )
         )
     return Capture(
-        setup=setup, recordings=tuple(recordings), settings=settings, playback=playback
+        setup=setup,
+        recordings=tuple(recordings),
+        settings=settings,
+        playback=playback,
+        fault=fault,
     )
 
 
@@ -368,7 +396,9 @@ SPEAKERS = ("left", "right")
 """Output channel 0 feeds the left speaker and 1 the right, as the pre-check
 counts them."""
 
-Stage = Literal["drive", "refused", "guard", "setup", "capture", "interrupted", "stopped", "save"]
+Stage = Literal[
+    "drive", "refused", "guard", "setup", "capture", "missing", "clipped", "stopped", "save"
+]
 
 
 class TakeFailed(RuntimeError):
@@ -379,13 +409,14 @@ class TakeFailed(RuntimeError):
     or the drive does not fit the 24-bit grid; nothing was opened), `refused` (the
     pre-check refused it; nothing played), `guard` (the level guard does not admit
     the drive or the setup; nothing played), `setup` (the inputs could not be opened
-    as asked), `capture` (the device failed while capturing), `interrupted` (an input
-    reported an interrupted capture), `stopped` (the level guard stopped playback;
-    `fault` holds the `LevelFault`, with the reading and the violated bound) or `save`
-    (the take writer failed, or the take ID is already listed). The cause is
-    chained."""
+    as asked), `capture` (the device failed while capturing), `missing` or `clipped`
+    (an input's capture was missing or clipped, and playback stopped: `fault` names
+    the input and the cause, `capture_faults.CaptureFault`), `stopped` (the level
+    guard stopped playback; `fault` holds the `LevelFault`, with the reading and the
+    violated bound) or `save` (the take writer failed, or the take ID is already
+    listed). The cause is chained."""
 
-    def __init__(self, stage: Stage, message: str, *, fault: LevelFault | None = None):
+    def __init__(self, stage: Stage, message: str, fault: CaptureFault | LevelFault | None = None):
         super().__init__(message)
         self.stage = stage
         self.fault = fault
@@ -421,9 +452,10 @@ def record_take(
     day: str,
     stimulus: str,
     portion: str,
-    block_frames: int = 4800,
+    block_frames: int = STOP_RULE.block_frames,
     capture_frames: int | None = None,
     guard: LevelGuard | None = None,
+    stimulus_frames: Mapping[str, tuple[int, int]] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -440,12 +472,17 @@ def record_take(
     clock and the level it was checked at. `position`, `level`, `day`, `stimulus`
     and `portion` go to the manifest as `write_take` takes them.
 
+    `stimulus_frames` names parts of the drive, each `(start, end)` frames into it
+    (the sweep of a sweep take, `sweep_stimulus`); the drive's playback table holds
+    each as `<name>_start_frame` and `<name>_end_frame` on the playback clock.
+
     A take ID already listed, a portion not spelled as the manifest spells it, a
     drive that is not (frames, channels) with at least one frame and exactly the
     device's output channels (no more than `SPEAKERS`), a block size that is not
-    positive, a `capture_frames` given and below 1, or a drive off the 24-bit grid
-    is refused before anything opens; the drive, block size and capture length are
-    refused as `TakeFailed('drive', ...)`. Every other failure raises `TakeFailed`
+    positive, a `capture_frames` given and below 1, a stimulus part not within the
+    drive, or a drive off the 24-bit grid is refused before anything opens; the
+    drive, block size, capture length and parts are refused as
+    `TakeFailed('drive', ...)`. Every other failure raises `TakeFailed`
     after playback is stopped and the inputs released.
 
     With a `guard` (`level_guard.arm_unattended` or `arm_pilot`), the UMIK-1 is
@@ -464,6 +501,7 @@ def record_take(
         raise TakeFailed("save", f"{manifest} already lists take {take_id!r}")
     device = session.device
     _check_drive_shape(drive, device.output_channels, block_frames, capture_frames, take_id)
+    parts = _check_stimulus_frames(stimulus_frames, len(drive), take_id)
     try:
         grid = quantize_drive(drive)
     except ValueError as error:
@@ -499,13 +537,12 @@ def record_take(
             raise TakeFailed("setup", f"take {take_id!r}: {error}") from error
         except DeviceError as error:
             raise TakeFailed("capture", f"take {take_id!r}: capture failed: {error}") from error
-        for recording in capture.recordings:
-            if recording.status.interrupted:
-                raise TakeFailed(
-                    "interrupted",
-                    f"take {take_id!r}: capture of the {recording.identity.role} input was "
-                    f"interrupted: {recording.status.reason}",
-                )
+        if capture.fault is not None:
+            raise TakeFailed(
+                capture.fault.kind,
+                f"take {take_id!r} stopped, not saved: {capture.fault}",
+                fault=capture.fault,
+            )
         frames = len(played) if capture_frames is None else capture_frames
         try:
             write_take(
@@ -523,7 +560,7 @@ def record_take(
                     **(guard.manifest_entries() if guard is not None else {}),
                 },
                 inputs=_mic_inputs(capture),
-                drive=_played_drive(grid, played, capture, session, frames),
+                drive=_played_drive(grid, played, capture, session, frames, parts),
                 manifest=manifest,
                 data_folder=data_folder,
             )
@@ -573,6 +610,32 @@ def _check_drive_shape(
         )
 
 
+def _check_stimulus_frames(
+    stimulus_frames: Mapping[str, tuple[int, int]] | None, frames: int, take_id: str
+) -> dict[str, tuple[int, int]]:
+    """Refuse, as `TakeFailed('drive', ...)`, a named part of the drive that is not
+    `(start, end)` whole frames with 0 <= start < end <= the drive's frames, or whose
+    name is not a plain word."""
+    parts: dict[str, tuple[int, int]] = {}
+    for name, span in (stimulus_frames or {}).items():
+        try:
+            start, end = (operator.index(value) for value in span)
+        except (TypeError, ValueError):
+            start = end = None
+        if (
+            not (isinstance(name, str) and name.isidentifier())
+            or start is None
+            or not 0 <= start < end <= frames
+        ):
+            raise TakeFailed(
+                "drive",
+                f"take {take_id!r}: stimulus part {name!r} must be (start, end) frames "
+                f"within the drive's {frames}, not {span!r}",
+            )
+        parts[name] = (start, end)
+    return parts
+
+
 def _mic_inputs(capture: Capture) -> list[MicInput]:
     settings = {item.identity.role: item for item in capture.settings}
     inputs = []
@@ -611,20 +674,25 @@ def _played_drive(
     capture: Capture,
     session: PlaybackSession,
     frames: int,
+    parts: Mapping[str, tuple[int, int]],
 ) -> Drive:
     start = capture.playback
     frames_played = min(len(played), frames)
+    playback: dict[str, Scalar] = {
+        "clock": start.clock,
+        "start_frame": start.frame,
+        "end_frame": start.frame + frames_played,
+        "frames": len(played),
+        "frames_played": frames_played,
+    }
+    for name, (first, end) in parts.items():
+        playback[f"{name}_start_frame"] = start.frame + first
+        playback[f"{name}_end_frame"] = start.frame + end
     return Drive(
         samples=grid,
         sample_rate=session.device.sample_rate,
         routing={SPEAKERS[channel]: channel for channel in range(played.shape[1])},
-        playback={
-            "clock": start.clock,
-            "start_frame": start.frame,
-            "end_frame": start.frame + frames_played,
-            "frames": len(played),
-            "frames_played": frames_played,
-        },
+        playback=playback,
         level=_checked_level(played, session),
     )
 

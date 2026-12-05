@@ -122,8 +122,8 @@ class ClockedDevice(FakeAudioDevice):
         self._returned = None
         self.stopped_at = None
 
-    def read_block(self, role, frames):
-        block = super().read_block(role, frames)
+    def read_block(self, role, frames, timeout=None):
+        block = super().read_block(role, frames, timeout=timeout)
         if role == MEASUREMENT:
             end = block.start_frame + len(block.samples)
             self.now = max(self.now, end / FS + CAPTURE_LATENCY_S)
@@ -137,12 +137,17 @@ class ClockedDevice(FakeAudioDevice):
         super().stop()
 
 
+def box_noise(frames, seed=11):
+    """The AudioBox input's own noise, a few codes: present, never frozen."""
+    return np.rint(4 * np.random.default_rng(seed).normal(size=frames)).astype(np.int32)
+
+
 def device(mic_codes, cls=FakeAudioDevice):
     frames = len(mic_codes)
     return cls(
         [
             ScriptedInput(UMIK, mic_codes),
-            ScriptedInput(BOX, np.zeros(frames, dtype=np.int32)),
+            ScriptedInput(BOX, box_noise(frames)),
         ],
         output_channels=2,
     )

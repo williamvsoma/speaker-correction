@@ -159,3 +159,22 @@ fn mismatched_lengths_are_refused() {
     let [l, r] = &mut output;
     filters.process([&[0.0; 3], &[0.0; 3]], [l, r]);
 }
+
+#[test]
+fn the_position_counts_the_frames_processed_and_a_reset_brings_back_the_startup() {
+    let mut filters = LinearFilters::new(paths(2, 3), 2, [3, 0]);
+    assert_eq!(filters.position(), 0);
+    let _ = run(&mut filters, &click(5, 0), &click(5, 4));
+    let _ = run(&mut filters, &[], &[]);
+    let _ = run(&mut filters, &click(2, 1), &click(2, 0));
+    assert_eq!(filters.position(), 7);
+
+    filters.reset();
+
+    assert_eq!(filters.position(), 0);
+    let [left, right] = run(&mut filters, &[0.0; 8], &[0.0; 8]);
+    assert_eq!(left, [0.0; 8], "nothing held from before the reset");
+    assert_eq!(right, [0.0; 8]);
+    let [left, _] = run(&mut filters, &click(8, 0), &[0.0; 8]);
+    assert_eq!(first_nonzero(&left), Some(8 + 3 + 2 - 8));
+}

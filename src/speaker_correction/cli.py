@@ -41,7 +41,8 @@ speaker-correction runtime-reference [--output-dir <folder>]
     four-path filter, the Python system's output and their metadata. timing/
     holds one folder per timing case (zero_lookahead, left_delayed,
     right_delayed): the same files, with the lookahead and the time alignment
-    applied.
+    applied. streaming/ holds one input with its four unequal paths and
+    the whole-file output of it and its tail, for the core fed in blocks.
 """
 
 import argparse
@@ -57,6 +58,7 @@ from speaker_correction.quiet import QuietRefused, QuietReserved, release, reser
 from speaker_correction.readiness import resolve_data_root
 from speaker_correction.runner import RunnerBusy, runner_status
 from speaker_correction.runtime_reference import FOLDER, write_reference
+from speaker_correction.runtime_streaming import write_streaming_reference
 from speaker_correction.runtime_timing import write_timing_reference
 from speaker_correction.simulation import (
     SAMPLE_RATE,
@@ -172,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         for path in [
             *write_reference(folder / "linear"),
             *write_timing_reference(folder / "timing"),
+            *write_streaming_reference(folder / "streaming"),
         ]:
             print(f"written: {path}")
         return 0

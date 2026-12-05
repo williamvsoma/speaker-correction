@@ -78,3 +78,25 @@ fn the_stereo_fir_refuses_an_output_of_another_length() {
 fn the_stereo_fir_refuses_a_nan_right_to_right_tap() {
     let _ = direct(vec![1.0], vec![f32::NAN]);
 }
+
+#[test]
+fn a_reset_stereo_fir_starts_both_paths_again_from_rest() {
+    let left_in = [0.5, -0.25, 0.75, 0.125];
+    let right_in = [-0.5, 0.375, 0.0, 0.25];
+    let (left_taps, right_taps) = (vec![1.0, 0.5, -0.25], vec![0.125, -1.0, 0.5, 0.25]);
+    let mut fresh = ([0.0; 4], [0.0; 4]);
+    direct(left_taps.clone(), right_taps.clone())
+        .process([&left_in, &right_in], [&mut fresh.0, &mut fresh.1]);
+
+    let mut fir = direct(left_taps, right_taps);
+    let mut scratch = ([0.0; 2], [0.0; 2]);
+    fir.process(
+        [&[1.0, 1.0], &[-1.0, 1.0]],
+        [&mut scratch.0, &mut scratch.1],
+    );
+    fir.reset();
+    let mut again = ([0.0; 4], [0.0; 4]);
+    fir.process([&left_in, &right_in], [&mut again.0, &mut again.1]);
+
+    assert_eq!(again, fresh);
+}

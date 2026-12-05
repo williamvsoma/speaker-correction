@@ -15,8 +15,10 @@ from speaker_correction.audio_device import (
     AudioDevice,
     Captured,
     CaptureStatus,
+    CaptureTimeout,
     DeviceError,
     FakeAudioDevice,
+    FakeClock,
     InputIdentity,
     Opened,
     Played,
@@ -141,6 +143,43 @@ def test_a_block_ending_where_capture_breaks_is_whole_and_the_next_one_is_interr
 
     assert not whole.status.interrupted and whole.samples.shape == (1000,)
     assert after.status.interrupted and after.samples.shape == (0,)
+
+
+def test_a_stalled_input_waits_out_the_timeout_on_the_clock_and_gives_nothing():
+    clock = FakeClock(10.0)
+    device = FakeAudioDevice(
+        [scripted(MEASUREMENT, 9600, 1), scripted(TIMING, 9600, 2, stall_at=1000)],
+        output_channels=2,
+        clock=clock,
+    )
+    device.open_inputs(
+        two_mic_setup().inputs,
+        sample_rate=SAMPLE_RATE,
+        drift_correction=False,
+        software_monitoring=False,
+    )
+    device.play(generated(9600))
+
+    assert device.read_block("timing", 1000, timeout=1.0).start_frame == 0
+    assert clock() == pytest.approx(10.0 + 1000 / SAMPLE_RATE)  # arrived when captured
+    with pytest.raises(CaptureTimeout):
+        device.read_block("timing", 1000, timeout=0.3)
+    assert clock() == pytest.approx(10.0 + 1000 / SAMPLE_RATE + 0.3)
+    with pytest.raises(DeviceError, match="no timeout"):
+        device.read_block("timing", 1000)
+    # The other input goes on.
+    assert device.read_block("measurement", 2000).samples.shape == (2000,)
+
+
+def test_lost_frames_move_the_inputs_clock_past_its_samples():
+    device = opened(gap_at=1000, gap_frames=480)
+    timing = device.script("timing").samples
+
+    first = device.read_block("timing", 1000)
+    second = device.read_block("timing", 1000)
+
+    assert (first.start_frame, second.start_frame) == (0, 1480)
+    np.testing.assert_array_equal(second.samples, timing[1000:2000])
 
 
 def test_an_interruption_outside_the_script_is_refused():

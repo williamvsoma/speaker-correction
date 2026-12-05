@@ -38,6 +38,7 @@ from speaker_correction.simulation import (
     simulated_distortion,
 )
 from speaker_correction.umik_calibration import read_umik_90_calibration
+from speaker_correction.umik_phase import estimate_umik_phase
 from speaker_correction.weighting import iso226_weighting
 
 __all__ = [
@@ -51,6 +52,7 @@ __all__ = [
     "effort_penalty",
     "erb_weighting",
     "estimate_arrival_times",
+    "estimate_umik_phase",
     "fit_forward_model",
     "fit_linear",
     "fit_linear_baseline",

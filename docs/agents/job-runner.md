@@ -2,7 +2,7 @@
 
 The [job runner](../../GLOSSARY.md#job-runner) runs experiments on the Linux desktop's GPU, outside Sandcastle's sandboxes, and commits each result ([ADR 0004](../adr/0004-recordings-and-training-runs.md)). An agent's issue writes the experiment and proves it on a tiny CPU run. The runner runs it for real and commits the result file that a later issue reads.
 
-It runs one experiment you name, and lists the experiments queued for it. Serving the queue by itself comes later.
+It serves the queue, running the pending experiments one at a time ([Serving the queue](#serving-the-queue)). It also runs one experiment you name, and lists the queue with each job's state.
 
 ## An experiment
 
@@ -30,6 +30,8 @@ Each declared job is in one state:
 - **pending**: `queued = true` and `results/<name>/result.json` is not committed;
 - **complete**: `results/<name>/result.json` is committed;
 - **not queued**: `queued = false`;
+- **failed**: pending, but its last run failed (see [When a job fails](#when-a-job-fails));
+- **running**: the job the runner is running now (`jobs list` shows it);
 - **invalid**: the file is not valid TOML, lacks `queued`, gives it a value that is not `true` or `false`, or has any other key; or `run.py` or `config.toml` is missing; or a result file is there but not committed. `jobs run-one` refuses to launch an invalid job.
 
 An experiment folder without `job.toml` is not in the queue. From anywhere in the checkout:
@@ -38,7 +40,7 @@ An experiment folder without `job.toml` is not in the queue. From anywhere in th
 uv run speaker-correction jobs list
 ```
 
-prints every declared job in name order with its state, and the reason for an invalid one. It exits with status 1 if any job is invalid. The jobs are found in name order from the folders, so the same checkout always gives the same pending work.
+prints the runner owning the checkout, if any, then every declared job in name order with its state, and the reason for an invalid or failed one. It exits with status 1 if any job is invalid. The jobs are found in name order from the folders, so the same checkout always gives the same pending work.
 
 ### A minimal generated-data entry
 
@@ -106,6 +108,43 @@ The clone needs credentials that can push to `main`: the SSH key you use for Git
 
 No Sandcastle sandbox needs to be running. The runner is an ordinary process in this checkout.
 
+## Serving the queue
+
+From the runner's checkout, in a terminal that stays open (a `tmux` session survives logging out):
+
+```sh
+uv run speaker-correction jobs serve --device cpu
+```
+
+It runs the pending jobs in name order, one at a time, until stopped. Before each job it brings the checkout up to date with its tracked branch (`git pull --rebase`), so a job declaration merged to `main` after it started is found without a restart. After each job it commits the result as `jobs run-one` does and pushes it to the tracked branch, where Sandcastle reads it ([How the result reaches Sandcastle](#how-the-result-reaches-sandcastle)). While no job is pending it looks again every 60 seconds (`--interval <seconds>`). The checkout's branch must track the remote one, as a clone's `main` does; otherwise `serve` stops at once and says how to set it. A pull or push that fails (the network, say) is reported and tried again before the next job; a result commit not yet pushed stays in the checkout until then. `--device cuda` works once the CUDA build is installed, as for `run-one`.
+
+It prints what it does, with the time:
+
+```text
+2026-12-05T01:29:41 serving the queue on cpu, tracking origin/main
+2026-12-05T01:29:41 running fit-a
+2026-12-05T01:29:45 committed the result of fit-a: 9773ee1…
+2026-12-05T01:29:49 no pending job; waiting
+```
+
+**One job at a time.** While `serve` runs it owns the checkout, and so does `jobs run-one` for its one job. A second `serve` or `run-one` in the same checkout exits with status 1 and launches nothing: `jobs serve (process 79226) already runs jobs in this checkout; no second job is launched`. The ownership is a lock on `.runs/runner.lock` that goes with the process however it ends, so nothing needs cleaning up after a crash. While a collection session holds the [quiet reservation](#quiet-during-a-collection-session) in the checkout, `serve` launches nothing and waits.
+
+**Its state.** From another terminal, anywhere in the checkout:
+
+```sh
+uv run speaker-correction jobs list
+```
+
+The first line names the runner: `runner: jobs serve on cpu, process 79226, since …, running fit-a` (or `between jobs`), or `runner: none` when nothing owns the checkout. The job it runs is shown `running`; a failed one is shown `failed` with the reason. The runner's own terminal shows its log and the experiment's output.
+
+**Stopping it.** Press Ctrl-C in its terminal, or send it SIGTERM (`kill <process>`, with the process `jobs list` names). The running experiment is stopped with it, the whole process group, nothing of its result is collected or committed, and the job stays pending, so the next `serve` runs it again from the start. A result already committed is never run again.
+
+### When a job fails
+
+A job whose run fails (its script exits with an error, leaves no complete `result.json`, or its result cannot be committed) commits nothing, and `serve` goes on to the next pending job. The failure is recorded in `.runs/failed/<name>.json` against the version of `experiments/<name>/` committed when it failed, and `jobs list` shows the job `failed` with the reason. `serve` does not run it again, after a restart either, until its experiment folder changes on the tracked branch, which makes it pending again. To run it again unchanged, remove `.runs/failed/<name>.json`, or run it by name with `jobs run-one <name>`.
+
+If the runner dies between collecting a result and committing it, `results/<name>/result.json` is left uncommitted. The job is then invalid, and is neither run again nor pushed: look at the file, and remove `results/<name>/` to run the job again.
+
 ## Running one experiment
 
 From the runner's checkout:
@@ -118,7 +157,7 @@ git push origin HEAD:main
 
 The checkout has PyTorch's CPU build, so `--device cpu` is the device that works today. `--device cuda` works once the CUDA build is installed, which the later issue adds; before that a PyTorch experiment run with it fails.
 
-`jobs run-one` refuses an experiment that already has a result or whose `job.toml` is invalid. Otherwise it runs the same command you can type by hand:
+`jobs run-one` refuses an experiment that already has a result or whose `job.toml` is invalid, and refuses to start while `jobs serve` or another `run-one` runs in the checkout. It does run a failed job. Otherwise it runs the same command you can type by hand:
 
 ```sh
 uv run speaker-correction experiment <name> --device <device>
@@ -167,4 +206,4 @@ The reservation lives in `.runs/quiet-reservation.json`, which Git ignores. It h
 
 ## How the result reaches Sandcastle
 
-Sandcastle builds every ticket from `main` and pulls `origin/main` into its checkout at each cycle. `git push origin HEAD:main` puts the result commit there. At the next cycle the planner finds `results/<name>/result.json` in the repository and gives the issue that reads it to an agent. A push to `main` does not by itself start a cycle. A Sandcastle with nothing to do waits, and starts a new cycle only when something changes on GitHub: an issue labelled `ready-for-agent` is added or changes, an issue or pull request is closed, `ready-for-human` is removed, or `retry` is added (`.sandcastle/waiting.mts`). So after pushing, comment on the issue that reads the result, for example `gh issue comment <number> --body "Result of experiment <name> is on main."`. That issue is labelled `ready-for-agent`, so the comment changes it and Sandcastle starts a cycle within its look interval. A Sandcastle already running a cycle picks the result up at the next one. If the push is refused because `main` moved, run `git pull --rebase` and push again. The result commit only adds files under `results/<name>/`, so it rebases cleanly.
+Sandcastle builds every ticket from `main` and pulls `origin/main` into its checkout at each cycle. `jobs serve` pushes each result commit there itself; after `jobs run-one`, `git push origin HEAD:main` does. At the next cycle the planner finds `results/<name>/result.json` in the repository and gives the issue that reads it to an agent. A push to `main` does not by itself start a cycle. A Sandcastle with nothing to do waits, and starts a new cycle only when something changes on GitHub: an issue labelled `ready-for-agent` is added or changes, an issue or pull request is closed, `ready-for-human` is removed, or `retry` is added (`.sandcastle/waiting.mts`). So after pushing, comment on the issue that reads the result, for example `gh issue comment <number> --body "Result of experiment <name> is on main."`. That issue is labelled `ready-for-agent`, so the comment changes it and Sandcastle starts a cycle within its look interval. A Sandcastle already running a cycle picks the result up at the next one. If the push is refused because `main` moved, run `git pull --rebase` and push again. The result commit only adds files under `results/<name>/`, so it rebases cleanly.

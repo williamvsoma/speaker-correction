@@ -31,8 +31,9 @@ the state each speaker would be in after the whole candidate (`Verdict.projected
 It only projects: the history it was given is never changed, so inspecting or
 refusing a sound leaves it as it was. The caller carries forward the projection of
 a sound that played in full, `played` for the samples that played when playback
-stopped part way, and `rested` for a rest between sounds. A refused sound adds
-nothing. The true peak is still checked on each sound alone.
+stopped part way, and `advance_silence` for a rest between sounds, as if that
+silence had played. `shortest_rest` chooses, with the check, the rest a refused
+sound needs. A refused sound adds nothing. The true peak is still checked on each sound alone.
 """
 
 import argparse
@@ -285,12 +286,70 @@ def played(
     )
 
 
-def rested(state: Sequence[SustainedState], seconds: float) -> PlaybackHistory:
-    """The playback history after `seconds` of silence on every speaker: the
-    averages fall as a coil cools. `state` is not changed."""
+def advance_silence(state: Sequence[SustainedState], seconds: float) -> PlaybackHistory:
+    """The playback history after `seconds` of silence on every speaker, as if that
+    many zero samples had played on each channel: both averages of both bands fall,
+    the fast one faster, as a coil cools, and the next sound is judged from there.
+    No silence leaves the history as it was. `state` is not changed."""
     if not (math.isfinite(seconds) and seconds >= 0):
         raise ValueError(f"a rest is a finite number of seconds, 0 or more, not {seconds}")
     return tuple(rest(speaker, round(seconds * speaker.sample_rate)) for speaker in state)
+
+
+REST_RESOLUTION_S = 0.1
+"""The step `shortest_rest` counts a rest in."""
+
+LONGEST_REST_S = 24 * 3600.0
+"""The longest rest `shortest_rest` tries. A day of silence leaves every average at
+about exp(-4320) of where it stood: a cold start for any sound."""
+
+
+def shortest_rest(
+    state: Sequence[SustainedState],
+    samples: numpy.ndarray,
+    sample_rate: float,
+    limits: SustainedLimits | None = None,
+    resolution_s: float = REST_RESOLUTION_S,
+) -> float:
+    """The shortest rest after `state`, in whole steps of `resolution_s` seconds,
+    after which `samples` passes the pre-check: 0 if it passes straight away.
+
+    The rest is chosen with the check itself, `precheck` from `advance_silence`, so
+    it holds for every limit at once. Resting only lowers the averages, so the
+    shortest one is found by doubling, then halving. A sound refused even from a
+    cold start (a peak over full scale, a level over a limit on its own) has no such
+    rest and is a ValueError. `state` is not changed.
+    """
+    if not (math.isfinite(resolution_s) and resolution_s > 0):
+        raise ValueError(f"the resolution must be a positive number of seconds, not {resolution_s}")
+    if limits is None:
+        limits = load_sustained_limits()
+    history = tuple(state)
+
+    def plays_after(steps: int) -> bool:
+        after_rest = advance_silence(history, steps * resolution_s)
+        return precheck(samples, sample_rate, limits, after_rest).plays
+
+    if plays_after(0):
+        return 0.0
+    cold = precheck(samples, sample_rate, limits, cold_state(sample_rate, len(history)))
+    if not cold.plays:
+        raise ValueError(
+            f"no rest lets this sound play: it is refused even from a cold start ({cold})"
+        )
+    longest = math.ceil(LONGEST_REST_S / resolution_s)
+    refused, plays = 0, 1
+    while not plays_after(plays):
+        if plays >= longest:
+            raise ValueError(f"no rest of up to {LONGEST_REST_S} s lets this sound play")
+        refused, plays = plays, min(2 * plays, longest)
+    while plays - refused > 1:
+        middle = (refused + plays) // 2
+        if plays_after(middle):
+            plays = middle
+        else:
+            refused = middle
+    return plays * resolution_s
 
 
 def _speaker_signals(samples: numpy.ndarray, sample_rate: float) -> numpy.ndarray:
@@ -433,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
             if verdict.plays:
                 history = verdict.projected
             if history is not None:
-                history = rested(history, arguments.rest)
+                history = advance_silence(history, arguments.rest)
     return 1 if refused else 0
 
 

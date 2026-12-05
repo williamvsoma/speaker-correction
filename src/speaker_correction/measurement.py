@@ -77,6 +77,7 @@ from speaker_correction.fixed_level import rms_level_dbfs
 from speaker_correction.level_guard import GuardRefused, LevelFault, LevelGuard
 from speaker_correction.playback import PlaybackRefused, PlaybackSession
 from speaker_correction.portions import Portion
+from speaker_correction.stop_latch import STOP_FILE, StopLatch, StopLatched
 from speaker_correction.takes import (
     DATA_FOLDER,
     DRIVE_FULL_SCALE,
@@ -404,7 +405,8 @@ Stage = Literal[
 class TakeFailed(RuntimeError):
     """A take did not complete, and the manifest lists nothing for it.
 
-    `stage` says where it failed: `drive` (the drive is not shaped for the device,
+    `stage` says where it failed: `latched` (a stop is latched and not cleared,
+    `stop_latch`; nothing was looked at or opened), `drive` (the drive is not shaped for the device,
     the block size is not positive, a capture length is given and is not positive,
     or the drive does not fit the 24-bit grid; nothing was opened), `refused` (the
     pre-check refused it; nothing played), `guard` (the level guard does not admit
@@ -456,6 +458,7 @@ def record_take(
     capture_frames: int | None = None,
     guard: LevelGuard | None = None,
     stimulus_frames: Mapping[str, tuple[int, int]] | None = None,
+    stop_latch: StopLatch | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -495,7 +498,20 @@ def record_take(
     calibration constant, the stimulus kind, speakers and position it was armed for
     with the applied range's bounds and takes, and, for a pilot take, the quiet
     bound and who approved it.
+
+    A stop holds until it is cleared (`stop_latch`, rig/stop-rule.md § The hold).
+    A take stopped as `missing`, `clipped` or `stopped` latches its stop in
+    `stop_latch` (by default `stop.json` in `data_folder`) before `TakeFailed` is
+    raised, and while a stop is latched every take is refused as
+    `TakeFailed('latched', ...)` before anything else is looked at or opened. A
+    clear (`StopLatch.clear`) plays nothing; the next take that completes records it
+    in its capture table (`Clearance.manifest_entries`).
     """
+    latch = StopLatch(data_folder / STOP_FILE) if stop_latch is None else stop_latch
+    try:
+        latch.refuse_start(take_id)
+    except StopLatched as error:
+        raise TakeFailed("latched", str(error)) from error
     portion = Portion(portion)
     if take_listed(take_id, manifest=manifest):
         raise TakeFailed("save", f"{manifest} already lists take {take_id!r}")
@@ -530,19 +546,22 @@ def record_take(
         except GuardRefused as error:
             raise TakeFailed("guard", f"take {take_id!r}: nothing played: {error}") from error
         except LevelFault as fault:
-            raise TakeFailed(
-                "stopped", f"take {take_id!r}: playback stopped, {fault}", fault=fault
+            raise _latched(
+                latch, take_id, "stopped", f"take {take_id!r}: playback stopped, {fault}", fault
             ) from fault
         except CaptureSetupError as error:
             raise TakeFailed("setup", f"take {take_id!r}: {error}") from error
         except DeviceError as error:
             raise TakeFailed("capture", f"take {take_id!r}: capture failed: {error}") from error
         if capture.fault is not None:
-            raise TakeFailed(
+            raise _latched(
+                latch,
+                take_id,
                 capture.fault.kind,
                 f"take {take_id!r} stopped, not saved: {capture.fault}",
-                fault=capture.fault,
+                capture.fault,
             )
+        clearance = latch.clearance()
         frames = len(played) if capture_frames is None else capture_frames
         try:
             write_take(
@@ -558,6 +577,7 @@ def record_take(
                     "block_frames": block_frames,
                     "frames": frames,
                     **(guard.manifest_entries() if guard is not None else {}),
+                    **(clearance.manifest_entries() if clearance is not None else {}),
                 },
                 inputs=_mic_inputs(capture),
                 drive=_played_drive(grid, played, capture, session, frames, parts),
@@ -566,6 +586,8 @@ def record_take(
             )
         except (TakeError, OSError) as error:
             raise TakeFailed("save", f"take {take_id!r} was not saved: {error}") from error
+        if clearance is not None:
+            latch.recorded(take_id)
     finally:
         try:
             if session.playing:
@@ -573,6 +595,18 @@ def record_take(
         finally:
             device.close_inputs()
     return take_id
+
+
+def _latched(
+    latch: StopLatch, take_id: str, stage: Stage, message: str, fault: CaptureFault | LevelFault
+) -> TakeFailed:
+    """Latch the stop of take `take_id`, and give the `TakeFailed` to raise. A stop
+    that cannot be written is said so in the message: it would not hold."""
+    try:
+        latch.latch(take_id, stage, fault)
+    except (OSError, StopLatched) as error:
+        message = f"{message}; the stop could not be latched in {latch.path}: {error}"
+    return TakeFailed(stage, message, fault=fault)
 
 
 def _check_drive_shape(

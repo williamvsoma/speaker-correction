@@ -33,6 +33,13 @@ speaker-correction simulate [--effort-lambda <λ>]
     --effort-lambda charges the fit for the drive it sends to the simulated
     speaker (the effort penalty, P-01); the default 0 charges nothing.
 
+speaker-correction stop show [--data-root <folder>]
+speaker-correction stop clear --by William|agent --reason <why> [--data-root <folder>]
+    The stop the level or capture guard latched (stop.json in the data folder):
+    show it (exits 1 while one is latched), or clear it, as William or the
+    collection agent, with a reason for the log and the next take's manifest.
+    A clear plays nothing; the next take is asked for separately.
+
 speaker-correction runtime-reference [--output-dir <folder>]
     Write the reference files the Rust corrector is tested against (ADR 0002)
     into runtime/reference/linear/ of this checkout, or into --output-dir: a
@@ -60,12 +67,18 @@ from speaker_correction.simulation import (
     generate_room,
     held_out_error,
 )
+from speaker_correction.stop_latch import (
+    CLEARERS,
+    STOP_FILE,
+    ClearRefused,
+    StopLatch,
+    StopLatched,
+)
+from speaker_correction.takes import DATA_FOLDER
 
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
-DATA_ROOT_HELP = (
-    "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
-)
+DATA_ROOT_HELP = "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
 
 
 SIMULATE_LOOKAHEAD = 2048
@@ -160,7 +173,25 @@ def main(argv: list[str] | None = None) -> int:
         "--output-dir", type=Path, help=f"default {FOLDER}/ of this checkout"
     )
 
+    stop_parser = commands.add_parser(
+        "stop", help="show the latched stop, or clear it as William or the agent"
+    )
+    stop_commands = stop_parser.add_subparsers(dest="stop_command", required=True)
+    stop_show = stop_commands.add_parser("show", help="show the latched stop; exit 1 if one is")
+    stop_show.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    stop_clear = stop_commands.add_parser(
+        "clear", help="clear the latched stop; this plays nothing"
+    )
+    stop_clear.add_argument("--by", required=True, choices=CLEARERS, help="who clears it")
+    stop_clear.add_argument("--reason", help="why, for the log and the next take's manifest")
+    stop_clear.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "stop":
+        if arguments.stop_command == "clear" and not (arguments.reason or "").strip():
+            stop_clear.error("a stop is cleared with --reason, for the log and the manifest")
+        return stop_command(arguments)
 
     if arguments.command == "runtime-reference":
         folder = arguments.output_dir or _root() / FOLDER
@@ -244,6 +275,33 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("speaker-correction: stopped; no result collected", file=sys.stderr)
         return 130
+    return 0
+
+
+def stop_command(arguments: argparse.Namespace) -> int:
+    """`stop show` and `stop clear`, on the stop latched in the data folder."""
+    data_root = arguments.data_root or DATA_FOLDER
+    latch = StopLatch(data_root / STOP_FILE)
+    if arguments.stop_command == "show":
+        try:
+            stop = latch.stop()
+        except StopLatched as error:
+            print(f"stopped: {error}")
+            return 1
+        if stop is None:
+            print(f"no stop is latched in {latch.path}")
+            return 0
+        print(f"stopped: {stop}")
+        return 1
+    try:
+        clearance = latch.clear(by=arguments.by, reason=arguments.reason)
+    except ClearRefused as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    print(
+        f"cleared by {clearance.by} ({clearance.reason}): {clearance.stop}. Nothing plays "
+        f"until the next take is asked for."
+    )
     return 0
 
 

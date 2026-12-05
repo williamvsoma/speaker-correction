@@ -41,6 +41,7 @@ from speaker_correction.level_guard import (
 from speaker_correction.measurement import TakeFailed, record_take, two_mic_setup, xlr_setup
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS
+from speaker_correction.stop_latch import STOP_FILE, StopLatch
 from speaker_correction.takes import MicInput, manifest_entry, write_take
 from speaker_correction.umik_calibration import read_umik_90_calibration
 
@@ -122,8 +123,8 @@ class ClockedDevice(FakeAudioDevice):
         self._returned = None
         self.stopped_at = None
 
-    def read_block(self, role, frames):
-        block = super().read_block(role, frames)
+    def read_block(self, role, frames, timeout=None):
+        block = super().read_block(role, frames, timeout=timeout)
         if role == MEASUREMENT:
             end = block.start_frame + len(block.samples)
             self.now = max(self.now, end / FS + CAPTURE_LATENCY_S)
@@ -137,12 +138,17 @@ class ClockedDevice(FakeAudioDevice):
         super().stop()
 
 
+def box_noise(frames, seed=11):
+    """The AudioBox input's own noise, a few codes: present, never frozen."""
+    return np.rint(4 * np.random.default_rng(seed).normal(size=frames)).astype(np.int32)
+
+
 def device(mic_codes, cls=FakeAudioDevice):
     frames = len(mic_codes)
     return cls(
         [
             ScriptedInput(UMIK, mic_codes),
-            ScriptedInput(BOX, np.zeros(frames, dtype=np.int32)),
+            ScriptedInput(BOX, box_noise(frames)),
         ],
         output_channels=2,
     )
@@ -668,3 +674,53 @@ def test_a_setup_without_the_umik_1_is_not_guarded(rig):
 
     assert failed.value.stage == "guard"
     assert fake.played == ()
+
+
+# The stop holds until William or the agent clears it (#147)
+
+
+LEVEL_STOPS = {
+    "above the ceiling": lambda signal: pressure(signal, extra=tone_burst(signal, 85.0)),
+    "above the expected range": lambda signal: pressure(signal, gain=step(signal, 6.0)),
+    "below the expected range": lambda signal: pressure(signal, gain=step(signal, -12.0)),
+}
+
+
+@pytest.mark.parametrize("check", list(LEVEL_STOPS))
+def test_each_level_stop_holds_until_it_is_cleared(rig, check):
+    signal = drive()
+    fake = device(codes(LEVEL_STOPS[check](signal)))
+    with pytest.raises(TakeFailed) as failed:
+        rig.record(fake, signal, rig.unattended())
+    assert (failed.value.stage, failed.value.fault.check) == ("stopped", check)
+    assert not fake.playing
+    latch = StopLatch(rig.data / STOP_FILE)
+    stop = latch.stop()
+    assert (stop.take_id, stop.stage, stop.cause, stop.input) == (
+        "t0001",
+        "stopped",
+        check,
+        MEASUREMENT,
+    )
+
+    # The level back in range, a second take asked for, a new guard armed from the
+    # same saved state: each refused, and nothing opens or plays.
+    for take_id in ("t0002", "t0003"):
+        restored = device(codes(pressure(signal)))
+        with pytest.raises(TakeFailed) as refused:
+            rig.record(restored, signal, rig.unattended(), take_id=take_id)
+        assert refused.value.stage == "latched" and check in str(refused.value)
+        assert restored.played == ()
+        assert not any(isinstance(entry, Opened | Played) for entry in restored.log)
+
+    latch.clear(by="William", reason="knob back on its tape mark")
+    restored = device(codes(pressure(signal)))
+    assert restored.played == () and restored.log == []  # the clear played nothing
+
+    assert rig.record(restored, signal, rig.unattended(), take_id="t0004") == "t0004"
+    assert len(restored.played) == 1
+    capture = manifest_entry("t0004", manifest=rig.manifest)["capture"]
+    assert capture["stop_cleared_cause"] == check
+    assert capture["stop_cleared_by"] == "William"
+    assert capture["stop_cleared_reason"] == "knob back on its tape mark"
+    assert not latch.latched

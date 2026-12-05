@@ -2,6 +2,7 @@
 
 import importlib.metadata
 
+from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.loss import (
     effort_penalty,
     erb_weighting,
@@ -29,6 +30,7 @@ __all__ = [
     "apply_linear",
     "effort_penalty",
     "erb_weighting",
+    "fit_forward_model",
     "fit_linear",
     "generate_listening_volume",
     "generate_simulated_takes",
@@ -36,6 +38,7 @@ __all__ = [
     "held_out_error",
     "held_out_error_by_position",
     "iso226_weighting",
+    "predict_mics",
     "simulate_room",
     "simulated_distortion",
     "waveform_error",

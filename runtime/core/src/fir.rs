@@ -50,6 +50,13 @@ impl Fir {
         &self.taps
     }
 
+    /// Put the filter back to rest: its history silent, as before the first
+    /// block. Allocates nothing.
+    pub fn reset(&mut self) {
+        self.history.fill(0.0);
+        self.newest = 0;
+    }
+
     /// Filter the next block of input. Blocks may be of any length; the
     /// output is the same however the input is cut into blocks.
     ///

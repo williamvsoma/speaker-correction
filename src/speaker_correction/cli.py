@@ -38,6 +38,14 @@ speaker-correction runtime-reference [--output-dir <folder>]
     into runtime/reference/linear/ of this checkout, or into --output-dir: a
     fixed generated stereo input, its four-path filter fixture with only
     left_to_left active, the Python system's output and their metadata.
+
+speaker-correction bass-rolloff [--data-root <folder>] [--output-dir <folder>]
+        [--manifest <takes.toml>] [--measured <measured.toml>] [--role <role>]
+    Estimate the speakers' own bass roll-off from the four close-up source
+    groups of rig/takes.toml (each speaker's woofer and port, P-07, P-41) and
+    write result.json and target.npz into results/real-bass-rolloff/ of this
+    checkout, or --output-dir. A missing group or an unusable sweep reference
+    is an error (exit 1); nothing is written then.
 """
 
 import argparse
@@ -45,12 +53,20 @@ import signal
 import sys
 from pathlib import Path
 
+import numpy as np
+
+from speaker_correction.bass_rolloff import (
+    MissingCloseUpPath,
+    estimate_bass_rolloff,
+    write_bass_rolloff,
+)
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
 from speaker_correction.jobs import JobFailed, checkout_root, run_one, serve
 from speaker_correction.queue import INVALID, REFUSED, declared_jobs, required_takes
 from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
 from speaker_correction.readiness import resolve_data_root
+from speaker_correction.rig import MEASURED_PATH, MissingMeasurement
 from speaker_correction.runner import RunnerBusy, runner_status
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.simulation import (
@@ -60,6 +76,10 @@ from speaker_correction.simulation import (
     generate_room,
     held_out_error,
 )
+from speaker_correction.takes import MANIFEST_PATH, TakeError
+
+BASS_ROLLOFF_FOLDER = Path("results") / "real-bass-rolloff"
+"""Where `bass-rolloff` writes result.json and target.npz, under the checkout."""
 
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
@@ -160,7 +180,30 @@ def main(argv: list[str] | None = None) -> int:
         "--output-dir", type=Path, help=f"default {FOLDER}/ of this checkout"
     )
 
+    rolloff_parser = commands.add_parser(
+        "bass-rolloff",
+        help="estimate the speakers' bass roll-off from the close-up woofer and port sweeps",
+    )
+    rolloff_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    rolloff_parser.add_argument(
+        "--output-dir", type=Path, help=f"default {BASS_ROLLOFF_FOLDER}/ of this checkout"
+    )
+    rolloff_parser.add_argument(
+        "--manifest", type=Path, default=MANIFEST_PATH, help="default rig/takes.toml"
+    )
+    rolloff_parser.add_argument(
+        "--measured", type=Path, default=MEASURED_PATH, help="default rig/measured.toml"
+    )
+    rolloff_parser.add_argument(
+        "--role",
+        help="the input to read in every take (default: the measurement input if it is on "
+        "the playback clock, else the timing input)",
+    )
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "bass-rolloff":
+        return bass_rolloff(arguments)
 
     if arguments.command == "runtime-reference":
         folder = arguments.output_dir or _root() / FOLDER
@@ -244,6 +287,43 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("speaker-correction: stopped; no result collected", file=sys.stderr)
         return 130
+    return 0
+
+
+def bass_rolloff(arguments: argparse.Namespace) -> int:
+    """Estimate the bass roll-off, write its two files and print a summary."""
+    try:
+        estimate = estimate_bass_rolloff(
+            manifest=arguments.manifest,
+            data_folder=resolve_data_root(arguments.data_root),
+            measured=arguments.measured,
+            role=arguments.role,
+        )
+    except (MissingCloseUpPath, MissingMeasurement, TakeError, ValueError) as error:
+        print(f"speaker-correction: bass-rolloff: {error}", file=sys.stderr)
+        return 1
+    folder = arguments.output_dir or _root() / BASS_ROLLOFF_FOLDER
+    result, target = write_bass_rolloff(estimate, folder)
+    for name, speaker in estimate.speakers.items():
+        marks = ", ".join(
+            f"{label} at {value:.1f} Hz" if value is not None else f"{label} not reached"
+            for label, value in (
+                ("-3 dB", speaker.minus_3_db_hz),
+                ("-6 dB", speaker.minus_6_db_hz),
+                ("-10 dB", speaker.minus_10_db_hz),
+            )
+        )
+        print(f"{name}: {marks} (port weight {speaker.port_weight:.3f})")
+    f = estimate.frequencies_hz
+    fade = estimate.upper_fade
+    print(
+        f"common: the fade ends at {estimate.fade_top_hz:.1f} Hz, -3 dB at "
+        f"{estimate.target.corner_hz:.1f} Hz; {f[0]:.1f} Hz is {-estimate.common_db[0]:.1f} dB "
+        f"down; the speakers differ by up to ±{np.max(estimate.between_speakers_db[fade]):.2f} dB "
+        f"in the fade's top 20 dB; ±25 % port weight moves it {estimate.area_sensitivity_db:.2f} dB"
+    )
+    print(f"written: {result}")
+    print(f"written: {target}")
     return 0
 
 

@@ -86,7 +86,7 @@ Before it is opened, a record of the frozen choices is committed to the reposito
 
 - every method compared, with its fitted filters and weights named by file and hash, so the methods scored are the methods frozen;
 - every setting those methods were chosen with, including the training points, filter length, effort penalty, lookahead and when training stopped;
-- the stereo target and error measure every method is scored with (P-33);
+- the stereo target and error measure every method is scored with (P-33), as fixed in [target and error measure](target.md);
 - the paired test, the significance level and how independent recordings are counted (P-31, P-39);
 - the `locked_test` takes from the manifest, with their checksums, positions, kinds of sound and same-session or different-day group;
 - the held-out positions and kinds of sound, as chosen in this document.

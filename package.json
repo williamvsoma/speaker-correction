@@ -4,11 +4,14 @@
   "scripts": {
     "sandcastle": "tsx .sandcastle/main.mts",
     "check:links": "tsx dev/links.mts",
-    "test": "npm run test:sandcastle && npm run test:dev && npm run test:python",
+    "test": "npm run test:sandcastle && npm run test:dev && npm run test:python && npm run test:rust",
     "test:sandcastle": "vitest run --config .sandcastle/vitest.config.mts",
     "test:dev": "vitest run --config dev/vitest.config.mts",
     "test:python": "uv run --locked pytest",
-    "lint": "uv run --locked ruff check",
+    "test:rust": "cd runtime && export PATH=\"$HOME/.cargo/bin:$PATH\" && cargo test --locked",
+    "lint": "npm run lint:python && npm run lint:rust",
+    "lint:python": "uv run --locked ruff check",
+    "lint:rust": "cd runtime && export PATH=\"$HOME/.cargo/bin:$PATH\" && cargo fmt --check && cargo clippy --locked --all-targets -- --deny warnings",
     "typecheck": "tsc -p .sandcastle && tsc -p dev",
     "check": "npm run check:links && npm test && npm run lint && npm run typecheck"
   },

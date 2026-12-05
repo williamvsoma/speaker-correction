@@ -65,4 +65,4 @@ A change to the loop's own code (`.sandcastle/*.mts`) takes effect only after a 
 
 ## Checks
 
-`npm run check` is the one check: the links between the Markdown files (`dev/links.mts`), the Sandcastle, dev and Python tests (`uv run pytest`), the Python linter (`uv run ruff check`), and the type check. The cloud check runs the same command. A change that brings a new kind of check (the first Python tests, a linter) adds it to `npm run check`.
+`npm run check` is the one check: the links between the Markdown files (`dev/links.mts`), the Sandcastle, dev and Python tests (`uv run pytest`), the Rust workspace's tests (`cargo test` in `runtime/`), the Python linter (`uv run ruff check`), the Rust format and lint (`cargo fmt --check`, `cargo clippy --deny warnings`), and the type check. The cloud check runs the same command on Linux. The Rust is the one `runtime/rust-toolchain.toml` names: `runtime/install-rust.sh` installs it, in each ticket's sandbox when it is set up, in the cloud check, and once by hand on a machine that runs the check itself. A change that brings a new kind of check (the first Python tests, a linter) adds it to `npm run check`.

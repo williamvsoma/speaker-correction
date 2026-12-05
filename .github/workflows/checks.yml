@@ -1,6 +1,6 @@
 # The one check on every pull request: `npm run check`, which is the links
-# between the Markdown files, the Sandcastle, dev and Python tests, the Python
-# linter and the type check. A check added to `npm run check` is run here too;
+# between the Markdown files, the Sandcastle, dev, Python and Rust tests, the
+# Python and Rust linters and the type check. A check added to `npm run check` is run here too;
 # add a step above it only for a tool it needs that is not installed here.
 #
 # Sandcastle merges an approved pull request once this has passed on the
@@ -49,6 +49,12 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
+
+      # The listening-time corrector's Rust workspace (ADR 0002): `npm run
+      # check` builds, tests and lints it with the Rust that
+      # runtime/rust-toolchain.toml names, clippy and rustfmt included.
+      - name: Install Rust (runtime/install-rust.sh)
+        run: runtime/install-rust.sh
 
       - name: Check (npm run check)
         run: npm run check

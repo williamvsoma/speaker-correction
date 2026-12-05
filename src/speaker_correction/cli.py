@@ -3,26 +3,30 @@
 speaker-correction experiment <name> --device <device>
     Run experiments/<name>/run.py from this checkout and collect its result
     into results/<name>/, or leave it in --output-dir. The same command on the
-    desktop and by hand on the MacBook. It commits nothing.
+    desktop and by hand on the MacBook. It commits nothing. An experiment whose
+    job.toml names required_takes is given --data-root, the data folder
+    (default ~/data/speaker-correction/).
 
 speaker-correction experiment reserve-quiet --session <id>
 speaker-correction experiment release-quiet --session <id>
     A collection session holds this checkout quiet: while the reservation is
     held no experiment starts (ADR 0004, Quiet).
 
-speaker-correction jobs run-one <name> --device <device>
+speaker-correction jobs run-one <name> --device <device> [--data-root <folder>]
     The job runner: run the pending experiment <name> with the command above
     and commit its result (ADR 0004, docs/agents/job-runner.md).
 
-speaker-correction jobs serve --device <device> [--interval <seconds>]
+speaker-correction jobs serve --device <device> [--interval <seconds>] [--data-root <folder>]
     The job runner serving the queue: run the pending jobs one at a time,
     bringing the checkout up to date with its tracked branch and pushing the
-    results between jobs, until stopped with Ctrl-C.
+    results between jobs, until stopped with Ctrl-C. A job naming takes waits
+    until they are in the data folder.
 
-speaker-correction jobs list
+speaker-correction jobs list [--data-root <folder>]
     The job runner owning this checkout, if any, and every job declared by
     experiments/<name>/job.toml, in name order, with its state: pending,
-    running, complete, failed, not queued or invalid. Exits 1 if any is invalid.
+    running, complete, waiting, refused, failed, not queued or invalid. Exits 1
+    if any is invalid or refused.
 
 speaker-correction simulate [--effort-lambda <λ>]
     Fit a linear corrector to a simulated room and print its held-out error.
@@ -38,8 +42,9 @@ from pathlib import Path
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
 from speaker_correction.jobs import JobFailed, checkout_root, run_one, serve
-from speaker_correction.queue import INVALID, declared_jobs
+from speaker_correction.queue import INVALID, REFUSED, declared_jobs, required_takes
 from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
+from speaker_correction.readiness import resolve_data_root
 from speaker_correction.runner import RunnerBusy, runner_status
 from speaker_correction.simulation import (
     SAMPLE_RATE,
@@ -51,6 +56,9 @@ from speaker_correction.simulation import (
 
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
+DATA_ROOT_HELP = (
+    "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
+)
 
 
 def simulate(seed: int, seconds: float, sample_rate: int, effort_lambda: float = 0.0) -> float:
@@ -83,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         help="leave result.json and the plot here instead of collecting them into results/<name>/",
     )
     experiment.add_argument("--session", help="the collection session's id, for the quiet commands")
+    experiment.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
 
     jobs = commands.add_parser("jobs", help="the job runner")
     job_commands = jobs.add_subparsers(dest="job_command", required=True)
@@ -91,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     run.add_argument("name")
     run.add_argument("--device", required=True, choices=DEVICES, help="cpu, cuda or mps")
+    run.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
     serve_parser = job_commands.add_parser(
         "serve", help="run the pending jobs one at a time until stopped"
     )
@@ -101,7 +111,11 @@ def main(argv: list[str] | None = None) -> int:
         default=60.0,
         help="seconds between looks at the tracked branch while no job is pending (default 60)",
     )
-    job_commands.add_parser("list", help="list the runner, the declared jobs and their states")
+    serve_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    list_parser = job_commands.add_parser(
+        "list", help="list the runner, the declared jobs and their states"
+    )
+    list_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
 
     simulate_parser = commands.add_parser(
         "simulate",
@@ -155,24 +169,34 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print("no quiet reservation was held")
         elif arguments.command == "experiment":
+            # Only an experiment on recorded takes is told where they are.
+            reads_takes = bool(required_takes(root, arguments.name))
             result = run_experiment(
                 arguments.name,
                 arguments.device,
                 root=root,
                 config=arguments.config,
                 output_dir=arguments.output_dir,
+                data_root=resolve_data_root(arguments.data_root) if reads_takes else None,
             )
             print(f"result written: {result}")
         elif arguments.job_command == "list":
-            return list_jobs(checkout_root(Path.cwd()))
+            return list_jobs(checkout_root(Path.cwd()), data_root=arguments.data_root)
         elif arguments.job_command == "serve":
             if not 0 < arguments.interval < float("inf"):
                 serve_parser.error(f"--interval must be positive, not {arguments.interval}")
             _stop_on_terminate()
-            serve(arguments.device, root=checkout_root(Path.cwd()), interval=arguments.interval)
+            serve(
+                arguments.device,
+                root=checkout_root(Path.cwd()),
+                interval=arguments.interval,
+                data_root=arguments.data_root,
+            )
         else:
             _stop_on_terminate()
-            commit = run_one(arguments.name, arguments.device, root=root)
+            commit = run_one(
+                arguments.name, arguments.device, root=root, data_root=arguments.data_root
+            )
             print(f"result of {arguments.name} committed: {commit}")
     except (
         ExperimentFailed,
@@ -209,7 +233,7 @@ def _stop_on_terminate() -> None:
     signal.signal(signal.SIGTERM, interrupt)
 
 
-def list_jobs(root: Path) -> int:
+def list_jobs(root: Path, data_root: Path | None = None) -> int:
     runner = runner_status(root)
     if runner is None:
         print("runner: none")
@@ -219,7 +243,7 @@ def list_jobs(root: Path) -> int:
             f"runner: jobs {runner.command} on {runner.device}, process {runner.pid}, "
             f"since {runner.started_at}, {doing}"
         )
-    jobs = declared_jobs(root)
+    jobs = declared_jobs(root, data_folder=resolve_data_root(data_root))
     if not jobs:
         print("no jobs declared: no experiments/<name>/job.toml")
     width = max((len(job.name) for job in jobs), default=0)
@@ -227,7 +251,7 @@ def list_jobs(root: Path) -> int:
         state = "running" if runner is not None and runner.job == job.name else job.state
         line = f"{job.name:<{width}}  {state}"
         print(f"{line}: {job.problem}" if job.problem else line)
-    return 1 if any(job.state == INVALID for job in jobs) else 0
+    return 1 if any(job.state in (INVALID, REFUSED) for job in jobs) else 0
 
 
 if __name__ == "__main__":

@@ -1,0 +1,162 @@
+{
+  "about": "Streaming reference for the Rust linear filters (ADR 0002): the Python system's whole-file apply_linear output, to be matched by the Rust core fed in blocks. Not for playback.",
+  "regenerate": "uv run speaker-correction runtime-reference",
+  "generator": "speaker_correction.runtime_streaming",
+  "sample_format": "float32 little-endian",
+  "full_scale": 1.0,
+  "layout": "interleaved frames",
+  "channels": [
+    "left",
+    "right"
+  ],
+  "sample_rate": 48000,
+  "frames": 2900,
+  "input": "input.f32",
+  "expected": "expected.f32",
+  "lookahead": 6,
+  "lookback": 40,
+  "paths": {
+    "left_to_left": {
+      "file": "left_to_left.f32",
+      "taps": 47,
+      "offsets": [
+        -6,
+        40
+      ],
+      "seed": 3380,
+      "peak_offset": 0,
+      "peak": 0.7
+    },
+    "right_to_right": {
+      "file": "right_to_right.f32",
+      "taps": 30,
+      "offsets": [
+        -6,
+        23
+      ],
+      "seed": 3381,
+      "peak_offset": 0,
+      "peak": -0.6
+    },
+    "left_to_right": {
+      "file": "left_to_right.f32",
+      "taps": 18,
+      "offsets": [
+        -6,
+        11
+      ],
+      "seed": 3382,
+      "peak_offset": 2,
+      "peak": -0.25
+    },
+    "right_to_left": {
+      "file": "right_to_left.f32",
+      "taps": 38,
+      "offsets": [
+        -6,
+        31
+      ],
+      "seed": 3383,
+      "peak_offset": 5,
+      "peak": 0.3
+    }
+  },
+  "offsets_note": "tap k of each path sits at offset k - lookahead from the target's moment; the paths share the lookahead and end at unequal offsets",
+  "arrival_times": [
+    120,
+    116
+  ],
+  "alignment": [
+    0,
+    4
+  ],
+  "delays": [
+    6,
+    10
+  ],
+  "delays_note": "lookahead + alignment: speaker s's drive frame n answers to the target's moment n - delays[s]",
+  "latency": 10,
+  "tail": 10,
+  "emitted": 2910,
+  "emitted_note": "the drive frames a stream from rest emits for the input and then tail frames of silence: expected.f32 holds them all, apply_linear of the input followed by the tail",
+  "rust_output_origin": 0,
+  "rust_output_origin_note": "Rust output frame n, streamed from rest from input frame 0, is drive frame n",
+  "startup": [
+    0,
+    4
+  ],
+  "startup_note": "speaker s's first startup[s] drive frames are silent whatever the input",
+  "valid": [
+    [
+      6,
+      2906
+    ],
+    [
+      10,
+      2910
+    ]
+  ],
+  "valid_note": "speaker s's drive frames from delays[s] to frames + delays[s] answer to the target's moments 0 to frames, each once",
+  "block_sizes": [
+    64,
+    192,
+    480
+  ],
+  "partition": [
+    1,
+    64,
+    333,
+    7,
+    480,
+    2,
+    128,
+    5
+  ],
+  "partition_note": "a changing partition: block sizes taken in turn, cycled",
+  "boundaries": [
+    960,
+    1920
+  ],
+  "boundaries_note": "frames that start a block for every one of block_sizes",
+  "impulses": [
+    {
+      "channel": "left",
+      "frame": 959,
+      "amplitude": 0.5
+    },
+    {
+      "channel": "right",
+      "frame": 960,
+      "amplitude": 0.5
+    },
+    {
+      "channel": "right",
+      "frame": 1919,
+      "amplitude": 0.5
+    },
+    {
+      "channel": "left",
+      "frame": 1920,
+      "amplitude": 0.5
+    }
+  ],
+  "seeded": {
+    "spans": [
+      [
+        0,
+        448
+      ],
+      [
+        2048,
+        2900
+      ]
+    ],
+    "rms": 0.1,
+    "seeds": [
+      3384,
+      3385
+    ]
+  },
+  "tolerance": 1e-06,
+  "tolerance_note": "largest absolute difference allowed between a Rust output sample and the expected one"
+}

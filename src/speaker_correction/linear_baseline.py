@@ -15,6 +15,7 @@ import numpy
 
 from speaker_correction.loss import Weighting
 from speaker_correction.simulation import (
+    LOOKAHEAD_MS,
     SAMPLE_RATE,
     LinearCorrector,
     LinearFilters,
@@ -27,11 +28,14 @@ from speaker_correction.simulation import (
 @dataclass(frozen=True)
 class LinearBaseline:
     """The chosen fit, its settings, and the validation error of every candidate,
-    keyed by (lookback_ms, linear_smoothing)."""
+    keyed by (lookback_ms, linear_smoothing). `lookahead_ms` is the one
+    lookahead every candidate shared; the corrector reports it, and the chosen
+    lookback, in samples."""
 
     corrector: LinearCorrector | LinearFilters
     lookback_ms: float
     linear_smoothing: float
+    lookahead_ms: float
     validation_errors: dict[tuple[float, float], float]
 
 
@@ -42,7 +46,7 @@ def select_linear_baseline(
     *,
     lookbacks_ms: Sequence[float],
     smoothings: Sequence[float],
-    lookahead: int | None = None,
+    lookahead_ms: float = LOOKAHEAD_MS,
     sample_rate_hz: int = SAMPLE_RATE,
     linear_regularization: float = 1e-6,
     weighting: Weighting = "none",
@@ -51,9 +55,11 @@ def select_linear_baseline(
 ) -> LinearBaseline:
     """Fit the linear corrector on `fitting` for every lookback and smoothing in
     the grid, score each with `held_out_error` on `validation` under the same
-    `weighting`, and keep the lowest. The lookahead, regularisation and effort
-    penalty are shared by every candidate (P-32: the same delay and output
-    limits). Ties go to the first candidate in the grid's order."""
+    `weighting`, and keep the lowest. The lookahead (250 ms unless given, D-33),
+    regularisation and effort penalty are shared by every candidate (P-32: the
+    same delay and output limits); the lookahead is set apart from the
+    lookbacks (D-07), so a lookahead sweep (Q-28) calls this once per
+    lookahead. Ties go to the first candidate in the grid's order."""
     candidates = [(float(b), float(s)) for b in lookbacks_ms for s in smoothings]
     if not candidates:
         raise ValueError("give at least one lookback and one smoothing: there is no candidate")
@@ -64,7 +70,7 @@ def select_linear_baseline(
             room,
             fitting,
             lookback_ms=lookback_ms,
-            lookahead=lookahead,
+            lookahead_ms=lookahead_ms,
             sample_rate_hz=sample_rate_hz,
             linear_smoothing=smoothing,
             linear_regularization=linear_regularization,
@@ -81,5 +87,6 @@ def select_linear_baseline(
         corrector=best[2],
         lookback_ms=best[0],
         linear_smoothing=best[1],
+        lookahead_ms=float(lookahead_ms),
         validation_errors=errors,
     )

@@ -104,7 +104,7 @@ def _fitted_gain(g: float, effort_lambda: float) -> float:
         room,
         signal,
         lookback_ms=11 / 48,
-        lookahead=4,
+        lookahead_ms=4 / 48,
         linear_regularization=0.0,
         effort_lambda=effort_lambda,
     )
@@ -156,7 +156,7 @@ def test_across_a_null_the_corrector_follows_the_one_frequency_prediction():
         room,
         signal,
         lookback_ms=127 / 48,
-        lookahead=128,
+        lookahead_ms=128 / 48,
         linear_regularization=0.0,
         effort_lambda=EFFORT_LAMBDA,
     )
@@ -194,7 +194,7 @@ def test_the_fit_minimises_error_plus_effort_penalty(weighting, effort_filter):
         room,
         signal,
         lookback_ms=8 / 48,
-        lookahead=3,
+        lookahead_ms=3 / 48,
         linear_regularization=0.0,
         weighting=weighting,
         effort_lambda=effort_lambda,
@@ -235,7 +235,7 @@ def test_a_stricter_effort_filter_band_draws_less_drive_there():
             room,
             signal,
             lookback_ms=127 / 48,
-            lookahead=128,
+            lookahead_ms=128 / 48,
             linear_regularization=0.0,
             effort_lambda=EFFORT_LAMBDA,
             effort_filter=effort_filter,
@@ -252,7 +252,7 @@ def test_the_penalty_trades_error_for_drive_energy():
 
     def fit(effort_lambda: float) -> LinearCorrector:
         return fit_linear(
-            room, signal, lookback_ms=127 / 48, lookahead=128, effort_lambda=effort_lambda
+            room, signal, lookback_ms=127 / 48, lookahead_ms=128 / 48, effort_lambda=effort_lambda
         )
 
     free, charged = fit(0.0), fit(EFFORT_LAMBDA)
@@ -270,7 +270,7 @@ def test_the_fit_refuses_a_negative_effort_lambda():
             _one_frequency_room(0.5),
             generate_input(seed=7, frames=64),
             lookback_ms=5 / 48,
-            lookahead=2,
+            lookahead_ms=2 / 48,
             effort_lambda=-1.0,
         )
 

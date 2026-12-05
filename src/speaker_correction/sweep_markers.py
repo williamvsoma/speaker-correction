@@ -124,12 +124,17 @@ class MarkerMatch:
 
 @dataclass(frozen=True)
 class MicMarkers:
-    """Every marker of a take's plan, located in one mic's recording."""
+    """Every marker of a take's plan, located in one mic's recording.
+
+    `playback_starts_at` is the input's capture origin: the index of playback's
+    first frame in its samples, for an input on the playback clock; None for one
+    on its own clock (the UMIK-1)."""
 
     role: str
     mic: str
     sample_rate: int
     matches: tuple[MarkerMatch, ...]
+    playback_starts_at: int | None = None
 
     def positions(self) -> dict[str, float]:
         """The position of each marker found cleanly, by ID: what the clock
@@ -189,10 +194,11 @@ def locate_sweep_markers(
                 f"take {take_id!r}: the {item.role} input has {samples.shape[1]} channels, "
                 "not one"
             )
+        start = _playback_start(item.timing)
         matches = locate_in_recording(
             samples.reshape(-1),
             plan,
-            playback_starts_at=_playback_start(item.timing),
+            playback_starts_at=start,
             search_s=search_s,
             start_allowance_s=start_allowance_s,
             max_drift_ppm=max_drift_ppm,
@@ -200,7 +206,7 @@ def locate_sweep_markers(
             ambiguity=ambiguity,
             distinct_s=distinct_s,
         )
-        mics.append(MicMarkers(item.role, item.mic, item.sample_rate, matches))
+        mics.append(MicMarkers(item.role, item.mic, item.sample_rate, matches, start))
     return TakeMarkers(take_id=take_id, plan=plan, mics=tuple(mics))
 
 

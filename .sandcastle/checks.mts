@@ -36,12 +36,27 @@ const FAILED = new Set(["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAIL
 const outcomeOf = (done: boolean, conclusion: string): Run["outcome"] =>
   !done ? "running" : PASSED.has(conclusion) ? "passed" : FAILED.has(conclusion) ? "failed" : "running";
 
+const cancelled = (rolled: Rolled): boolean =>
+  rolled.__typename !== "StatusContext" && rolled.conclusion === "CANCELLED";
+
+// The workflow cancels a run that a newer one of the same check overtakes
+// (its concurrency group), as when Sandcastle edits the pull request's
+// description while the first run is going. GitHub goes on showing both on
+// the commit. The cancelled one is left out when another run of the same
+// name is there: that one says how the check went.
+const notOvertaken = (rolled: Rolled, _: number, all: Rolled[]): boolean =>
+  !cancelled(rolled) ||
+  !all.some(
+    (other) =>
+      other.__typename !== "StatusContext" && other.name === rolled.name && !cancelled(other),
+  );
+
 export const readingOf = (answer: {
   headRefOid: string;
   statusCheckRollup?: Rolled[] | null;
 }): Reading => ({
   head: answer.headRefOid,
-  runs: (answer.statusCheckRollup ?? []).map((rolled) =>
+  runs: (answer.statusCheckRollup ?? []).filter(notOvertaken).map((rolled) =>
     rolled.__typename === "StatusContext"
       ? {
           name: rolled.context ?? "",

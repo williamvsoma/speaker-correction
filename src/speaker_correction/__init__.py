@@ -3,8 +3,23 @@
 import importlib.metadata
 
 from speaker_correction.loss import waveform_error
-from speaker_correction.simulation import fit_linear, held_out_error, simulate_room
+from speaker_correction.simulation import (
+    SpeakerDistortion,
+    fit_linear,
+    generate_room,
+    held_out_error,
+    simulate_room,
+    simulated_distortion,
+)
 
-__all__ = ["fit_linear", "held_out_error", "simulate_room", "waveform_error"]
+__all__ = [
+    "SpeakerDistortion",
+    "fit_linear",
+    "generate_room",
+    "held_out_error",
+    "simulate_room",
+    "simulated_distortion",
+    "waveform_error",
+]
 
 __version__ = importlib.metadata.version("speaker-correction")

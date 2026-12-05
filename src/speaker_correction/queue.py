@@ -10,6 +10,9 @@ The job's name is the folder's name. Each declared job is in one state:
 - pending: queued, and `results/<name>/result.json` is not committed;
 - complete: `results/<name>/result.json` is committed at HEAD;
 - not queued: `queued = false`;
+- failed: queued, without a committed result, and its last run failed in the
+  experiment folder committed now (`runner.failure`). `serve` does not launch
+  it again until the folder changes or the record is removed;
 - invalid: the declaration cannot be read as above, its `run.py` or `config.toml`
   is missing, or a result file is there but not committed. An invalid job is
   never launched.
@@ -24,12 +27,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from speaker_correction.experiment import RESULT_NAME, experiment_folder, result_folder
+from speaker_correction.runner import failure
 
 DECLARATION_NAME = "job.toml"
 
 PENDING = "pending"
 COMPLETE = "complete"
 NOT_QUEUED = "not queued"
+FAILED = "failed"
 INVALID = "invalid"
 
 
@@ -38,7 +43,7 @@ class Job:
     name: str
     state: str
     problem: str = ""
-    """Why the job is invalid; empty otherwise."""
+    """Why the job is invalid or failed; empty otherwise."""
 
 
 def declared_jobs(root: Path) -> list[Job]:
@@ -83,7 +88,12 @@ def job_state(root: Path, name: str) -> Job:
         return Job(name, COMPLETE)
     if result.exists():
         return Job(name, INVALID, f"{relative} exists but is not committed")
-    return Job(name, PENDING if queued else NOT_QUEUED)
+    if not queued:
+        return Job(name, NOT_QUEUED)
+    reason = failure(root, name)
+    if reason is not None:
+        return Job(name, FAILED, reason)
+    return Job(name, PENDING)
 
 
 class InvalidDeclaration(ValueError):

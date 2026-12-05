@@ -18,11 +18,11 @@ SAMPLE_RATE = 48_000
 
 
 def small_room():
-    return speaker_correction.simulate_room(seed=1, sample_rate=SAMPLE_RATE)
+    return speaker_correction.generate_room(seed=1, sample_rate=SAMPLE_RATE)
 
 
 def test_the_package_exposes_the_slice():
-    for name in ("simulate_room", "fit_linear", "held_out_error"):
+    for name in ("generate_room", "fit_linear", "held_out_error"):
         assert callable(getattr(speaker_correction, name))
 
 

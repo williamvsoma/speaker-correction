@@ -37,7 +37,8 @@ that predicts it from them alone. Its status is one of:
 
 - `FOUND`: one clear peak, and the samples around it do not reach full scale;
 - `MISSING`: no peak stands `min_peak_ratio` above the window's median (the
-  sweep was not heard, or the window lies outside the recording); no position;
+  sweep was not heard, the window is digital silence, so its median is zero, or
+  it lies outside the recording); no position;
 - `AMBIGUOUS`: a second peak, more than `distinct_s` from the strongest, reaches
   `ambiguity` of it, so either could be the marker's arrival;
 - `CLIPPED`: a sample of the recorded sweep reaches the input's full scale, so
@@ -289,7 +290,11 @@ def _locate(
     magnitude = np.abs(correlation)
     peak = int(np.argmax(magnitude))
     median = float(np.median(magnitude))
-    ratio = float(magnitude[peak] / median) if median > 0 else float("inf")
+    if not median > 0:
+        # Digital silence over most of the window: nothing was heard there, and
+        # the peak, zero or not, has no floor to stand above.
+        return MISSING, None, window, 0.0, 0.0
+    ratio = float(magnitude[peak] / median)
     if not ratio >= min_peak_ratio:
         return MISSING, None, window, ratio, 0.0
 

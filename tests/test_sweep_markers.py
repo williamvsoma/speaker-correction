@@ -12,6 +12,8 @@ estimate reads, is kept to a thousandth of a sample. The timing mic is on the pl
 (it knows where playback began); the measurement mic is on its own clock, which
 runs fast, so its markers slide further apart than the plan's."""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -24,6 +26,7 @@ from speaker_correction.sweep_markers import (
     CLIPPED,
     FOUND,
     MISSING,
+    MicMarkers,
     locate_in_recording,
     locate_sweep_markers,
 )
@@ -235,6 +238,28 @@ def test_a_recording_that_ends_early_misses_its_last_markers(built):
     assert [m.status for m in matches] == [FOUND] * 4 + [MISSING] * 2
     assert [m.marker for m in matches[-2:]] == ["marker04", "marker05"]
     assert all(abs(m.position - k) < 0.1 for m, k in zip(matches[:4], known, strict=False))
+
+
+def test_digital_silence_is_missing_and_never_offered_to_the_clock(built):
+    plan = built.plan
+    silent = np.zeros(plan.drive_frames + RATE, np.int32)
+    known = known_positions(plan, 0, 30.25)
+    partly = to_24_bit(stream(plan.drive_frames + RATE, known, TIMING_IR, seed=9))
+    partly[int(known[2] - 0.6 * RATE) : int(known[3]) - 600] = 0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        all_silent = locate_in_recording(silent, plan, playback_starts_at=0)
+        one_silent = locate_in_recording(partly, plan, playback_starts_at=0)
+    for matches, missing in ((all_silent, set(plan.ids)), (one_silent, {plan.ids[2]})):
+        mic = MicMarkers(role=TIMING, mic="PreSonus M7", sample_rate=RATE, matches=tuple(matches))
+        assert {m.marker for m in matches if m.status == MISSING} == missing
+        assert {m.marker for m in mic.flagged()} == missing
+        assert missing.isdisjoint(mic.positions())
+        assert len(mic.positions()) == len(plan.ids) - len(missing)
+        for m in matches:
+            assert np.isfinite(m.peak_ratio) and np.isfinite(m.runner_up)
+            if m.status == MISSING:
+                assert m.position is None
 
 
 def test_a_float_recording_has_no_full_scale_unless_given(built):

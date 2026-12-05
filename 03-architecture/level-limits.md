@@ -53,7 +53,7 @@ For one speaker's signal:
 
 **To check a sound before it plays:** check true peak against full scale (P-35), then run the sustained level check on each speaker's signal. If any of the four values would exceed its limit, the sound is not played. The function reports which limit failed and by how many decibels. It never alters the sound. The averages carry on from one sound to the next and fall during silence, as a coil cools. So ten sweeps in a row are judged as one long sound, and a rest between sounds counts.
 
-The check applies to everything that plays, including music. The music the limits were read from passes by construction. The limits live in the design document, so the [agent](../GLOSSARY.md#agent) cannot change them (Q-22).
+The check applies to everything that plays, including music. The music the limits were read from passes by construction. The starting limits live in the design document, and the measured ones in `rig/measured.toml`, committed by William ([ADR 0003](../docs/adr/0003-who-does-what.md#decision)). The pre-check only reads them, so the [agent](../GLOSSARY.md#agent) cannot change them (Q-22).
 
 ### Why these bands
 
@@ -209,13 +209,13 @@ A burst is a tone switched on briefly. It may be louder, because the averages ha
   - Add no third limit (P-28). Sweeps are held to about −24 dBFS by the tweeter limit, so they move the cone little. The case that remains is a deliberate loud tone below the speaker's range. One published measurement shows the Rokit's distortion climbing rapidly below 45 Hz ([hardware on hand](../06-research/hardware-on-hand.md)). Tell the agent to keep held tones at or above 45 Hz.
 - **Hearing.** The limits protect drivers. The hearing rule is separate (D-24).
 - **What the room and knobs do.** The check sees only the file. The mic-based stop rule covers the rest (D-29).
-- **Music processed by the corrector.** Reject a version if its true peak exceeds full scale or if it fails a sustained limit (P-01, P-27, P-35). A boost in the treble can take a file over the tweeter limit. If any version fails, report which limit failed and by how much, then regenerate all versions at one lower input level. Check them again before playback. Report how many excerpts needed this (P-36). Leave room for boost and peak growth when setting the input level (P-40).
+- **Music processed by the corrector.** Reject a version if its true peak exceeds full scale or if it fails a sustained limit (P-01, P-27, P-35). A boost in the treble can take a file over the tweeter limit. If any version fails, report which limit failed and by how much, then regenerate all versions at one lower input level. Check them again before playback. Report how many excerpts needed this (P-36). Leave room for boost and peak growth when setting the input level (P-40). The gate is `speaker_correction.processed_output.check_processed_output`: it runs the pre-check on each version's floating-point samples before they are written to a file, where an integer encoding would clip an overshoot and hide it. Only a valid version gives its samples for playback, unchanged. A refused one keeps its samples and reports its failures. The playback program still checks the signal again before it plays.
 
 ## How the values are finalised
 
 1. William picks music excerpts that include the loudest and brightest things he plays. Film and speech count if he wants them covered.
 2. The function is run on them as described under [the check](#the-check). No sound is played and no hardware is needed. It can be done before the first take.
-3. The four results replace the starting values in the table. See the [at-home checklist](../05-plan/at-home-checklist.md) (Q-24).
+3. The four results replace the starting values. They are committed to `rig/measured.toml` as a `sustained_limits` table holding all four: `woofer_fast_dbfs`, `woofer_slow_dbfs`, `tweeter_fast_dbfs` and `tweeter_slow_dbfs`, in dBFS. The pre-check uses the starting values while the table is absent and the four from the table once it is there. A table missing one of the four is an error, never a mix. See the [at-home checklist](../05-plan/at-home-checklist.md) (Q-24).
 4. Compare them with the range above. A result outside the range means a mistake in the scaling or the function, or unusual music. Look before using it.
 5. If the fast and slow results are within about 3 dB of each other, consider the two-number version.
 

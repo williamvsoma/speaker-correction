@@ -19,19 +19,40 @@ from speaker_correction.precheck import (
     precheck,
     precheck_file,
 )
-from speaker_correction.sustained import SustainedLevels
+from speaker_correction.sustained import SustainedLevels, SustainedMeasurement, SustainedState
 
 SAMPLE_RATE = 48000
+
+
+@pytest.fixture(autouse=True)
+def starting_limits(monkeypatch, tmp_path):
+    """These tests are about the agreed starting limits (P-28): point the check
+    at a measured-values file with no sustained_limits table, so they hold
+    whatever William later commits to rig/measured.toml (Q-24)."""
+    empty = tmp_path / "measured.toml"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setattr(precheck_module, "MEASURED_PATH", empty)
 
 
 def tone(peak: float, frames: int = 4800) -> numpy.ndarray:
     return peak * numpy.sin(2 * numpy.pi * 1000 * numpy.arange(frames) / SAMPLE_RATE)
 
 
+def faded(samples: numpy.ndarray, fade: int) -> numpy.ndarray:
+    """Raised-cosine fades in and out. Switching a sound on or off abruptly makes the
+    reconstructed waveform overshoot, as a converter's would; fading keeps it from that."""
+    envelope = numpy.ones(samples.size)
+    ramp = 0.5 - 0.5 * numpy.cos(numpy.pi * numpy.arange(fade) / fade)
+    envelope[:fade] = ramp
+    envelope[samples.size - fade :] = ramp[::-1]
+    return envelope * samples
+
+
 def test_samples_at_full_scale_play():
-    samples = tone(1.0)
-    samples[100] = FULL_SCALE
-    samples[200] = -FULL_SCALE
+    # 48 samples per cycle: the crests fall on samples, so the waveform peaks there too.
+    samples = faded(tone(1.0), 480)
+    assert numpy.max(samples) == FULL_SCALE
+    assert numpy.min(samples) == -FULL_SCALE
 
     verdict = precheck(samples, SAMPLE_RATE)
 
@@ -55,7 +76,7 @@ def test_a_sample_above_full_scale_of_either_sign_is_refused(sign):
     verdict = precheck(samples, SAMPLE_RATE)
 
     assert not verdict.plays
-    [failure] = verdict.failures
+    failure = verdict.failures[0]
     assert failure.limit == "sample peak"
     assert failure.excess_db == pytest.approx(20 * numpy.log10(2.0))
 
@@ -220,7 +241,7 @@ def test_a_signal_above_full_scale_and_the_woofer_fast_limit_fails_both():
 
     limits = {failure.limit for failure in precheck(samples, SAMPLE_RATE).failures}
 
-    assert limits == {"sample peak", "woofer fast average"}
+    assert limits == {"sample peak", "true peak", "woofer fast average"}
 
 
 def high_tone(amplitude: float, frequency: float, seconds: float = 8.0) -> numpy.ndarray:
@@ -285,6 +306,73 @@ def test_a_loud_tone_at_the_crossover_fails_both_bands():
         "tweeter fast average",
         "tweeter slow average",
     }
+
+
+def intersample_burst(amplitude: float, frames: int = 120, fade: int = 24) -> numpy.ndarray:
+    """A short burst at a quarter of the sample rate, its samples 45 degrees off its
+    crests: every stored sample is at most amplitude / sqrt(2), while the reconstructed
+    waveform reaches amplitude halfway between samples. 2.5 ms is too short to load the
+    tweeter's fast average."""
+    n = numpy.arange(frames)
+    burst = faded(amplitude * numpy.sin(numpy.pi / 2 * n + numpy.pi / 4), fade)
+    return numpy.concatenate([numpy.zeros(480), burst, numpy.zeros(480)])
+
+
+def test_samples_below_full_scale_with_a_reconstructed_peak_above_it_are_refused():
+    samples = intersample_burst(1.2)
+    assert numpy.max(numpy.abs(samples)) == pytest.approx(1.2 / math.sqrt(2))
+
+    verdict = precheck(samples, SAMPLE_RATE)
+
+    assert not verdict.plays
+    [failure] = verdict.failures
+    assert failure.limit == "true peak"
+    assert failure.speaker == 0
+    assert failure.excess_db == pytest.approx(20 * math.log10(1.2 / FULL_SCALE), abs=0.01)
+    assert "true peak exceeds its limit by 1.5" in str(verdict)
+
+
+def test_a_reconstructed_peak_below_full_scale_plays():
+    samples = intersample_burst(0.95)
+    assert precheck(samples, SAMPLE_RATE).plays
+
+
+def test_the_true_peak_is_checked_on_each_speaker():
+    quiet = intersample_burst(0.5)
+    loud = intersample_burst(1.1)
+
+    [failure] = precheck(numpy.column_stack([quiet, loud]), SAMPLE_RATE).failures
+
+    assert failure.speaker == 1
+    assert failure.limit == "true peak"
+
+
+def test_a_file_whose_samples_pass_but_whose_waveform_exceeds_full_scale_is_refused(tmp_path):
+    path = tmp_path / "intersample.wav"
+    write_float_file(path, intersample_burst(1.2))
+
+    [failure] = precheck_file(path).failures
+
+    assert failure.limit == "true peak"
+
+
+def test_a_sample_above_full_scale_fails_the_true_peak_too():
+    # The waveform passes through every stored sample, so its peak is at least theirs.
+    samples = tone(0.5)
+    samples[1234] = 2.0
+
+    failures = precheck(samples, SAMPLE_RATE).failures
+
+    assert [failure.limit for failure in failures] == ["sample peak", "true peak"]
+    assert failures[1].excess_db >= failures[0].excess_db
+
+
+def test_the_true_peak_is_checked_before_the_sustained_limits():
+    samples = bass_tone(1.5)
+
+    limits = [failure.limit for failure in precheck(samples, SAMPLE_RATE).failures]
+
+    assert limits == ["sample peak", "true peak", "woofer fast average", "woofer slow average"]
 
 
 def test_the_slow_limits_are_the_agreed_starting_values():
@@ -355,7 +443,10 @@ AT_THE_LIMITS = SustainedLevels(
 
 
 def measuring(monkeypatch, levels: SustainedLevels) -> None:
-    monkeypatch.setattr(precheck_module, "measure_sustained_levels", lambda *_: levels)
+    def measure(samples, sample_rate, state):
+        return SustainedMeasurement(levels, SustainedState.cold(sample_rate))
+
+    monkeypatch.setattr(precheck_module, "measure_sustained", measure)
 
 
 def test_sustained_levels_exactly_at_the_four_limits_play(monkeypatch):
@@ -383,3 +474,141 @@ def test_a_level_the_least_bit_above_its_limit_is_refused_with_no_margin(monkeyp
     assert failure.limit == name
     assert failure.excess_db == above - limit
     assert failure.excess_db > 0
+
+
+# Stereo (#18): each speaker carries its own signal, so each channel is checked on
+# its own. A quiet channel beside a loud one cannot hide its violation, and
+# opposite polarity cannot cancel it.
+
+QUIET = 0.001
+
+
+def quiet_beside(loud: numpy.ndarray) -> numpy.ndarray:
+    return QUIET * numpy.sin(2 * numpy.pi * 440 * numpy.arange(loud.size) / SAMPLE_RATE)
+
+
+def with_a_sample_above_full_scale() -> numpy.ndarray:
+    samples = tone(0.5)
+    samples[1234] = 1.5
+    return samples
+
+
+VIOLATIONS = {
+    "sample peak": (with_a_sample_above_full_scale, ["sample peak", "true peak"]),
+    "true peak": (lambda: intersample_burst(1.2), ["true peak"]),
+    "woofer fast average": (
+        lambda: bass_tone(amplitude_for_dbfs(WOOFER_FAST_LIMIT_DBFS + 2), 6),
+        ["woofer fast average"],
+    ),
+    "woofer slow average": (
+        lambda: bass_tone(amplitude_for_dbfs(-12.5), 60),
+        ["woofer slow average"],
+    ),
+    "tweeter fast average": (
+        lambda: high_tone(amplitude_for_dbfs(-20), 10000, 4),
+        ["tweeter fast average"],
+    ),
+    "tweeter slow average": (
+        lambda: high_tone(amplitude_for_dbfs(-25.5), 15000, 60),
+        ["tweeter slow average"],
+    ),
+}
+
+
+@pytest.mark.parametrize("speaker", [0, 1], ids=["left", "right"])
+@pytest.mark.parametrize("violation", list(VIOLATIONS))
+def test_a_violation_on_either_speaker_beside_a_quiet_one_is_refused(violation, speaker):
+    make, expected = VIOLATIONS[violation]
+    loud = make()
+    channels = [quiet_beside(loud), quiet_beside(loud)]
+    channels[speaker] = loud
+
+    verdict = precheck(numpy.column_stack(channels), SAMPLE_RATE)
+
+    assert not verdict.plays
+    assert [failure.limit for failure in verdict.failures] == expected
+    assert {failure.speaker for failure in verdict.failures} == {speaker}
+    assert all(f"speaker {speaker}: " in str(failure) for failure in verdict.failures)
+
+
+@pytest.mark.parametrize("violation", list(VIOLATIONS))
+def test_a_stereo_failure_has_the_excess_of_that_channel_alone(violation):
+    # Nothing is averaged or summed across channels: the stereo excess is the mono one.
+    make, _ = VIOLATIONS[violation]
+    loud = make()
+
+    mono = precheck(loud, SAMPLE_RATE).failures
+    stereo = precheck(numpy.column_stack([quiet_beside(loud), loud]), SAMPLE_RATE).failures
+
+    assert [(f.limit, f.excess_db) for f in stereo] == [(f.limit, f.excess_db) for f in mono]
+
+
+@pytest.mark.parametrize("violation", list(VIOLATIONS))
+def test_opposite_polarity_cannot_cancel_a_violation(violation):
+    # Left and right in opposite polarity sum to silence; each speaker still gets
+    # its own loud signal, so both are refused.
+    make, expected = VIOLATIONS[violation]
+    loud = make()
+    assert not numpy.any(loud + -loud)
+
+    verdict = precheck(numpy.column_stack([loud, -loud]), SAMPLE_RATE)
+
+    assert [(f.speaker, f.limit) for f in verdict.failures] == [
+        (speaker, limit) for speaker in (0, 1) for limit in expected
+    ]
+
+
+def test_two_speakers_within_every_limit_play():
+    left = faded(tone(0.9), 480)
+    assert precheck(numpy.column_stack([left, -left]), SAMPLE_RATE).plays
+
+
+def test_one_speaker_still_checks_as_before():
+    loud = bass_tone(amplitude_for_dbfs(WOOFER_FAST_LIMIT_DBFS + 2), 6)
+    [mono] = precheck(loud, SAMPLE_RATE).failures
+    [column] = precheck(loud[:, numpy.newaxis], SAMPLE_RATE).failures
+
+    assert mono == column
+    assert mono.speaker == 0
+
+
+def test_more_signals_than_the_two_speakers_is_an_error():
+    # A stereo signal with its axes swapped, (2, frames), would read as `frames`
+    # speakers of two samples each, too short for any average to rise. Refuse it.
+    loud = bass_tone(amplitude_for_dbfs(WOOFER_FAST_LIMIT_DBFS + 2), 6)
+    swapped = numpy.vstack([loud, loud])
+
+    with pytest.raises(ValueError, match="speakers"):
+        precheck(swapped, SAMPLE_RATE)
+    with pytest.raises(ValueError, match="speakers"):
+        precheck(numpy.zeros((480, 3)), SAMPLE_RATE)
+
+
+def test_a_signal_for_no_speaker_is_an_error():
+    with pytest.raises(ValueError, match="speakers"):
+        precheck(numpy.zeros((480, 0)), SAMPLE_RATE)
+
+
+@pytest.mark.parametrize("speaker", [0, 1], ids=["left", "right"])
+@pytest.mark.parametrize("violation", ["true peak", "tweeter fast average"])
+def test_a_stereo_file_with_a_violation_on_either_channel_is_refused(tmp_path, violation, speaker):
+    make, expected = VIOLATIONS[violation]
+    loud = make()
+    channels = [quiet_beside(loud), quiet_beside(loud)]
+    channels[speaker] = loud
+    path = tmp_path / "stereo.wav"
+    write_float_file(path, numpy.column_stack(channels))
+
+    verdict = precheck_file(path)
+
+    assert [(f.speaker, f.limit) for f in verdict.failures] == [(speaker, x) for x in expected]
+
+
+def test_a_stereo_file_in_opposite_polarity_is_refused_on_both_channels(tmp_path):
+    loud = intersample_burst(1.2)
+    path = tmp_path / "opposite.wav"
+    write_float_file(path, numpy.column_stack([loud, -loud]))
+
+    verdict = precheck_file(path)
+
+    assert [(f.speaker, f.limit) for f in verdict.failures] == [(0, "true peak"), (1, "true peak")]

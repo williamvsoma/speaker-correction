@@ -8,30 +8,57 @@ audio device and use `FakeAudioDevice`, which plays nothing and records nothing:
 it keeps what it is sent and gives back what its inputs were scripted with
 (ADR 0001, ADR 0003).
 
-An `AudioDevice` has three calls:
+An `AudioDevice` has five calls:
 
-- `play(samples)` starts playing the speaker channels, (frames, channels) floats.
-  The device gets the samples as they are: checking them before they play is the
-  caller's (P-27).
+- `open_inputs(requests, sample_rate=, drift_correction=, software_monitoring=)`
+  opens the requested inputs for the next take, each under its role, and sets
+  them as asked. It gives back each input's settings as read back from the
+  device, `None` where the device cannot confirm one: checking them is the
+  caller's (`measurement.open_capture`). A request for an input the device does
+  not have raises `DeviceError`.
+- `play(samples)` starts playing the speaker channels, (frames, channels) floats,
+  and says on which clock, and at which frame of it, the first frame went out.
+  The device gets the samples as they are: the measurement program reaches it
+  only through `playback.play_checked`, which checks them first (P-27).
 - `stop()` stops playback. It is harmless when nothing plays.
-- `read_block(role, frames)` captures the next block of one input. Each input is
-  named by its role in the take (`measurement` for the UMIK-1, `timing` for the
-  condenser, D-19) and runs on its own clock, so each block says where on that
-  clock it starts. Samples are the input's native ones: integers from the mic,
-  untouched, for the later alignment step (P-11, P-34). The block's capture
-  status says whether capture was interrupted, and why. An interrupted block
-  holds the frames captured before the interruption; the input gives nothing
-  after it.
+- `read_block(role, frames)` captures the next block of one opened input. Each
+  input is named by its role in the take (`ROLES`: `measurement` for the UMIK-1
+  and `timing` for the condenser in the two-mic setup, D-19) and runs on its own
+  clock, so each block says where on that clock it starts. Samples are the
+  input's native ones: integers from the mic, untouched, for the later alignment
+  step (P-11, P-34). The block's capture status says whether capture was
+  interrupted, and why. An interrupted block holds the frames captured before
+  the interruption; the input gives nothing after it.
+- `close_inputs()` releases the opened inputs' streams. It is harmless when none
+  is open. The measurement program calls it when a take ends, whether the take
+  completed or failed.
 """
 
-from collections.abc import Iterable
-from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
+from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
 
 SAMPLE_RATE = 48000
 """Every take is captured and played at 48 kHz (D-23)."""
+
+UMIK_1 = "UMIK-1"
+"""The UMIK-1: its own USB device, counting samples on its own clock (D-19)."""
+
+AUDIOBOX = "AudioBox iTwo"
+"""The interface. It plays the speakers, and its inputs count samples on the
+playback clock (D-19)."""
+
+MEASUREMENT = "measurement"
+TIMING = "timing"
+LEVEL_GUARD = "level_guard"
+LOOPBACK = "loopback"
+ROLES = (MEASUREMENT, TIMING, LEVEL_GUARD, LOOPBACK)
+"""An input's role in a take. The measurement mic records the room. The timing mic
+records on the playback clock, for the later alignment (D-19, P-34). The level
+guard is a mic that watches the level while the take plays (D-24, D-29). The
+loopback is the interface's output wired back to one of its inputs."""
 
 
 class DeviceError(RuntimeError):
@@ -54,6 +81,38 @@ class InputIdentity:
     channel: int
     mic: str
     clock: str
+
+
+@dataclass(frozen=True)
+class InputRequest:
+    """An input asked for under `role`: channel `channel` of `device`, with `mic`
+    plugged into it."""
+
+    role: str
+    device: str
+    channel: int
+    mic: str
+
+
+@dataclass(frozen=True)
+class InputSettings:
+    """What an opened input runs with, as read back from the device. `None` means
+    the device could not confirm that setting."""
+
+    identity: InputIdentity
+    sample_rate: int | None
+    drift_correction: bool | None
+    software_monitoring: bool | None
+
+
+@dataclass(frozen=True)
+class PlaybackStart:
+    """Playback's first frame went out at `frame` on `clock`. An input counting on
+    the same clock can place its samples against it; one on another clock
+    cannot, and is aligned later from the sweeps (P-11, P-34)."""
+
+    clock: str
+    frame: int
 
 
 @dataclass(frozen=True)
@@ -88,22 +147,59 @@ class AudioDevice(Protocol):
     @property
     def inputs(self) -> tuple[InputIdentity, ...]: ...
 
-    def play(self, samples: np.ndarray) -> None: ...
+    def open_inputs(
+        self,
+        requests: Sequence[InputRequest],
+        *,
+        sample_rate: int,
+        drift_correction: bool,
+        software_monitoring: bool,
+    ) -> tuple[InputSettings, ...]: ...
+
+    def play(self, samples: np.ndarray) -> PlaybackStart: ...
 
     def stop(self) -> None: ...
 
     def read_block(self, role: str, frames: int) -> CaptureBlock: ...
 
+    def close_inputs(self) -> None: ...
+
+
+AS_REQUESTED: Literal["as requested"] = "as requested"
+"""A fake input's setting that reads back as it was asked for."""
+
+Scripted = bool | None | Literal["as requested"]
+
 
 @dataclass(frozen=True, eq=False)
 class ScriptedInput:
     """What one input of the fake gives back: these native samples, then an
-    interruption at frame `interrupt_at` with `reason`, if one is given."""
+    interruption at frame `interrupt_at` with `reason`, if one is given.
+
+    The input is found by its `identity`'s device and channel. Once opened it
+    takes the requested role and mic, and keeps its device, channel and clock.
+    It reads back `sample_rate` whatever was asked for, and `drift_correction`
+    and `software_monitoring` as they were asked for unless scripted otherwise.
+    `None` is a setting the device cannot confirm.
+    """
 
     identity: InputIdentity
     samples: np.ndarray
     interrupt_at: int | None = None
     reason: str = "capture was interrupted"
+    sample_rate: int | None = SAMPLE_RATE
+    drift_correction: Scripted = AS_REQUESTED
+    software_monitoring: Scripted = AS_REQUESTED
+
+
+@dataclass(frozen=True)
+class Opened:
+    """The fake was asked to open these inputs, together, with these settings."""
+
+    requests: tuple[InputRequest, ...]
+    sample_rate: int
+    drift_correction: bool
+    software_monitoring: bool
 
 
 @dataclass(frozen=True)
@@ -130,15 +226,23 @@ class Stopped:
     was_playing: bool
 
 
+@dataclass(frozen=True)
+class Closed:
+    """The opened inputs were released; `roles` names those that were open."""
+
+    roles: tuple[str, ...]
+
+
 class FakeAudioDevice:
     """An in-memory `AudioDevice` for tests and the Linux check.
 
     It keeps a copy of each signal it is sent in `played`, and logs every call in
-    order in `log` (`Played`, `Captured`, `Stopped`), so a test sees when playback
-    was stopped relative to the blocks captured. Its inputs give back their
-    scripted samples whatever was played, each on its own clock. Reading past a
-    script that has no interruption left raises `DeviceError`: a test scripts as
-    much as it reads.
+    order in `log` (`Opened`, `Played`, `Captured`, `Stopped`, `Closed`), so a test sees
+    what was asked for, and when playback was stopped relative to the blocks
+    captured. Its inputs give back their scripted samples whatever was played,
+    each on its own clock, once opened. Playback goes out on `output_clock` at
+    its frame `playback_frame`. Reading past a script that has no interruption
+    left raises `DeviceError`: a test scripts as much as it reads.
     """
 
     def __init__(
@@ -147,23 +251,30 @@ class FakeAudioDevice:
         *,
         output_channels: int,
         sample_rate: int = SAMPLE_RATE,
+        output_clock: str = AUDIOBOX,
+        playback_frame: int = 0,
     ):
         self._scripts: dict[str, ScriptedInput] = {}
         for item in inputs:
             role = item.identity.role
             if role in self._scripts:
                 raise DeviceError(f"the fake has two inputs with role {role!r}")
+            if any(_place(other) == _place(item) for other in self._scripts.values()):
+                raise DeviceError(f"the fake has two inputs at {_place(item)}")
             if np.ndim(item.samples) != 1:
                 raise DeviceError(f"scripted input {role!r} must be one channel")
             if item.interrupt_at is not None and not 0 <= item.interrupt_at <= len(item.samples):
                 raise DeviceError(f"scripted input {role!r} is interrupted outside its samples")
             self._scripts[role] = item
         self._positions = dict.fromkeys(self._scripts, 0)
+        self._opened: dict[str, tuple[str, InputIdentity]] = {}
         self._output_channels = output_channels
         self._sample_rate = sample_rate
+        self._output_clock = output_clock
+        self._playback_frame = playback_frame
         self._playing = False
         self._played: list[np.ndarray] = []
-        self.log: list[Played | Captured | Stopped] = []
+        self.log: list[Opened | Played | Captured | Stopped | Closed] = []
 
     @property
     def sample_rate(self) -> int:
@@ -175,6 +286,7 @@ class FakeAudioDevice:
 
     @property
     def inputs(self) -> tuple[InputIdentity, ...]:
+        """Every input the device has, opened or not, under its scripted role."""
         return tuple(item.identity for item in self._scripts.values())
 
     @property
@@ -186,11 +298,69 @@ class FakeAudioDevice:
     def playing(self) -> bool:
         return self._playing
 
-    def script(self, role: str) -> ScriptedInput:
-        """The script of the input with this role."""
-        return self._scripts[self._known(role)]
+    @property
+    def opened(self) -> tuple[str, ...]:
+        """The roles of the inputs open now."""
+        return tuple(self._opened)
 
-    def play(self, samples: np.ndarray) -> None:
+    def script(self, role: str) -> ScriptedInput:
+        """The script of the input opened under `role`, or else scripted with it."""
+        if role in self._opened:
+            return self._scripts[self._opened[role][0]]
+        if role not in self._scripts:
+            raise DeviceError(f"the device has no input with role {role!r}")
+        return self._scripts[role]
+
+    def open_inputs(
+        self,
+        requests: Sequence[InputRequest],
+        *,
+        sample_rate: int,
+        drift_correction: bool,
+        software_monitoring: bool,
+    ) -> tuple[InputSettings, ...]:
+        requests = tuple(requests)
+        self.log.append(
+            Opened(
+                requests=requests,
+                sample_rate=sample_rate,
+                drift_correction=drift_correction,
+                software_monitoring=software_monitoring,
+            )
+        )
+        if self._playing:
+            raise DeviceError("the device is playing; stop it before opening inputs")
+        opened: dict[str, tuple[str, InputIdentity]] = {}
+        settings = []
+        for request in requests:
+            key = next(
+                (
+                    key
+                    for key, script in self._scripts.items()
+                    if _place(script) == (request.device, request.channel)
+                ),
+                None,
+            )
+            if key is None:
+                raise DeviceError(
+                    f"the device has no input {request.channel} on {request.device!r} "
+                    f"for the {request.role} role"
+                )
+            script = self._scripts[key]
+            identity = replace(script.identity, role=request.role, mic=request.mic)
+            opened[request.role] = (key, identity)
+            settings.append(
+                InputSettings(
+                    identity=identity,
+                    sample_rate=script.sample_rate,
+                    drift_correction=_read_back(script.drift_correction, drift_correction),
+                    software_monitoring=_read_back(script.software_monitoring, software_monitoring),
+                )
+            )
+        self._opened = opened
+        return tuple(settings)
+
+    def play(self, samples: np.ndarray) -> PlaybackStart:
         samples = np.asarray(samples)
         if samples.ndim != 2:
             raise DeviceError(f"play takes (frames, channels) samples, not shape {samples.shape}")
@@ -203,16 +373,24 @@ class FakeAudioDevice:
         self._played.append(samples.copy())
         self._playing = True
         self.log.append(Played(frames=samples.shape[0], channels=samples.shape[1]))
+        return PlaybackStart(clock=self._output_clock, frame=self._playback_frame)
 
     def stop(self) -> None:
         self.log.append(Stopped(was_playing=self._playing))
         self._playing = False
 
+    def close_inputs(self) -> None:
+        self.log.append(Closed(roles=tuple(self._opened)))
+        self._opened = {}
+
     def read_block(self, role: str, frames: int) -> CaptureBlock:
-        script = self._scripts[self._known(role)]
+        if role not in self._opened:
+            raise DeviceError(f"the device has no opened input with role {role!r}")
+        key, identity = self._opened[role]
+        script = self._scripts[key]
         if frames < 0:
             raise DeviceError(f"cannot read {frames} frames")
-        start = self._positions[role]
+        start = self._positions[key]
         end = start + frames
         status = CaptureStatus()
         if script.interrupt_at is not None and end > script.interrupt_at:
@@ -223,16 +401,19 @@ class FakeAudioDevice:
                 f"input {role!r} has no more scripted samples: {len(script.samples)} "
                 f"scripted, {end} asked for"
             )
-        self._positions[role] = end
+        self._positions[key] = end
         self.log.append(Captured(role=role, frames=end - start, status=status))
         return CaptureBlock(
-            identity=script.identity,
+            identity=identity,
             start_frame=start,
             samples=script.samples[start:end].copy(),
             status=status,
         )
 
-    def _known(self, role: str) -> str:
-        if role not in self._scripts:
-            raise DeviceError(f"the device has no input with role {role!r}")
-        return role
+
+def _place(script: ScriptedInput) -> tuple[str, int]:
+    return (script.identity.device, script.identity.channel)
+
+
+def _read_back(scripted: Scripted, requested: bool) -> bool | None:
+    return requested if scripted == AS_REQUESTED else scripted

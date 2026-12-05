@@ -18,11 +18,13 @@ from speaker_correction.audio_device import (
     DeviceError,
     FakeAudioDevice,
     InputIdentity,
+    Opened,
     Played,
     ScriptedInput,
     Stopped,
 )
-from speaker_correction.measurement import play_and_capture
+from speaker_correction.measurement import play_and_capture, two_mic_setup
+from speaker_correction.playback import PlaybackSession
 
 SAMPLE_RATE = 48000
 
@@ -57,6 +59,19 @@ def fake(frames: int = 9600, **timing_kwargs) -> FakeAudioDevice:
     )
 
 
+def opened(frames: int = 9600, **timing_kwargs) -> FakeAudioDevice:
+    """The fake with both inputs opened as the two-mic setup asks, and its log cleared."""
+    device = fake(frames, **timing_kwargs)
+    device.open_inputs(
+        two_mic_setup().inputs,
+        sample_rate=SAMPLE_RATE,
+        drift_correction=False,
+        software_monitoring=False,
+    )
+    device.log.clear()
+    return device
+
+
 def test_the_fake_is_an_audio_device():
     assert isinstance(fake(), AudioDevice)
 
@@ -78,7 +93,7 @@ def test_inputs_are_named_by_identity():
 
 
 def test_blocks_read_back_each_scripted_input_independently():
-    device = fake()
+    device = opened()
     measurement = device.script("measurement").samples
     timing = device.script("timing").samples
 
@@ -101,7 +116,7 @@ def test_blocks_read_back_each_scripted_input_independently():
 
 
 def test_an_interrupted_capture_gives_the_frames_before_it_and_then_nothing():
-    device = fake(interrupt_at=1500, reason="the AudioBox was unplugged")
+    device = opened(interrupt_at=1500, reason="the AudioBox was unplugged")
     timing = device.script("timing").samples
 
     whole = device.read_block("timing", 1000)
@@ -119,7 +134,7 @@ def test_an_interrupted_capture_gives_the_frames_before_it_and_then_nothing():
 
 
 def test_a_block_ending_where_capture_breaks_is_whole_and_the_next_one_is_interrupted():
-    device = fake(interrupt_at=1000)
+    device = opened(interrupt_at=1000)
 
     whole = device.read_block("timing", 1000)
     after = device.read_block("timing", 1)
@@ -134,7 +149,7 @@ def test_an_interruption_outside_the_script_is_refused():
 
 
 def test_the_fake_records_when_playback_is_stopped():
-    device = fake()
+    device = opened()
     device.play(generated(4800))
     device.read_block("measurement", 480)
 
@@ -150,7 +165,7 @@ def test_the_fake_records_when_playback_is_stopped():
 
 
 def test_the_fake_refuses_what_a_device_could_not_play():
-    device = fake()
+    device = opened()
     with pytest.raises(DeviceError, match="channels"):
         device.play(generated(480)[:, :1])
     with pytest.raises(DeviceError, match="frames, channels"):
@@ -158,7 +173,7 @@ def test_the_fake_refuses_what_a_device_could_not_play():
     device.play(generated(480))
     with pytest.raises(DeviceError, match="already playing"):
         device.play(generated(480))
-    with pytest.raises(DeviceError, match="no input with role"):
+    with pytest.raises(DeviceError, match="no opened input with role"):
         device.read_block("loopback", 480)
     with pytest.raises(DeviceError, match="no more scripted samples"):
         device.read_block("measurement", 10**6)
@@ -177,7 +192,9 @@ def test_a_take_plays_captures_both_inputs_and_then_stops():
     device = fake()
     signal = generated(4800)
 
-    capture = play_and_capture(signal, device=device, block_frames=1000)
+    capture = play_and_capture(
+        signal, session=PlaybackSession(device), setup=two_mic_setup(), block_frames=1000
+    )
 
     np.testing.assert_array_equal(device.played[0], signal)
     assert not capture.interrupted
@@ -188,7 +205,8 @@ def test_a_take_plays_captures_both_inputs_and_then_stops():
             recording.samples, device.script(identity.role).samples[:4800]
         )
         assert recording.status == CaptureStatus()
-    assert device.log[0] == Played(frames=4800, channels=2)
+    assert isinstance(device.log[0], Opened)
+    assert device.log[1] == Played(frames=4800, channels=2)
     assert device.log[-1] == Stopped(was_playing=True)
     assert device.log.count(Stopped(was_playing=True)) == 1
     # Five blocks of each input, the last one short, read in turn.
@@ -203,7 +221,9 @@ def test_a_take_plays_captures_both_inputs_and_then_stops():
 def test_an_interrupted_capture_stops_playback_at_once():
     device = fake(interrupt_at=2500, reason="the AudioBox stopped delivering")
 
-    capture = play_and_capture(generated(4800), device=device, block_frames=1000)
+    capture = play_and_capture(
+        generated(4800), session=PlaybackSession(device), setup=two_mic_setup(), block_frames=1000
+    )
 
     assert capture.interrupted
     timing = capture.recording("timing")
@@ -213,9 +233,7 @@ def test_an_interrupted_capture_stops_playback_at_once():
     np.testing.assert_array_equal(timing.samples, device.script("timing").samples[:2500])
     # Playback stopped straight after the block that reported the interruption,
     # and nothing was read after it.
-    interrupted_at = device.log.index(
-        Captured(role="timing", frames=500, status=timing.status)
-    )
+    interrupted_at = device.log.index(Captured(role="timing", frames=500, status=timing.status))
     assert device.log[interrupted_at + 1 :] == [Stopped(was_playing=True)]
     assert capture.recording("measurement").samples.shape == (3000,)
 
@@ -224,7 +242,12 @@ def test_playback_stops_when_the_device_fails_mid_take():
     device = fake(frames=1500)
 
     with pytest.raises(DeviceError, match="no more scripted samples"):
-        play_and_capture(generated(4800), device=device, block_frames=1000)
+        play_and_capture(
+            generated(4800),
+            session=PlaybackSession(device),
+            setup=two_mic_setup(),
+            block_frames=1000,
+        )
 
     assert device.log[-1] == Stopped(was_playing=True)
 

@@ -5,3 +5,16 @@
 # Each key lands with the issue that measures it; none is guessed ahead of it.
 # Code reads a key with speaker_correction.rig.read_measured, naming a key in a
 # table with dots (for example "levels.listening_spl_db").
+#
+# The sustained limits (Q-24) go in one table of all four, in dBFS; until it is
+# here the pre-check uses the agreed starting values (P-28):
+#   [sustained_limits]
+#   woofer_fast_dbfs = ...
+#   woofer_slow_dbfs = ...
+#   tweeter_fast_dbfs = ...
+#   tweeter_slow_dbfs = ...
+
+# The UMIK-1's 90° calibration file from miniDSP, as downloaded (P-16). The serial
+# and angle keys land with the sitting that reads the serial off the mic (#42).
+[calibration]
+umik_file = "rig/umik-1/7093941_90deg.txt"

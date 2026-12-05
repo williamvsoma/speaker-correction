@@ -315,6 +315,34 @@ def take_targets(
 
 
 @dataclass(frozen=True)
+class TargetSettings:
+    """How every input's target is built, kept apart from any one input: the
+    rooms' (or `arrival_times`') first arrivals at each position, the one
+    `calibration_gain` (P-12) and the shared `bass_rolloff`. A method that
+    tries several lookaheads or inputs (the linear-only baseline's search,
+    P-32) builds each target from these, so every input and lookahead is
+    scored against a target made the same way (P-33). `volume` is read for
+    the first arrivals and the sample rate only."""
+
+    volume: Volume
+    calibration_gain: float = 1.0
+    bass_rolloff: BassRolloff | None = None
+    arrival_times: Mapping[str, Sequence[int]] | None = None
+
+    def build(self, x: numpy.ndarray, *, lookahead_ms: float, positions: Sequence[str]) -> Target:
+        """`stereo_target` for the input `x` at `positions` and `lookahead_ms`."""
+        return stereo_target(
+            self.volume,
+            x,
+            lookahead_ms=lookahead_ms,
+            calibration_gain=self.calibration_gain,
+            bass_rolloff=self.bass_rolloff,
+            positions=positions,
+            arrival_times=self.arrival_times,
+        )
+
+
+@dataclass(frozen=True)
 class TargetScores:
     """Every method's error against one target (`score_predictions`).
 

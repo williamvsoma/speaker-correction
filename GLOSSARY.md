@@ -91,6 +91,10 @@ A simulation of the speakers and room. Given the signal sent to the DAC, it pred
 
 Temporal convolutional network: a stack of 1-D convolution layers with nonlinear activations between them. Dilated kernels let a few layers cover thousands of samples.
 
+## Receptive field
+
+How many input samples one output sample of a network depends on: the present sample and its context, the past samples it can see. A [TCN](#tcn)'s is set by its kernels and dilations. Each candidate's is measured on its run's workload, noise as long as the run's input at its sample rate on a copy with random weights, and recorded with its compute (D-13). A context longer than the input then reaches the input's length less one.
+
 ## GRU
 
 Gated recurrent unit: a recurrent network that carries a small state vector from sample to sample.
@@ -107,6 +111,16 @@ Record left alone, right alone and both together. Add the two aligned solo recor
 
 Both speakers use the same learned numbers in one network. Each speaker's signal and any memory run separately. Errors from both speakers change the same numbers in training (D-30).
 
+## Residual
+
+Here, the name of the corrector's neural stage: the [neural driver correction](03-architecture/corrector.md#structure) stage, built from the `Residual` candidates of `joint_training`. It takes a speaker's signal after the linear filters, cross-feed included, and gives a small correction that is added to that signal (D-14). One residual with [shared weights](#shared-weights) serves both speakers. Training starts it at zero correction, so the corrector starts exactly at the linear fit (P-05). See [training.md](03-architecture/training.md#training-procedure-for-route-a-p-05).
+
+Elsewhere, in the loss and the analysis notes, "residual" means the error left over: `y - d` in the loss, or what is left after the aligned linear response. That error is not the neural stage, and the two meanings are not the same thing.
+
+## Speaker gain
+
+One learned number per speaker around the shared [residual](#residual) (P-30). The speaker's signal is multiplied by it on the way into the network, and the network's correction is divided by it on the way out. The rear volume knobs can differ, so the same digital signal can drive the two speakers at different real levels; the gain lets the one network see each speaker at its own level. The running average of power the network also sees is taken of the multiplied signal, separately for each speaker.
+
 ## Held-out data
 
 Recordings kept out of training. Validation data helps choose settings and when to stop. The locked test portion is opened once after choices are frozen. It checks positions and kinds of sound kept out of training. The different-day result reflects the goal of correction that holds across days. Report it separately from the same-session result (D-31). See [training.md](03-architecture/training.md#held-out-data).
@@ -122,6 +136,10 @@ A difference larger than chance variation between recordings would plausibly pro
 ## Cross-feed
 
 Content from one channel played through the other channel's speaker. It can help cancel bass room modes and may shift a sound's apparent direction.
+
+## Capped representation
+
+How a cross path is stored when the cross-feed cap is on: as a few band-limited building blocks with nothing trainable above the cap's upper limit. Training changes only those values, so it cannot put cross-feed above the limit. See [cross-feed cap](03-architecture/cross-feed-cap.md#enforce-during-training).
 
 ## Phantom image
 
@@ -147,9 +165,17 @@ Delaying the nearer speaker so that both speakers' first arrivals meet at the re
 
 The DAC and the ADC each count samples with their own clock. If the clocks are separate, they tick at slightly different rates, and the played and recorded signals slide apart over time.
 
+## Input role
+
+What a captured input is for in a take. The measurement mic records the room. The timing mic records on the playback clock, so the measurement mic's samples can be aligned to it (D-19, P-34). The level guard is a mic that only watches the level while the take plays (D-24, D-29). The loopback is the interface's output wired back to one of its inputs. The agreed setup captures the UMIK-1 as measurement mic and the M7 through the AudioBox as timing mic. In the XLR fallback the XLR mic through the AudioBox is the measurement mic and the UMIK-1 can stay as level guard.
+
 ## Transfer calibration
 
 Calibrating one mic by comparing it with a calibrated mic at the same spot.
+
+## Calibration file
+
+The UMIK-1's calibration file from miniDSP, one for each serial number and angle: how many dB the mic reads above a perfect mic at each frequency, with a sensitivity factor for absolute [SPL](#spl). The upright mic uses its 90° file (P-16). The level curve corrects relative level only; absolute SPL also needs the sensitivity.
 
 ## SPL
 
@@ -194,6 +220,10 @@ How quickly something follows a change. After one time constant it has covered a
 ## Running average
 
 An average that is updated as the signal goes by. The first-order kind used here moves a fixed fraction of the way towards the present value at each sample. Its time constant says how far back it looks. With a time constant of 0.8 s it follows power roughly as a tweeter's coil temperature does.
+
+## Playback history
+
+Where each speaker's running averages stand after everything it has played in a session, kept separately for the left and the right speaker. It starts cold, at zero. The pre-check carries on from it, so sounds played one after another are judged as one sequence, and it falls during a rest. Only what actually plays is added to it: checking a sound, or refusing one, leaves it as it was.
 
 ## Exclusive access
 
@@ -242,3 +272,11 @@ A small program on the Linux desktop that serves the queue of training and simul
 ## Quiet reservation
 
 What a collection session holds on the MacBook so that nothing trains while a take is recorded. While it is held no experiment starts, and it cannot be taken while one runs. Only the session's own release ends it. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md) and [the job runner doc](docs/agents/job-runner.md#quiet-during-a-collection-session).
+
+## Playback gain
+
+How loud the mic hears what is played: the mic's calibrated level in dB [SPL](#spl) minus the level of the signal sent to the speakers in [dBFS](#dbfs), over the same stretch of time. It is the sound level the same signal would make at 0 dBFS, so it stays put when the playback level changes, as long as the speakers stay below their [limiter](#limiter). The stop rule's expected ranges are ranges of it. See [the stop rule](rig/stop-rule.md).
+
+## Expected range
+
+The lowest and highest [playback gain](#playback-gain) the stop rule accepts for one kind of stimulus, choice of speakers and set of positions, read off supervised takes during commissioning. A level outside it stops playback (D-29, P-35). See [the stop rule](rig/stop-rule.md).

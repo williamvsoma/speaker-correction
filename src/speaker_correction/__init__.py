@@ -2,6 +2,7 @@
 
 import importlib.metadata
 
+from speaker_correction.alignment import align_speakers, estimate_arrival_times
 from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.linear_baseline import select_linear_baseline
 from speaker_correction.loss import (
@@ -28,9 +29,11 @@ from speaker_correction.weighting import iso226_weighting
 __all__ = [
     "LinearFilters",
     "SpeakerDistortion",
+    "align_speakers",
     "apply_linear",
     "effort_penalty",
     "erb_weighting",
+    "estimate_arrival_times",
     "fit_forward_model",
     "fit_linear",
     "generate_listening_volume",

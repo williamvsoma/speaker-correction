@@ -135,6 +135,14 @@ The smallest change in a sound's direction that a listener can detect. It depend
 
 When similar sounds from different directions arrive close together, the earlier arrival has more influence on where the listener hears the sound. The later arrival can still pull the apparent position towards itself.
 
+## First arrival
+
+The moment a speaker's direct sound reaches a mic position, before any reflection. A reflection can be louder than the direct sound, so the first arrival is the earliest strong peak of the speaker's impulse response, not the strongest one. Its delay from playback is the travel time.
+
+## Time alignment
+
+Delaying the nearer speaker so that both speakers' first arrivals meet at the reference position, done before any filter is fitted (D-05). The fit and the score use the same alignment. The stereo target still uses each speaker's own first arrival (P-33).
+
 ## Clock drift
 
 The DAC and the ADC each count samples with their own clock. If the clocks are separate, they tick at slightly different rates, and the played and recorded signals slide apart over time.

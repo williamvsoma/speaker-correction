@@ -106,7 +106,10 @@ def record(folders, take_id, h, *, speakers=("left",), playback_frame=0, noise=0
             ),
             ScriptedInput(
                 InputIdentity(role="box", device=AUDIOBOX, channel=0, mic="", clock=AUDIOBOX),
-                np.rint(timing[:frames] * 2**23).astype(np.int32),
+                # A few codes of the mic's own noise: the capture guard stops a
+                # take on an input frozen at one value.
+                np.rint(timing[:frames] * 2**23).astype(np.int32)
+                + rng.integers(-4, 5, frames, dtype=np.int32),
             ),
         ],
         output_channels=2,

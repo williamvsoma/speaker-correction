@@ -67,9 +67,9 @@ def folders(tmp_path):
     return data, manifest
 
 
-def record(folders, *, gain=1.0, playback_frame=0, take_id="ir0001", speakers=("left",)):
+def record(folders, *, playback_frame=0, take_id="ir0001", speakers=("left",)):
     """A sweep take on the fake: the timing mic (AudioBox, playback clock) hears the
-    drive through `room()` times `gain`, with playback at its frame
+    drive through `room()`, with playback at its frame
     `playback_frame`; the UMIK-1 on its own clock hears noise."""
     data, manifest = folders
     made = sweep_stimulus(
@@ -83,7 +83,7 @@ def record(folders, *, gain=1.0, playback_frame=0, take_id="ir0001", speakers=("
     )
     frames = len(made.drive)
     timing = np.zeros(frames + playback_frame)
-    timing[playback_frame:] = heard(made.drive, room(), gain)
+    timing[playback_frame:] = heard(made.drive, room())
     rng = np.random.default_rng(1)
     device = FakeAudioDevice(
         [
@@ -93,7 +93,9 @@ def record(folders, *, gain=1.0, playback_frame=0, take_id="ir0001", speakers=("
             ),
             ScriptedInput(
                 InputIdentity(role="box", device=AUDIOBOX, channel=0, mic="", clock=AUDIOBOX),
-                to_24_bits(timing[:frames]),
+                # A few codes of the mic's own noise: the capture guard stops a
+                # take on an input frozen at one value.
+                to_24_bits(timing[:frames]) + rng.integers(-4, 5, frames, dtype=np.int32),
             ),
         ],
         output_channels=2,
@@ -224,9 +226,11 @@ def test_frequencies_outside_the_sweep_are_reported_unresolved(folders):
 
 def test_a_clipped_response_is_reported(folders):
     # Loud enough that the direct sound's peaks pass the input's full scale.
-    record(folders, gain=40.0)
+    # The capture guard stops such a take, so the clipped samples come as a
+    # recording on the playback grid.
+    _, timing = record(folders)
 
-    response = extract(folders, role=TIMING)
+    response = extract(folders, recording=to_24_bits(40.0 * timing), playback_starts_at=0)
 
     assert response.clipped_frames > 0
     assert not response.usable

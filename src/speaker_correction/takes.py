@@ -166,6 +166,7 @@ class Take:
     capture: Mapping[str, Scalar]
     inputs: tuple[MicInput, ...]
     drive: Drive | None = None
+    sum_test: Mapping[str, Scalar] | None = None
 
     def input(self, role: str) -> MicInput:
         """The input with this role."""
@@ -186,11 +187,16 @@ def write_take(
     inputs: Iterable[MicInput],
     capture: Mapping[str, Scalar] | None = None,
     drive: Drive | None = None,
+    sum_test: Mapping[str, Scalar] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> Take:
     """Save a take's inputs, and its drive if given, as FLAC under the data folder
     and list it in the manifest.
+
+    `sum_test`, for a take of a sum test set (D-16), names its set, repeat, routing
+    and the reference of each speaker's samples (`sum_test.RoutedDrive`); it is kept
+    beside the stimulus in the entry's `sum_test` table.
 
     Nothing is listed for a take whose recordings were not all written and read
     back unchanged: on any failure the manifest is left as it was and the take's
@@ -216,6 +222,9 @@ def write_take(
         raise TakeError(f"take {take_id!r} needs a stimulus reference (text)")
     capture = dict(capture or {})
     _check_table(f"take {take_id!r} capture", capture)
+    if sum_test is not None:
+        sum_test = dict(sum_test)
+        _check_table(f"take {take_id!r} sum_test", sum_test)
     encoded = [_encode(take_id, item) for item in inputs]
     for item in inputs:
         _check_table(f"take {take_id!r} input {item.role!r} timing", item.timing)
@@ -295,6 +304,7 @@ def write_take(
             capture=MappingProxyType(capture),
             inputs=tuple(written),
             drive=written_drive,
+            sum_test=None if sum_test is None else MappingProxyType(sum_test),
         )
         _append_entry(manifest, text, take, [bits for _, _, bits, _ in encoded])
         return take
@@ -364,6 +374,7 @@ def load_take(
         capture=MappingProxyType(dict(entry.get("capture", {}))),
         inputs=tuple(inputs),
         drive=drive,
+        sum_test=MappingProxyType(dict(entry["sum_test"])) if "sum_test" in entry else None,
     )
 
 
@@ -521,6 +532,8 @@ def _append_entry(manifest: Path, text: str, take: Take, bits: list[int]) -> Non
         f"portion = {_toml(str(take.portion))}",
         f"capture = {_toml(take.capture)}",
     ]
+    if take.sum_test is not None:
+        lines.append(f"sum_test = {_toml(take.sum_test)}")
     if take.drive is not None:
         frames, channels = take.drive.samples.shape
         lines += [
@@ -566,16 +579,17 @@ def _append_entry(manifest: Path, text: str, take: Take, bits: list[int]) -> Non
         "portion": str(take.portion),
         "capture": dict(take.capture),
     }
+    if take.sum_test is not None:
+        expected["sum_test"] = dict(take.sum_test)
     drive = take.drive
     if (
-        {key: entry[key] for key in expected} != expected
+        {key: entry.get(key) for key in expected} != expected
         or [
             (i["role"], i["mic"], i["file"], i["sha256"], i["timing"], i["settings"])
             for i in entry["input"]
         ]
         != [
-            (i.role, i.mic, i.file, i.sha256, dict(i.timing), dict(i.settings))
-            for i in take.inputs
+            (i.role, i.mic, i.file, i.sha256, dict(i.timing), dict(i.settings)) for i in take.inputs
         ]
         or (
             drive is not None

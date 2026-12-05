@@ -28,6 +28,7 @@ from speaker_correction.audio_device import (
     Opened,
     Played,
     ScriptedInput,
+    Stopped,
 )
 from speaker_correction.cli import main
 from speaker_correction.collection import (
@@ -39,6 +40,7 @@ from speaker_correction.collection import (
     RECORDED,
     STOPPED,
     CollectionRefused,
+    MoveConfirmation,
     PlanError,
     collect,
     plan_status,
@@ -121,8 +123,21 @@ def unguarded(take):
     return None
 
 
+def confirmed(position):
+    return MoveConfirmation(position, True, True, f"mics at {position}, out of the room")
+
+
 def run(
-    folders, plan, device, clock, *, position="T0", resume=False, lines=None, guard=unguarded
+    folders,
+    plan,
+    device,
+    clock,
+    *,
+    position="T0",
+    resume=False,
+    lines=None,
+    guard=unguarded,
+    moved=None,
 ):
     data, manifest = folders
     return collect(
@@ -130,6 +145,7 @@ def run(
         position=position,
         session=PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
         resume=resume,
+        moved=moved,
         guard=guard,
         block_frames=BLOCK,
         manifest=manifest,
@@ -229,9 +245,179 @@ def test_the_run_stops_where_the_mics_must_move(tmp_path, folders):
     assert states(plan, folders)["s0003"] == PLANNED
 
     moved = rig(clock)
-    after = run(folders, plan, moved, clock, position="T1", resume=True)
+    after = run(folders, plan, moved, clock, position="T1", resume=True, moved=confirmed("T1"))
     assert after.recorded == ("s0003",)
     assert after.outcome == MOVE and after.next_position == "T0"
+
+
+# --- A mic move waits for William (P-25, Q-23) --------------------------------
+
+
+def two_positions(tmp_path):
+    return write_plan(
+        tmp_path,
+        [{"id": "s0001"}, {"id": "s0002", "position": "T1"}, {"id": "s0003", "position": "T1"}],
+    )
+
+
+def test_output_is_stopped_before_the_stopped_status_names_the_next_position(tmp_path, folders):
+    plan = two_positions(tmp_path)
+    data, manifest = folders
+    clock = FakeClock(0.0)
+    device = rig(clock)
+    seen = []
+
+    def watch(line):
+        if "T1" in line:
+            kept = json.loads((data / "collections" / "day1.json").read_text(encoding="utf-8"))
+            seen.append((line, device.playing, device.log[-1], kept["waiting"]))
+
+    report = collect(
+        read_plan(plan),
+        position="T0",
+        session=PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
+        guard=unguarded,
+        block_frames=BLOCK,
+        manifest=manifest,
+        data_folder=data,
+        progress=watch,
+    )
+
+    assert report.outcome == MOVE and report.next_position == "T1"
+    line, playing, last, waiting = seen[0]
+    assert "playback has stopped" in line and "T1" in line
+    assert not playing
+    assert isinstance(last, Stopped)  # the device was told to stop before the line
+    assert (waiting["position"], waiting["take"]) == ("T1", "s0002")
+    # The stopped report comes before the question William is asked.
+    summary = report.summary()
+    assert summary.index("Playback has stopped") < summary.index(report.question)
+    assert "T1" in report.question and "out of the room" in report.question
+    assert collection.waiting_move(read_plan(plan), data_folder=data).position == "T1"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "none",  # a resume request with no confirmation at all
+        "unrelated",
+        "moved only",
+        "out only",
+        "other position",
+        "not William",
+        "no words",
+    ],
+)
+def test_the_sequence_keeps_waiting_without_williams_explicit_confirmation(
+    tmp_path, folders, reply
+):
+    plan = two_positions(tmp_path)
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+    clock.advance(3 * 3600.0)  # time passing does not move the sequence on
+    moved = {
+        "none": None,
+        "unrelated": MoveConfirmation("T1", False, False, "is dinner ready?"),
+        "moved only": MoveConfirmation("T1", True, False, "moved them"),
+        "out only": MoveConfirmation("T1", False, True, "I'm out"),
+        "other position": MoveConfirmation("T2", True, True, "moved, I'm out"),
+        "not William": MoveConfirmation("T1", True, True, "moved, out", by="agent"),
+        "no words": MoveConfirmation("T1", True, True, " "),
+    }[reply]
+
+    device = rig(clock)
+    with pytest.raises(CollectionRefused, match="waiting"):
+        run(folders, plan, device, clock, position="T1", resume=True, moved=moved)
+
+    assert device.log == []  # nothing opened, played or scheduled
+    data, _ = folders
+    assert collection.waiting_move(read_plan(plan), data_folder=data).position == "T1"
+    assert states(plan, folders) == {"s0001": RECORDED, "s0002": PLANNED, "s0003": PLANNED}
+
+
+def test_a_waiting_sequence_does_not_play_at_the_old_position_either(tmp_path, folders):
+    plan = write_plan(
+        tmp_path, [{"id": "s0001"}, {"id": "s0002", "position": "T1"}, {"id": "s0003"}]
+    )
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+    device = rig(clock)
+    with pytest.raises(CollectionRefused, match="waiting"):
+        run(folders, plan, device, clock, position="T0", resume=True)
+    assert device.log == []
+
+
+def test_a_confirmed_move_resumes_at_the_next_planned_take_through_the_pre_check(tmp_path, folders):
+    plan = two_positions(tmp_path)
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+
+    device = rig(clock)
+    reply = "Mics at T1, I'm out of the room"
+    report = run(
+        folders,
+        plan,
+        device,
+        clock,
+        position="T1",
+        resume=True,
+        moved=MoveConfirmation("T1", True, True, reply),
+    )
+
+    assert report.outcome == COMPLETE
+    assert report.recorded == ("s0002", "s0003")
+    data, _ = folders
+    assert collection.waiting_move(read_plan(plan), data_folder=data) is None
+    kept = json.loads((data / "collections" / "day1.json").read_text(encoding="utf-8"))
+    assert [(m["position"], m["by"], m["reply"]) for m in kept["moves"]] == [
+        ("T1", "William", reply)
+    ]
+    # Every signal after the resume passed the pre-check from the session's history.
+    assert len(device.played) == 2
+    history = cold_state(48000, 2)
+    for drive in device.played:
+        assert precheck(drive, 48000, STARTING_SUSTAINED_LIMITS, history).plays
+        history = played(history, drive, 48000)
+
+
+def test_a_loud_take_after_the_resume_is_refused_by_the_pre_check(tmp_path, folders):
+    plan = write_plan(
+        tmp_path, [{"id": "s0001"}, {"id": "s0002", "position": "T1", "stimulus": LOUD}]
+    )
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+    device = rig(clock)
+    report = run(folders, plan, device, clock, position="T1", resume=True, moved=confirmed("T1"))
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0002", "refused")
+    assert device.played == ()
+
+
+def test_a_confirmed_move_does_not_clear_a_latched_stop(tmp_path, folders):
+    plan = two_positions(tmp_path)
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+    data, _ = folders
+    StopLatch(data / STOP_FILE).latch("s0001", "clipped", None)
+
+    device = rig(clock)
+    report = run(folders, plan, device, clock, position="T1", resume=True, moved=confirmed("T1"))
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0002", "latched")
+    assert device.played == ()
+    assert StopLatch(data / STOP_FILE).latched
+    # The move itself is confirmed: once the stop is cleared, a resume goes on.
+    assert collection.waiting_move(read_plan(plan), data_folder=data) is None
+    StopLatch(data / STOP_FILE).clear(by="agent", reason="UMIK-1 gain checked")
+    after = run(folders, plan, rig(clock), clock, position="T1", resume=True)
+    assert after.outcome == COMPLETE and after.recorded == ("s0002", "s0003")
+
+
+def test_a_confirmation_when_no_move_is_awaited_is_refused(tmp_path, folders):
+    plan = three(tmp_path)
+    clock = FakeClock(0.0)
+    device = rig(clock)
+    with pytest.raises(CollectionRefused, match="no mic move"):
+        run(folders, plan, device, clock, moved=confirmed("T0"))
+    assert device.log == []
 
 
 # --- A failure ends the run and says where -----------------------------------
@@ -574,6 +760,49 @@ def test_the_command_runs_the_plan_on_the_device_it_is_given(
     assert "s0001  recorded" in shown and "s0002  failed" in shown and "s0003  planned" in shown
 
 
+def test_the_command_waits_at_a_mic_move_and_resumes_on_williams_confirmation(
+    tmp_path, folders, capsys, monkeypatch
+):
+    plan = two_positions(tmp_path)
+    data, manifest = folders
+    clock = FakeClock(0.0)
+    devices = []
+
+    def session():
+        devices.append(rig(clock))
+        return PlaybackSession(devices[-1], limits=STARTING_SUSTAINED_LIMITS, clock=clock)
+
+    monkeypatch.setattr(collection, "open_session", session)
+    monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
+    common = ["--data-root", str(data), "--manifest", str(manifest)]
+
+    assert main(["collect", str(plan), "--position", "T0", *common]) == 3
+    out = capsys.readouterr().out
+    stopped = out.index("playback has stopped")
+    assert stopped < out.index("Playback has stopped: move the mics to T1") < out.index("Are they?")
+
+    assert main(["collect", str(plan), "--status", *common]) == 0
+    assert "waiting for William to move the mics to T1" in capsys.readouterr().out
+
+    # A resume without the confirmation, or with half of it, keeps waiting.
+    for partial in ([], ["--mics-moved", "--reply", "moved"], ["--out-of-room", "--reply", "x"]):
+        resume = ["collect", str(plan), "--position", "T1", "--resume", *partial, *common]
+        assert main(resume) == 1
+        assert "waiting for William" in capsys.readouterr().err
+    assert len(devices) == 1  # no session was opened for them
+
+    # Time passing changes nothing either.
+    clock.advance(6 * 3600.0)
+    assert main(["collect", str(plan), "--position", "T1", "--resume", *common]) == 1
+    assert "waiting for William" in capsys.readouterr().err
+    assert len(devices) == 1
+
+    confirm = ["--mics-moved", "--out-of-room", "--reply", "moved to T1, I'm out"]
+    assert main(["collect", str(plan), "--position", "T1", "--resume", *confirm, *common]) == 0
+    out = capsys.readouterr().out
+    assert "recorded s0002" in out and "recorded s0003" in out and "complete" in out
+
+
 def test_the_command_refuses_a_run_it_cannot_guard_before_opening_a_session(
     tmp_path, folders, capsys, monkeypatch
 ):
@@ -591,9 +820,7 @@ def test_the_command_refuses_a_run_it_cannot_guard_before_opening_a_session(
     assert not (data / "collections" / "day1.json").exists()
 
 
-def test_the_command_without_a_device_adapter_plays_nothing(
-    tmp_path, folders, capsys, monkeypatch
-):
+def test_the_command_without_a_device_adapter_plays_nothing(tmp_path, folders, capsys, monkeypatch):
     monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
     plan = three(tmp_path)
     data, manifest = folders

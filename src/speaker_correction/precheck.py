@@ -7,7 +7,10 @@ then the four sustained levels of its woofer and tweeter bands, the highest fast
 (0.8 s) and slow (20 s) average of each, against the four sustained limits (P-28,
 `sustained.measure_sustained`). Every limit is checked on its own, so a
 sample above full scale fails the true peak too, the waveform passing through it.
-A level exactly at its limit passes; no margin is added. The four limits are the
+A level exactly at its limit passes; no margin is added. Each limit exceeded is
+reported as a `Failure`: the channel, the limit (full scale for a peak; the band
+and the fast or slow average for a sustained limit), the measured level, the
+limit in dBFS and the excess in dB, so the caller can explain a refusal. The four limits are the
 agreed starting values (P-28) until William commits the four he measured on his
 music to `rig/measured.toml` (Q-24, ADR 0003); `load_sustained_limits` gives
 whichever applies, and the check only ever reads them. The check never alters
@@ -147,16 +150,48 @@ def load_sustained_limits(path: str | PathLike[str] | None = None) -> SustainedL
     return SustainedLimits(**values)
 
 
+FULL_SCALE_DBFS = 0.0
+"""Full scale in dBFS: the limit of the sample peak and the true peak (D-27, P-35)."""
+
+
 @dataclass(frozen=True)
 class Failure:
-    """One limit a signal exceeds, and by how many decibels."""
+    """One limit a signal exceeds on one speaker's channel, and by how many decibels:
+    enough for the calling program to explain a refusal (P-27).
+
+    `limit` names it: "sample peak", "true peak", one of the four sustained averages
+    ("woofer fast average" ...), or "finite samples" for a sample that is not a
+    finite number. `speaker` is the channel it failed on, 0 the left, 1 the right
+    (a one-channel signal is 0). `measured_dbfs` is what was measured: the peak in
+    dBFS for a peak, the highest value the average reached (an RMS level in dBFS)
+    for a sustained limit. `limit_dbfs` is the limit it is compared with, full
+    scale (0 dBFS) for a peak. `excess_db` is `measured_dbfs - limit_dbfs`. `band`
+    ("woofer" or "tweeter") and `average` ("fast" or "slow") say which sustained
+    limit failed, None for a peak. A sample that is not a finite number has no
+    level: both dBFS values are None and the excess is infinite.
+    """
 
     limit: str
     speaker: int
     excess_db: float
+    measured_dbfs: float | None = None
+    limit_dbfs: float | None = None
+    band: str | None = None
+    average: str | None = None
+
+    @property
+    def full_scale(self) -> bool:
+        """True when the failed limit is full scale: the sample peak or the true peak."""
+        return self.band is None and self.limit_dbfs == FULL_SCALE_DBFS
 
     def __str__(self) -> str:
-        return f"speaker {self.speaker}: {self.limit} exceeds its limit by {self.excess_db:.2f} dB"
+        head = f"speaker {self.speaker}: "
+        if self.measured_dbfs is None or self.limit_dbfs is None:
+            return head + "a sample is not a finite number"
+        head += f"{self.limit} exceeds its limit by {self.excess_db:.2f} dB"
+        if self.full_scale:
+            return head + f" (peak {self.measured_dbfs:+.2f} dBFS, full scale 0 dBFS)"
+        return head + f" (maximum {self.measured_dbfs:.2f} dBFS, limit {self.limit_dbfs:.2f} dBFS)"
 
 
 @dataclass(frozen=True)
@@ -301,33 +336,33 @@ def _sample_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
         return [Failure("finite samples", speaker, math.inf)]
     if signal.size == 0:
         return []
-    peak = float(numpy.max(numpy.abs(signal)))
-    if peak > FULL_SCALE:
-        return [Failure("sample peak", speaker, 20 * math.log10(peak / FULL_SCALE))]
-    return []
+    return _peak_failures("sample peak", float(numpy.max(numpy.abs(signal))), speaker)
 
 
 def _true_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
     if not numpy.all(numpy.isfinite(signal)):
         return []  # already refused as not finite; a waveform through NaN says nothing more
-    peak = true_peak(signal)
-    if peak > FULL_SCALE:
-        return [Failure("true peak", speaker, 20 * math.log10(peak / FULL_SCALE))]
-    return []
+    return _peak_failures("true peak", true_peak(signal), speaker)
+
+
+def _peak_failures(name: str, peak: float, speaker: int) -> list[Failure]:
+    if not peak > FULL_SCALE:
+        return []
+    level = FULL_SCALE_DBFS + 20 * math.log10(peak / FULL_SCALE)
+    return [Failure(name, speaker, level - FULL_SCALE_DBFS, level, FULL_SCALE_DBFS)]
 
 
 def _sustained_failures(
     levels: SustainedLevels, speaker: int, limits: SustainedLimits
 ) -> list[Failure]:
     failures: list[Failure] = []
-    for name, level, limit in (
-        ("woofer fast average", levels.woofer_fast, limits.woofer_fast),
-        ("woofer slow average", levels.woofer_slow, limits.woofer_slow),
-        ("tweeter fast average", levels.tweeter_fast, limits.tweeter_fast),
-        ("tweeter slow average", levels.tweeter_slow, limits.tweeter_slow),
-    ):
-        if level > limit:
-            failures.append(Failure(name, speaker, level - limit))
+    for band in ("woofer", "tweeter"):
+        for average in ("fast", "slow"):
+            level = getattr(levels, f"{band}_{average}")
+            limit = getattr(limits, f"{band}_{average}")
+            if level > limit:
+                name = f"{band} {average} average"
+                failures.append(Failure(name, speaker, level - limit, level, limit, band, average))
     return failures
 
 

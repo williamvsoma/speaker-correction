@@ -223,6 +223,14 @@ Weaknesses:
 
 Training can exploit flaws in the model. The corrector may look good on the model and worse in the room. Play and record with and without correction. Compare what the model predicts for corrected audio with what the mic records (Q-11). If needed, add the new training recordings and refit. Keep the locked test recordings separate (D-31). Compare the predicted and recorded improvement on separate corrected validation takes. Use a tolerance set from a pilot. If the difference exceeds it, refit before more training. Run the whole pipeline once on a purely linear simulation. The network must show no gain there (P-37). Use Route B only if the model still cannot predict corrected recordings well enough.
 
+In simulation, `speaker_correction.simulated_takes.generate_simulated_takes(..., purely_linear=True)` gives that control: the same sources, rooms, positions and levels, with the simulated speakers' nonlinear terms switched off. Each take carries the distortion it was made with (`speaker_distortion`). The same fitting and training then run on it: `fit_forward_model`, `fit_linear_baseline`, `initialize_corrector` and `train_corrector`. `speaker_correction.simulated_scoring.score_simulated_corrector(takes, volume, methods, target)` scores each method on the simulator, not the forward model. Methods include bypass, the linear-only baseline and the trained corrector, and must share one lookahead. Each take is scored against its common target (P-33). Each row names the take, excerpt, drive level and position, and holds three numbers:
+
+- the total waveform error;
+- the energy of the speakers' known nonlinear contribution at the mic;
+- the energy of that contribution plus the method's neural correction at the mic, which is what is left of the distortion when the network cancels it by pre-distorting the drive.
+
+On the control, the speakers' nonlinear contribution is exactly zero, and the neural corrector's total error must not fall below the linear baseline's. With distortion, the three numbers show a neural gain on distortion apart from a rise in total error (D-15; [risks](../05-plan/risks.md#1-the-neural-part-makes-things-worse)).
+
 ## Training procedure for Route A (P-05)
 
 1. Record a first dataset with no corrector.

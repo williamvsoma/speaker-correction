@@ -53,7 +53,7 @@ For one speaker's signal:
 
 **To check a sound before it plays:** check true peak against full scale (P-35), then run the sustained level check on each speaker's signal. If any of the four values would exceed its limit, the sound is not played. The function reports which limit failed and by how many decibels. It never alters the sound. The averages carry on from one sound to the next and fall during silence, as a coil cools. So ten sweeps in a row are judged as one long sound, and a rest between sounds counts.
 
-The check applies to everything that plays, including music. The music the limits were read from passes by construction. The limits live in the design document, so the [agent](../GLOSSARY.md#agent) cannot change them (Q-22).
+The check applies to everything that plays, including music. The music the limits were read from passes by construction. The starting limits live in the design document, and the measured ones in `rig/measured.toml`, committed by William ([ADR 0003](../docs/adr/0003-who-does-what.md#decision)). The pre-check only reads them, so the [agent](../GLOSSARY.md#agent) cannot change them (Q-22).
 
 ### Why these bands
 
@@ -215,7 +215,7 @@ A burst is a tone switched on briefly. It may be louder, because the averages ha
 
 1. William picks music excerpts that include the loudest and brightest things he plays. Film and speech count if he wants them covered.
 2. The function is run on them as described under [the check](#the-check). No sound is played and no hardware is needed. It can be done before the first take.
-3. The four results replace the starting values in the table. See the [at-home checklist](../05-plan/at-home-checklist.md) (Q-24).
+3. The four results replace the starting values. They are committed to `rig/measured.toml` as a `sustained_limits` table holding all four: `woofer_fast_dbfs`, `woofer_slow_dbfs`, `tweeter_fast_dbfs` and `tweeter_slow_dbfs`, in dBFS. The pre-check uses the starting values while the table is absent and the four from the table once it is there. A table missing one of the four is an error, never a mix. See the [at-home checklist](../05-plan/at-home-checklist.md) (Q-24).
 4. Compare them with the range above. A result outside the range means a mistake in the scaling or the function, or unusual music. Look before using it.
 5. If the fast and slow results are within about 3 dB of each other, consider the two-number version.
 

@@ -24,6 +24,16 @@ from speaker_correction.sustained import SustainedLevels
 SAMPLE_RATE = 48000
 
 
+@pytest.fixture(autouse=True)
+def starting_limits(monkeypatch, tmp_path):
+    """These tests are about the agreed starting limits (P-28): point the check
+    at a measured-values file with no sustained_limits table, so they hold
+    whatever William later commits to rig/measured.toml (Q-24)."""
+    empty = tmp_path / "measured.toml"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setattr(precheck_module, "MEASURED_PATH", empty)
+
+
 def tone(peak: float, frames: int = 4800) -> numpy.ndarray:
     return peak * numpy.sin(2 * numpy.pi * 1000 * numpy.arange(frames) / SAMPLE_RATE)
 

@@ -13,8 +13,9 @@ What every fit shares, so that only the objective differs:
 
 - the generated listening volume, its speakers' distortion and bass roll-off,
   and the takes generated through it (`simulated_takes`), split by position
-  (`portions.split_takes`): training positions T0 to T8, validation positions
-  held out;
+  (`portions.split_takes`): the training positions are the configuration's
+  `[positions.training]` and the validation positions its
+  `[positions.validation]`, held out;
 - the forward model, fitted once to the training takes (`fit_forward_model`);
 - the training input: every training take's source played one after another,
   each followed by silence as long as the filter plus the room response, at
@@ -393,7 +394,6 @@ def _metrics(
         means = numpy.full(stacked.shape[1], numpy.nan)
         means[counted] = numpy.nanmean(stacked[:, counted], axis=0)
         band_error_db[name] = [_db(float(v)) if math.isfinite(v) and v > 0 else None for v in means]
-    takes = {name: [t["take_id"] for t in per_take] for name in scored}
     return {
         "fits": list(fits),
         "references": [BYPASS],
@@ -406,8 +406,6 @@ def _metrics(
         },
         "differences_db": differences,
         "band_error_db": band_error_db,
-        "scored_takes": takes,
-        "same_takes": all(ids == takes[scored[0]] for ids in takes.values()),
     }
 
 

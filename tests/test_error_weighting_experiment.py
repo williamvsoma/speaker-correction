@@ -125,21 +125,21 @@ def test_the_result_names_the_experiment_and_holds_the_comparison_matrix(result)
 
 
 def test_every_fit_is_scored_on_the_same_validation_takes(result):
-    metrics = result["metrics"]
-    scored = metrics["scored_takes"]
-    assert metrics["same_takes"] is True
-    assert set(scored) == {*WEIGHTINGS, "bypass"}
-    first = scored["none"]
-    assert first and all(ids == first for ids in scored.values())
-    # Only validation takes, at the validation positions, every one with every measure.
+    # No self-reported flag stands in for the check: the result's takes are it.
+    assert "same_takes" not in result["metrics"]
+    assert "scored_takes" not in result["metrics"]
+    # Only validation takes, at the validation positions, each scored once.
     takes = result["takes"]
-    assert [t["take_id"] for t in takes] == first
+    ids = [t["take_id"] for t in takes]
+    assert ids and len(set(ids)) == len(ids)
     assert {t["position"] for t in takes} == {"H1", "H2"}
     assert len(takes) == result["setting"]["validation_takes"]
+    # Every take holds an error for every fit and the bypass on every measure.
     for take in takes:
         assert set(take["errors"]) == {*WEIGHTINGS, "bypass"}
         for errors in take["errors"].values():
             assert set(errors) == set(MEASURES)
+            assert all(math.isfinite(v) and v > 0 for v in errors.values())
 
 
 def test_differences_are_matched_by_position_and_take(result):

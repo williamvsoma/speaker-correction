@@ -599,19 +599,35 @@ def test_wake_and_silence_entries_are_accepted_beside_the_stimulus_entry(rig):
     assert entry.takes == ("commission-capture", "commission-repeat")
 
 
-WAKE_ENTRY = (
-    '\n[[stop.expected_ranges]]\nstimulus = "wake"\nspeakers = "both"\n'
-    'positions = ["T0"]\ngain_high_db = 95.0\ncrest_db = 10.0\ntakes = ["wake-trial"]\n'
-)
+def wake_entry(speakers, high, takes):
+    return (
+        f'\n[[stop.expected_ranges]]\nstimulus = "wake"\nspeakers = "{speakers}"\n'
+        f'positions = ["T0"]\ngain_high_db = {high}\ncrest_db = 10.0\ntakes = ["{takes}"]\n'
+    )
 
 
-def test_a_take_with_a_wake_step_is_armed_with_the_wakes_high_bound(rig):
+WAKE_ENTRIES = {
+    "both": wake_entry("both", 95.0, "wake-trial"),
+    "left": wake_entry("left", 92.0, "wake-left"),
+    "right": wake_entry("right", 92.5, "wake-right"),
+}
+WAKE_ENTRY = "".join(WAKE_ENTRIES.values())
+
+
+def test_a_take_with_a_wake_step_is_armed_with_each_wake_parts_high_bound(rig):
+    # rig/stop-rule.md: a wake segment uses the entry whose speakers match it, so the
+    # guard keeps the wake on both speakers and each speaker's awake check apart.
     rig.write_measured(extra=WAKE_ENTRY)
     guard = rig.unattended(wake=True)
-    assert (guard.wake.gain_high_db, guard.wake.crest_db) == (95.0, 10.0)
+    bounds = {speakers: (r.gain_high_db, r.crest_db) for speakers, r in guard.wake.items()}
+    assert bounds == {"both": (95.0, 10.0), "left": (92.0, 10.0), "right": (92.5, 10.0)}
     entries = guard.manifest_entries()
-    assert entries["level_guard_wake_gain_high_db"] == 95.0
-    assert entries["level_guard_wake_range_takes"] == "wake-trial"
+    assert entries["level_guard_wake_both_gain_high_db"] == 95.0
+    assert entries["level_guard_wake_left_gain_high_db"] == 92.0
+    assert entries["level_guard_wake_right_gain_high_db"] == 92.5
+    assert entries["level_guard_wake_both_range_takes"] == "wake-trial"
+    assert entries["level_guard_wake_left_range_takes"] == "wake-left"
+    assert entries["level_guard_wake_right_range_takes"] == "wake-right"
     assert rig.unattended().wake is None  # a take without a wake step needs none
 
 
@@ -621,6 +637,15 @@ def test_an_unattended_take_with_a_wake_step_needs_the_wake_entry(rig):
     rig.write_measured(extra=WAKE_ENTRY)
     with pytest.raises(GuardRefused, match="for wake on both at T1"):
         rig.unattended(wake=True, position="T1")
+
+
+@pytest.mark.parametrize("missing", ["left", "right"])
+def test_a_missing_wake_entry_for_one_speakers_check_refuses_the_take(rig, missing):
+    rig.write_measured(
+        extra="".join(entry for speakers, entry in WAKE_ENTRIES.items() if speakers != missing)
+    )
+    with pytest.raises(GuardRefused, match=f"no stop.expected_ranges entry for wake on {missing}"):
+        rig.unattended(wake=True)
 
 
 def test_a_drive_whose_loudest_second_could_reach_the_ceiling_is_not_admitted(rig):

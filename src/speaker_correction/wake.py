@@ -187,6 +187,8 @@ def wake_sweep(stimulus: str, level_dbfs_rms: float) -> LogSweep:
     fade_s=..`) at `level_dbfs_rms`. Raises `WakeRefused` for any other text."""
     if not isinstance(stimulus, str):
         raise WakeRefused(f"the wake stimulus must be text, not {stimulus!r}")
+    if not stimulus.split():
+        raise WakeRefused("the wake stimulus is empty")
     kind, *fields = stimulus.split()
     if kind != STIMULUS_KIND:
         raise WakeRefused(
@@ -230,6 +232,16 @@ class WakeSection:
     @property
     def frames(self) -> int:
         return len(self.drive)
+
+    @property
+    def guard_parts(self) -> tuple[tuple[str, tuple[int, int]], ...]:
+        """The parts the level guard holds to the `wake` entries, by speakers
+        (rig/stop-rule.md § Expected ranges): the wake signal and the wait on
+        `both`, the left check and the gap after it on `left`, the right check and
+        its gap on `right`."""
+        left = self.parts[AWAKE_LEFT][0]
+        right = self.parts[AWAKE_RIGHT][0]
+        return (("both", (0, left)), ("left", (left, right)), ("right", (right, self.frames)))
 
 
 def wake_section(

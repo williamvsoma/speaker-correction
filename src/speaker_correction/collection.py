@@ -594,9 +594,9 @@ def unattended_guard(
 ) -> GuardFactory:
     """The guard factory for an unattended run: `level_guard.arm_unattended` for each
     take's stimulus kind (a sweep), its reference's speakers and its position, with
-    the wake's bound (every unattended take has its wake step). It refuses every take
-    while `rig/stop-rule.md` is pending or a committed key is missing
-    (`GuardRefused`)."""
+    the wake's bounds for both, left and right (every unattended take has its wake
+    step). It refuses every take while `rig/stop-rule.md` is pending or a committed
+    key is missing (`GuardRefused`)."""
 
     def arm(take: PlannedTake) -> LevelGuard:
         _, settings = sweep_from_reference(take.stimulus)

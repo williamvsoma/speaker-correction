@@ -665,6 +665,28 @@ def test_missing_wake_settings_hold_unattended_collection(tmp_path, folders):
     assert states(plan, folders)["s0001"] == FAILED
 
 
+@pytest.mark.parametrize("stimulus", ["", "   "])
+def test_an_empty_wake_stimulus_holds_unattended_collection(tmp_path, folders, stimulus):
+    plan = three(tmp_path)
+    measured = measured_wake(
+        tmp_path,
+        stimulus=stimulus,
+        level_dbfs_rms=-40.0,
+        wait_s=0.5,
+        awake_threshold_db_spl=30.0,
+    )
+    clock = FakeClock(0.0)
+    device = rig(clock)
+
+    report = run(folders, plan, device, clock, guard=armed, wake=unattended_wake(measured=measured))
+
+    assert report.outcome == STOPPED
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0001", "wake")
+    assert "empty" in report.stopped.message
+    assert device.log == []
+    assert states(plan, folders)["s0001"] == FAILED
+
+
 def test_the_committed_wake_settings_are_read_for_unattended_collection(tmp_path, folders):
     plan = three(tmp_path)
     measured = measured_wake(

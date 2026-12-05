@@ -58,11 +58,14 @@ LATENCY = 1440
 FLOOR_DB_SPL = 35.0
 CEILING = 100.0
 LOW, HIGH, CREST = 79.0, 85.0, 15.0
-WAKE_HIGH = 107.0
+WAKE_HIGH = 96.5
+WAKE_SOLO_HIGH = 86.0
 WAKE_CREST = 10.0
-"""The wake bound commissioning would read off this fixture: its highest playback
-gain over the wake step (103.6 dB, in windows holding little of the wake signal)
-plus 3 dB."""
+"""The wake bounds commissioning would read off this fixture: each part's highest
+playback gain plus 3 dB. On both speakers, over the wake signal and the wait, 93.2 dB
+(in windows holding little of the wake signal); on one speaker, over its awake check
+and the gap after it, 82.5 dB (with a 1 s wake signal; with 0.5 s a check and its
+gap are one window long and no window lies wholly inside them)."""
 THRESHOLD = 45.0
 BLOCK = 2400
 
@@ -154,7 +157,15 @@ def guard(*, wake=True, speakers="left", latency=LATENCY):
         expected=ExpectedRange("noise", speakers, ("T0",), LOW, HIGH, CREST, ("c1", "c2")),
         sensitivity=sensitivity,
         latency_frames=latency,
-        wake=WakeRange(("T0",), WAKE_HIGH, WAKE_CREST, ("w1",)) if wake else None,
+        wake=(
+            {
+                "both": WakeRange("both", ("T0",), WAKE_HIGH, WAKE_CREST, ("w1",)),
+                "left": WakeRange("left", ("T0",), WAKE_SOLO_HIGH, WAKE_CREST, ("w2",)),
+                "right": WakeRange("right", ("T0",), WAKE_SOLO_HIGH, WAKE_CREST, ("w3",)),
+            }
+            if wake
+            else None
+        ),
         stimulus="noise",
         speakers=speakers,
         position="T0",
@@ -221,6 +232,8 @@ def test_the_rig_has_not_committed_the_wake_settings_yet():
         "log-sweep start_hz=200 stop_hz=2000 duration_s=0.5",
         "log-sweep start_hz=200 stop_hz=2000 duration_s=0.5 fade_s=0.05 level_dbfs=-30",
         "log-sweep start_hz=x stop_hz=2000 duration_s=0.5 fade_s=0.05",
+        "",
+        "   ",
     ],
 )
 def test_a_wake_stimulus_that_is_not_a_sweep_shape_is_refused(tmp_path, stimulus):
@@ -327,7 +340,9 @@ def test_an_awake_pair_starts_the_take_after_the_wake_and_records_the_evidence(t
     expected = 20 * math.log10(PA_PER_UNIT / REFERENCE_PA) - 36.0
     for speaker in ("left", "right"):
         assert capture_table[f"wake_{speaker}_db_spl"] == pytest.approx(expected, abs=0.5)
-    assert capture_table["level_guard_wake_gain_high_db"] == WAKE_HIGH
+    assert capture_table["level_guard_wake_both_gain_high_db"] == WAKE_HIGH
+    assert capture_table["level_guard_wake_left_gain_high_db"] == WAKE_SOLO_HIGH
+    assert capture_table["level_guard_wake_right_gain_high_db"] == WAKE_SOLO_HIGH
     assert capture_table["frames"] == len(full)
 
 
@@ -390,6 +405,50 @@ def test_a_speaker_too_loud_during_the_wake_stops_above_the_wake_range(tmp_path,
     assert failed.value.fault.check == "above the expected range"
     assert failed.value.fault.bound_db == WAKE_HIGH
     assert failed.value.fault.frame < made.frames
+
+
+LONG_WAKE = WakeSettings(
+    stimulus=WAKE_SWEEP.replace("duration_s=0.5", "duration_s=1.0"),
+    level_dbfs_rms=-36.0,
+    wait_s=1.5,
+    awake_threshold_db_spl=THRESHOLD,
+)
+"""A 1 s wake signal: each awake check and its gap last 1.5 s, so the guard scores
+windows wholly inside them."""
+
+
+@pytest.mark.parametrize(("speakers", "channel"), [("left", 0), ("right", 1)])
+def test_a_solo_check_is_held_to_its_own_speakers_wake_bound(
+    tmp_path, manifest, speakers, channel
+):
+    # 6 dB louder over one speaker's check: above that speaker's wake bound but under
+    # the bound for both, which would let it through.
+    made = section(LONG_WAKE)
+    drive = take_drive()
+    full = np.concatenate([made.drive, drive])
+    (start, end) = dict(made.guard_parts)[speakers]
+    extra = np.zeros(len(full))
+    extra[start:end] = PA_PER_UNIT * full[start:end, channel]  # twice the pressure
+    clock = FakeClock(0.0)
+    device = fake(capture(full, extra=extra), clock)
+
+    with pytest.raises(TakeFailed) as failed:
+        record(tmp_path, device, clock, drive, made, guard())
+
+    assert failed.value.stage == "stopped"
+    fault = failed.value.fault
+    assert fault.check == "above the expected range"
+    assert fault.bound_db == WAKE_SOLO_HIGH
+    assert WAKE_SOLO_HIGH < fault.reading_db < WAKE_HIGH
+    assert start + LATENCY < fault.frame < end + LATENCY + BLOCK
+
+
+def test_the_same_long_wake_on_awake_speakers_passes_its_solo_bounds(tmp_path, manifest):
+    made = section(LONG_WAKE)
+    drive = take_drive()
+    clock = FakeClock(0.0)
+    device = fake(capture(np.concatenate([made.drive, drive])), clock)
+    assert record(tmp_path, device, clock, drive, made, guard()) == "t0001"
 
 
 def test_a_level_fault_during_the_wait_stops_playback_there(tmp_path, manifest):

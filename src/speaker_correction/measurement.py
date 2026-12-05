@@ -47,7 +47,7 @@ streams released either way.
 
 import math
 import operator
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -302,6 +302,7 @@ def play_and_capture(
     rule: StopRule = STOP_RULE,
     span: tuple[int, int] | None = None,
     awake: AwakeWatch | None = None,
+    wake_parts: Sequence[tuple[str, tuple[int, int]]] = (),
 ) -> Capture:
     """Open the inputs of `setup` on the session's device, then play `signal`,
     (frames, channels), through the pre-check (`PlaybackSession.play_checked`),
@@ -325,7 +326,8 @@ def play_and_capture(
     bound stops playback and raises `LevelFault` with the reading and the bound.
     A setup without the UMIK-1, or a drive the guard does not admit, raises
     `GuardRefused` before anything opens. `span` is the take's own drive within
-    `signal` when a wake step plays before it (`wake`, `LevelGuard.watch`).
+    `signal` when a wake step plays before it, and `wake_parts` the wake step's parts
+    by speakers (`wake.WakeSection.guard_parts`, `LevelGuard.watch`).
 
     With an `awake` watch (`wake.AwakeWatch`) and a guard, each block of the UMIK-1
     is also handed to it; a speaker that did not wake stops playback and raises
@@ -342,7 +344,9 @@ def play_and_capture(
             raise GuardRefused(
                 f"capture setup {setup.name!r} has no UMIK-1 input for the level guard"
             )
-        watch = guard.watch(signal, device.sample_rate, role=guarded[0], span=span)
+        watch = guard.watch(
+            signal, device.sample_rate, role=guarded[0], span=span, wake_parts=wake_parts
+        )
     settings = open_capture(device, setup)
     roles = setup.roles
     identities = {item.identity.role: item.identity for item in settings}
@@ -613,6 +617,7 @@ def record_take(
                 guard=guard,
                 span=span,
                 awake=awake,
+                wake_parts=wake.guard_parts if awake is not None else (),
             )
         except PlaybackRefused as error:
             raise TakeFailed(

@@ -343,6 +343,49 @@ def test_a_take_the_manifest_does_not_list_is_refused(folders, checked):
         read(folders, "no-such-take")
 
 
+def test_a_take_listed_without_a_drive_and_markers_is_refused(folders, checked, tmp_path):
+    manifest = tmp_path / "takes.toml"
+    manifest.write_text(
+        folders[1].read_text() + '[[take]]\nid = "short"\nposition = "T0"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="is not a long take"):
+        load_accepted_stretches("short", results_folder=folders[2], manifest=manifest)
+
+
+def test_a_drive_with_no_playback_start_frame_yields_nothing_with_the_reason(
+    folders, checked, tmp_path
+):
+    text = folders[1].read_text()
+    listed = '"clock" = "AudioBox iTwo", "start_frame" = 0, '
+    assert text.count(listed) == 1
+    manifest = tmp_path / "takes.toml"
+    manifest.write_text(text.replace(listed, '"clock" = "AudioBox iTwo", '), encoding="utf-8")
+    accepted = load_accepted_stretches("gradual", results_folder=folders[2], manifest=manifest)
+    assert accepted.stretches == ()
+    assert "unreadable" in accepted.reason and "start_frame" in accepted.reason
+
+
+def test_a_span_that_ends_where_it_starts_yields_nothing_with_the_reason(
+    folders, checked, tmp_path
+):
+    """The first span is made to run from marker01's sweep start to marker01's, so
+    both its frames agree with the manifest's playback table and the check that
+    it ends after it starts is the one that refuses it."""
+
+    def empty_span(text):
+        record = json.loads(text)
+        first, second = record["usable_spans"][:2]
+        first["start"] = first["end"] = second["start"]
+        first["start_frame"] = first["end_frame"] = second["start_frame"]
+        return json.dumps(record)
+
+    results = edited(folders, tmp_path, "gradual", empty_span)
+    accepted = read(folders, "gradual", results=results)
+    assert accepted.stretches == ()
+    assert "unreadable" in accepted.reason and "before it starts" in accepted.reason
+
+
 def test_the_package_root_loads_no_audio_device():
     code = (
         "import sys, speaker_correction; "
@@ -351,3 +394,4 @@ def test_the_package_root_loads_no_audio_device():
         "assert 'sounddevice' not in sys.modules"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+

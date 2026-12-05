@@ -4,7 +4,9 @@ import importlib.metadata
 
 from speaker_correction.loss import effort_penalty, erb_weighting, waveform_error
 from speaker_correction.simulation import (
+    LinearFilters,
     SpeakerDistortion,
+    apply_linear,
     fit_linear,
     generate_room,
     held_out_error,
@@ -14,7 +16,9 @@ from speaker_correction.simulation import (
 from speaker_correction.weighting import iso226_weighting
 
 __all__ = [
+    "LinearFilters",
     "SpeakerDistortion",
+    "apply_linear",
     "effort_penalty",
     "erb_weighting",
     "fit_linear",

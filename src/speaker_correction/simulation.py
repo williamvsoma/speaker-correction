@@ -8,8 +8,18 @@ its nonlinear contribution. The corrector is one causal FIR filter, fitted by re
 least squares (P-05) so that the mic signal approaches the target: the input
 delayed by the travel time plus the lookahead (P-33, with one speaker and the
 calibration constant at 1). Nothing here plays or records.
+
+In stereo (D-14, D-17) two independent simulated speakers, each with its own
+drive, distortion and room impulse response, sum at the one mic. The linear
+corrector is four FIR filters (`LinearFilters`): left to left, right to right,
+left to right and right to left. `apply_linear` turns the two input channels
+into the two speaker drives, and the target is each channel delayed by its own
+travel time plus the common lookahead, summed (P-33). `simulate_room`,
+`target`, `fit_linear` and `held_out_error` take a pair of rooms, left then
+right, for two speakers and one room for one speaker.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy
@@ -23,9 +33,9 @@ from speaker_correction.loss import (
     Weighting,
     check_effort_lambda,
     error_bank,
+    error_filter,
     split_into_bands,
     waveform_error,
-    weight,
 )
 
 SAMPLE_RATE = 48_000
@@ -73,6 +83,79 @@ def no_correction(lookahead: int = 0) -> LinearCorrector:
     taps = numpy.zeros(lookahead + 1)
     taps[lookahead] = 1.0
     return LinearCorrector(taps=taps, lookahead=lookahead)
+
+
+@dataclass(frozen=True)
+class LinearFilters:
+    """The stereo linear corrector: four causal FIR filters (D-14). The first
+    channel named is the input's, the second the speaker's: `left_to_right`
+    carries the left input to the right speaker's drive. They share one
+    `lookahead`, in samples: the target is delayed by that much (P-33)."""
+
+    left_to_left: numpy.ndarray
+    right_to_right: numpy.ndarray
+    left_to_right: numpy.ndarray
+    right_to_left: numpy.ndarray
+    lookahead: int
+
+    def __post_init__(self) -> None:
+        for name in PATHS:
+            taps = numpy.asarray(getattr(self, name), dtype=numpy.float64)
+            if taps.ndim != 1 or taps.size == 0 or not numpy.all(numpy.isfinite(taps)):
+                raise ValueError(f"{name} must be a non-empty list of finite taps")
+            object.__setattr__(self, name, taps)
+
+
+PATHS = ("left_to_left", "right_to_right", "left_to_right", "right_to_left")
+"""The four signal paths of `LinearFilters`, in the order the fit solves them."""
+
+
+def apply_linear(x: numpy.ndarray, filters: LinearFilters) -> numpy.ndarray:
+    """The two speaker drives (left, right) for the two input channels `x`
+    (2, frames), each cut to the input's length:
+
+        left drive  = left_to_left * left input + right_to_left * right input
+        right drive = right_to_right * right input + left_to_right * left input
+    """
+    left, right = _two_channels(x, "the input")
+    frames = left.size
+
+    def path(signal: numpy.ndarray, taps: numpy.ndarray) -> numpy.ndarray:
+        return scipy.signal.fftconvolve(signal, taps)[:frames]
+
+    return numpy.stack(
+        [
+            path(left, filters.left_to_left) + path(right, filters.right_to_left),
+            path(right, filters.right_to_right) + path(left, filters.left_to_right),
+        ]
+    )
+
+
+def no_stereo_correction(lookahead: int = 0) -> LinearFilters:
+    """Each channel passed to its own speaker, delayed by the lookahead, and
+    nothing across: scored against the same target as filters with that lookahead."""
+    through = no_correction(lookahead).taps
+    nothing = numpy.zeros(1)
+    return LinearFilters(through, through, nothing, nothing, lookahead)
+
+
+def _two_channels(x: numpy.ndarray, what: str) -> numpy.ndarray:
+    x = numpy.asarray(x, dtype=numpy.float64)
+    if x.ndim != 2 or x.shape[0] != 2:
+        raise ValueError(f"{what} must hold two channels (2, frames), not shape {x.shape}")
+    return x
+
+
+def _two_rooms(rooms: Sequence[Room]) -> tuple[Room, Room]:
+    rooms = tuple(rooms)
+    if len(rooms) != 2 or not all(isinstance(room, Room) for room in rooms):
+        raise ValueError("give two rooms, the left speaker's then the right's")
+    if rooms[0].sample_rate != rooms[1].sample_rate:
+        raise ValueError(
+            f"the two rooms' sample rates differ: "
+            f"{rooms[0].sample_rate} and {rooms[1].sample_rate} Hz"
+        )
+    return rooms[0], rooms[1]
 
 
 def generate_room(
@@ -141,18 +224,40 @@ class SpeakerDistortion:
 
 
 def simulate_room(
-    u: numpy.ndarray, room: Room, speaker_distortion: SpeakerDistortion | None = None
+    u: numpy.ndarray,
+    room: Room | Sequence[Room],
+    speaker_distortion: SpeakerDistortion | Sequence[SpeakerDistortion | None] | None = None,
 ) -> numpy.ndarray:
     """The simulated mic signal for the drive `u`: the speaker's distortion, then
     the linear room (P-03's order: driver model, then room impulse response).
 
     It is the linear contribution, `room.play(u)`, plus `simulated_distortion`.
     Without `speaker_distortion` the speaker is linear.
+
+    For two speakers, `u` is the two drives (2, frames), `room` the left and
+    right speakers' rooms and `speaker_distortion` one distortion (or None) per
+    speaker. Each speaker is simulated on its own, and the mic signal is the sum
+    of the two: the room is linear and the speakers are independent.
     """
-    u = numpy.asarray(u, dtype=numpy.float64)
-    if speaker_distortion is None:
-        return room.play(u)
-    return room.play(u + speaker_distortion.nonlinear(u))
+    if isinstance(room, Room):
+        u = numpy.asarray(u, dtype=numpy.float64)
+        if speaker_distortion is None:
+            return room.play(u)
+        if not isinstance(speaker_distortion, SpeakerDistortion):
+            raise ValueError("one speaker takes one distortion")
+        return room.play(u + speaker_distortion.nonlinear(u))
+    rooms = _two_rooms(room)
+    drives = _two_channels(u, "the drive")
+    if isinstance(speaker_distortion, SpeakerDistortion):
+        raise ValueError("give two distortions (or None), one per speaker")
+    distortions = (None, None) if speaker_distortion is None else tuple(speaker_distortion)
+    if len(distortions) != 2:
+        raise ValueError("give two distortions (or None), one per speaker")
+    left, right = (
+        simulate_room(drive, own_room, distortion)
+        for drive, own_room, distortion in zip(drives, rooms, distortions, strict=True)
+    )
+    return left + right
 
 
 def simulated_distortion(
@@ -172,8 +277,22 @@ def generate_input(seed: int, frames: int, rms: float = 0.1) -> numpy.ndarray:
     return numpy.random.default_rng(seed).normal(scale=rms, size=frames)
 
 
-def target(room: Room, signal: numpy.ndarray, lookahead: int) -> numpy.ndarray:
-    """The input delayed by the room's travel time plus the lookahead."""
+def generate_stereo_input(seed: int, frames: int, rms: float = 0.1) -> numpy.ndarray:
+    """Two independent channels of white noise (2, frames) from one seed. Left
+    and right are uncorrelated, so a fit can tell the two inputs' paths apart (D-32)."""
+    return numpy.random.default_rng(seed).normal(scale=rms, size=(2, frames))
+
+
+def target(room: Room | Sequence[Room], signal: numpy.ndarray, lookahead: int) -> numpy.ndarray:
+    """The input delayed by the room's travel time plus the lookahead.
+
+    For two rooms and two channels (2, frames): each channel delayed by its own
+    speaker's travel time plus the common lookahead, then summed, since the one
+    mic hears both speakers (P-33, with the calibration constant at 1)."""
+    if not isinstance(room, Room):
+        rooms = _two_rooms(room)
+        left, right = _two_channels(signal, "the input")
+        return target(rooms[0], left, lookahead) + target(rooms[1], right, lookahead)
     signal = numpy.asarray(signal, dtype=numpy.float64)
     delay = room.travel_delay + lookahead
     delayed = numpy.zeros_like(signal)
@@ -184,15 +303,16 @@ def target(room: Room, signal: numpy.ndarray, lookahead: int) -> numpy.ndarray:
 
 def _check_target_reaches(room: Room, signal: numpy.ndarray, lookahead: int) -> None:
     delay = room.travel_delay + lookahead
-    if signal.size <= delay:
+    frames = signal.shape[-1]
+    if frames <= delay:
         raise ValueError(
-            f"a signal of {signal.size} samples is not longer than the target's delay "
+            f"a signal of {frames} samples is not longer than the target's delay "
             f"({room.travel_delay} travel + {lookahead} lookahead), so the target is all zeros"
         )
 
 
 def fit_linear(
-    room: Room,
+    room: Room | Sequence[Room],
     signal: numpy.ndarray,
     taps: int = 4096,
     lookahead: int = 2048,
@@ -200,7 +320,7 @@ def fit_linear(
     weighting: Weighting = "none",
     effort_lambda: float = 0.0,
     effort_filter: Weighting = "none",
-) -> LinearCorrector:
+) -> "LinearCorrector | LinearFilters":
     """Fit a FIR corrector by regularised least squares on one input.
 
     It minimises the same `waveform_error` that `held_out_error` scores, over the
@@ -219,36 +339,84 @@ def fit_linear(
     `waveform_error` plus `effort_penalty` of the drive, the corrector's output
     sent to the simulated speaker, through `effort_filter`. Both terms average
     over the same samples. At 0 (the default) nothing is charged for drive.
+
+    Given two rooms (the left speaker's, then the right's) and two input channels
+    (2, frames), it fits the four filters of `LinearFilters` together, `taps`
+    each, against the stereo `target`. The mic signal is linear in the four
+    filters: each path's input through its speaker's room, summed. The effort
+    penalty averages over both drives, as `effort_penalty` does over speakers,
+    and the regularisation is relative to the mean weighted mic energy of the
+    four paths. One mic hears each input's two paths only as their sum, so the
+    error alone leaves the split between them open; the regularisation, which
+    must be above 0, picks the split that uses the least filter energy.
     """
     effort_lambda = check_effort_lambda(effort_lambda)
     if not 0 <= lookahead < taps:
         raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
-    signal = numpy.asarray(signal, dtype=numpy.float64)
-    if signal.size < taps:
+    stereo = not isinstance(room, Room)
+    if stereo:
+        rooms = _two_rooms(room)
+        signal = _two_channels(signal, "a stereo fitting signal")
+        if not regularisation > 0:
+            raise ValueError(
+                "the four filters need a regularisation above 0: one mic leaves "
+                "the split between each input's two paths open"
+            )
+    else:
+        rooms = (room,)
+        signal = numpy.asarray(signal, dtype=numpy.float64)
+    frames = signal.shape[-1]
+    if frames < taps:
         raise ValueError(
-            f"a fitting signal of {signal.size} samples is shorter than the filter ({taps} taps)"
+            f"a fitting signal of {frames} samples is shorter than the filter ({taps} taps)"
         )
-    _check_target_reaches(room, signal, lookahead)
-    _check_sample_rate(room, weighting)
+    for own_room in rooms:
+        _check_target_reaches(own_room, signal, lookahead)
+    _check_sample_rate(rooms[0], weighting)
     wanted = target(room, signal, lookahead)
     filters, gains = error_bank(weighting, wanted)
     active = gains > 0
-    # The drive is the corrector applied to the input, so its effort-filtered
-    # samples are the taps applied to the effort-filtered input.
     try:
-        charged_input = weight(signal, effort_filter)
+        error_filter(effort_filter)
     except ValueError as problem:
         raise ValueError(f"effort filter: {problem}") from None
+    if stereo:
+        inputs = signal
+        # In the order of PATHS: which input each filter takes, and the speaker
+        # whose room carries it to the mic.
+        feeds = numpy.array([0, 1, 0, 1])
+        speakers = (rooms[0], rooms[1], rooms[1], rooms[0])
+        # The left drive is fed by left to left and right to left, the right
+        # drive by the other two.
+        drives = numpy.array([[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 0.0]])
+    else:
+        inputs = signal[None, :]
+        feeds = numpy.array([0])
+        speakers = (room,)
+        drives = numpy.ones((1, 1))
+    # Each term's response from each filter's output to what it scores: the room
+    # then an error filter, or the effort filter into the drives that filter feeds.
+    scored = [
+        [scipy.signal.fftconvolve(band, speaker.impulse_response) for speaker in speakers]
+        for band in filters[active]
+    ]
+    responses = _stack_padded(scored)
+    response_gains = gains[active]
+    targets = split_into_bands(wanted, filters[active])
+    if effort_lambda > 0:
+        effort_taps = error_filter(effort_filter)
+        charged = drives[:, :, None] * effort_taps
+        responses = _stack_padded([*responses, *charged])
+        response_gains = numpy.concatenate(
+            [response_gains, numpy.full(len(drives), effort_lambda / (len(drives) * frames))]
+        )
+        targets = numpy.concatenate([targets, numpy.zeros((len(drives), frames))])
     coefficients = _solve_valid_least_squares(
-        split_into_bands(room.play(signal), filters[active]),
-        split_into_bands(wanted, filters[active]),
-        gains[active],
-        taps,
-        regularisation,
-        effort_lambda / signal.size,
-        charged_input,
+        responses, response_gains, inputs, feeds, targets, len(scored), taps, regularisation
     )
-    return LinearCorrector(taps=coefficients, lookahead=lookahead)
+    if stereo:
+        return LinearFilters(*coefficients, lookahead=lookahead)
+    return LinearCorrector(taps=coefficients[0], lookahead=lookahead)
 
 
 def _check_sample_rate(room: Room, weighting: Weighting) -> None:
@@ -259,67 +427,115 @@ def _check_sample_rate(room: Room, weighting: Weighting) -> None:
         )
 
 
+def _stack_padded(responses) -> numpy.ndarray:
+    """Stack equal-shaped lists of impulse responses, zero-padded to the longest."""
+    rows = [[numpy.asarray(r, dtype=numpy.float64) for r in row] for row in responses]
+    length = max(r.size for row in rows for r in row)
+    stacked = numpy.zeros((len(rows), len(rows[0]), length))
+    for t, row in enumerate(rows):
+        for p, response in enumerate(row):
+            stacked[t, p, : response.size] = response
+    return stacked
+
+
 def _solve_valid_least_squares(
-    recorded: numpy.ndarray,
-    wanted: numpy.ndarray,
+    responses: numpy.ndarray,
     gains: numpy.ndarray,
+    inputs: numpy.ndarray,
+    feeds: numpy.ndarray,
+    targets: numpy.ndarray,
+    scored: int,
     taps: int,
     regularisation: float,
-    effort_weight: float,
-    charged_input: numpy.ndarray,
 ) -> numpy.ndarray:
-    """Solve (sum_b g_b X_b^T X_b + effort_weight * U^T U + regularisation * E * I) w
-    = sum_b g_b X_b^T wanted_b, where X_b is the convolution matrix of
-    `recorded[b]` (the mic signal through error filter b) cut to its length (the
-    samples the error scores), g_b the filter's gain, U the convolution matrix of
-    `charged_input` (the effort-filtered input) cut to its length (the samples
-    the effort penalty averages over) and E = sum_b g_b |recorded[b]|² the
-    weighted mic energy. With `effort_weight` the effort λ over the number of
-    samples, this is the gradient of waveform error plus effort penalty.
+    """Solve for P filters w_p of `taps` taps each, all at once:
 
-    No X_b or U is formed: conjugate gradients apply them by FFT, with each
-    transform computed once, so memory stays O(bands × (taps + signal length)).
-    The Toeplitz normal equations of the full convolutions, which also count the
-    corrector's taps - 1 tail rows past the signal's end, are the preconditioner.
+        (sum_t g_t X_t^T X_t + regularisation * E * I) w = sum_t g_t X_t^T targets_t
+
+    Filter p takes the input `inputs[feeds[p]]`. In term t its output reaches
+    what is scored through `responses[t, p]`: a room then an error filter, or the
+    effort filter into a drive (zero where p does not feed it). X_t = [X_t1 ...
+    X_tP] holds side by side the convolution matrices of each filter's input
+    through its response, cut to the signal's length: the samples the error and
+    the effort penalty count. g_t is the term's gain and `targets[t]` its target
+    (zero for a drive). The first `scored` terms are the error filters; E = mean_p
+    sum_(t < scored) g_t |X_tp|², the weighted mic energy (of the one path, for one
+    filter). With the gains of `loss.error_bank` and the effort λ over the drive
+    samples counted, this is the gradient of waveform error plus effort penalty.
+    Gives the filters (P, taps).
+
+    No X_t is formed: conjugate gradients apply them by FFT, with each transform
+    computed once, so memory stays O(terms × P × (taps + signal length)). The
+    preconditioner comes from the (block) Toeplitz normal equations of the full
+    convolutions, which also count the corrector's taps - 1 tail rows past the
+    signal's end: for one filter their exact inverse, for several the inverse of
+    T. Chan's block circulant approximation.
+
+    With several filters and one mic the system is ill-conditioned: the error
+    sees each input's filters only through their sum at the mic, and the small
+    regularisation alone picks the split, so convergence takes thousands of
+    iterations where one filter takes tens.
     """
-    frames = recorded.shape[-1]
-    # Long enough that no product below wraps around: the mic signal's frames
-    # plus the corrector's taps.
+    filters = feeds.size
+    frames = inputs.shape[-1]
+    regressors = scipy.signal.fftconvolve(inputs[feeds][None, :, :], responses, axes=-1)
+    regressors = regressors[..., :frames]
+    energy = numpy.sum(regressors[:scored] ** 2, axis=-1)
+    damping = regularisation * float(numpy.mean(gains[:scored] @ energy))
+    # Long enough that no product below wraps around: the frames plus the taps.
     size = scipy.fft.next_fast_len(frames + taps, real=True)
-    spectra = scipy.fft.rfft(recorded, size, axis=-1)
-    weighted_conjugates = gains[:, None] * numpy.conj(spectra)
-    charged = effort_weight > 0.0
-    charged_spectrum = scipy.fft.rfft(charged_input, size) if charged else None
+    spectra = scipy.fft.rfft(regressors, size, axis=-1)
+    weighted_conjugates = gains[:, None, None] * numpy.conj(spectra)
 
-    def correlate_back(band_spectra: numpy.ndarray) -> numpy.ndarray:
-        """sum_b g_b X_b^T v_b, from the spectra of v_b: lags 0 to taps - 1."""
-        summed = numpy.sum(weighted_conjugates * band_spectra, axis=0)
-        return scipy.fft.irfft(summed, size)[:taps]
+    def correlate_back(term_spectra: numpy.ndarray) -> numpy.ndarray:
+        """sum_t g_t X_tp^T v_t for each filter p, from the spectra of v_t: lags 0
+        to taps - 1."""
+        summed = numpy.einsum("tpf,tf->pf", weighted_conjugates, term_spectra)
+        return scipy.fft.irfft(summed, size, axis=-1)[:, :taps]
 
-    autocorrelation = correlate_back(spectra)
-    damping = regularisation * autocorrelation[0]
+    def normal(flat: numpy.ndarray) -> numpy.ndarray:
+        coefficients = flat.reshape(filters, taps)
+        coefficient_spectra = scipy.fft.rfft(coefficients, size, axis=-1)
+        mic = scipy.fft.irfft(numpy.einsum("tpf,pf->tf", spectra, coefficient_spectra), size)
+        back = correlate_back(scipy.fft.rfft(mic[:, :frames], size, axis=-1))
+        return (back + damping * coefficients).ravel()
 
-    def normal(coefficients: numpy.ndarray) -> numpy.ndarray:
-        coefficient_spectrum = scipy.fft.rfft(coefficients, size)
-        mic = scipy.fft.irfft(spectra * coefficient_spectrum, size, axis=-1)
-        product = correlate_back(scipy.fft.rfft(mic[:, :frames], size, axis=-1)) + (
-            damping * coefficients
-        )
-        if charged:
-            drive = scipy.fft.irfft(charged_spectrum * coefficient_spectrum, size)[:frames]
-            back = numpy.conj(charged_spectrum) * scipy.fft.rfft(drive, size)
-            product += effort_weight * scipy.fft.irfft(back, size)[:taps]
-        return product
+    right_hand_side = correlate_back(scipy.fft.rfft(targets, size, axis=-1)).ravel()
+    # cross[p, q, k] = sum_t g_t sum_n X_tp[n] X_tq[n + k]: the normal equations
+    # of the full convolutions at lag k (lag -k at size - k).
+    cross = scipy.fft.irfft(
+        numpy.einsum("tpf,tqf->pqf", weighted_conjugates, spectra), size, axis=-1
+    )
+    if filters == 1:
+        column = cross[0, 0, :taps].copy()
+        column[0] += damping
+        precondition = _toeplitz_inverse(column)
+    else:
+        precondition = _block_circulant_inverse(cross, taps, damping)
 
-    right_hand_side = correlate_back(scipy.fft.rfft(wanted, size, axis=-1))
-    preconditioner_column = autocorrelation.copy()
-    if charged:
-        charged_autocorrelation = scipy.fft.irfft(numpy.abs(charged_spectrum) ** 2, size)[:taps]
-        preconditioner_column += effort_weight * charged_autocorrelation
-    preconditioner_column[0] += damping
-    # Gohberg-Semencul: from the first column of the Toeplitz inverse, one
-    # Levinson solve, the inverse applies as triangular Toeplitz products by FFT.
-    first = scipy.linalg.solve_toeplitz(preconditioner_column, numpy.eye(1, taps)[0])
+    shape = (filters * taps, filters * taps)
+    operator = scipy.sparse.linalg.LinearOperator(shape, matvec=normal, dtype=float)
+    preconditioner = scipy.sparse.linalg.LinearOperator(shape, matvec=precondition, dtype=float)
+    coefficients, info = scipy.sparse.linalg.cg(
+        operator,
+        right_hand_side,
+        x0=precondition(right_hand_side),
+        rtol=1e-13,
+        atol=0.0,
+        maxiter=10 * filters * taps,
+        M=preconditioner,
+    )
+    if info != 0:
+        raise RuntimeError(f"the least-squares fit did not converge ({info} iterations)")
+    return coefficients.reshape(filters, taps)
+
+
+def _toeplitz_inverse(column: numpy.ndarray):
+    """The inverse of the symmetric Toeplitz matrix with first `column`, applied
+    by the Gohberg-Semencul formula: one Levinson solve for the first column of
+    the inverse, then triangular Toeplitz products by FFT."""
+    taps = column.size
+    first = scipy.linalg.solve_toeplitz(column, numpy.eye(1, taps)[0])
     shifted = numpy.concatenate(([0.0], first[:0:-1]))
 
     def lower(column: numpy.ndarray, v: numpy.ndarray) -> numpy.ndarray:
@@ -328,38 +544,61 @@ def _solve_valid_least_squares(
     def upper(column: numpy.ndarray, v: numpy.ndarray) -> numpy.ndarray:
         return scipy.signal.oaconvolve(column[::-1], v)[taps - 1 : 2 * taps - 1]
 
-    def toeplitz_inverse(v: numpy.ndarray) -> numpy.ndarray:
+    def apply(v: numpy.ndarray) -> numpy.ndarray:
         return (lower(first, upper(first, v)) - lower(shifted, upper(shifted, v))) / first[0]
 
-    operator = scipy.sparse.linalg.LinearOperator((taps, taps), matvec=normal, dtype=float)
-    preconditioner = scipy.sparse.linalg.LinearOperator(
-        (taps, taps), matvec=toeplitz_inverse, dtype=float
-    )
-    coefficients, info = scipy.sparse.linalg.cg(
-        operator,
-        right_hand_side,
-        x0=toeplitz_inverse(right_hand_side),
-        rtol=1e-13,
-        atol=0.0,
-        maxiter=10 * taps,
-        M=preconditioner,
-    )
-    if info != 0:
-        raise RuntimeError(f"the least-squares fit did not converge ({info} iterations)")
-    return coefficients
+    return apply
+
+
+def _block_circulant_inverse(cross: numpy.ndarray, taps: int, damping: float):
+    """The inverse of T. Chan's block circulant approximation to the block
+    Toeplitz matrix whose block (p, q) holds `cross[p, q]` at lag i - j (lag -k
+    at the end), with `damping` added on the diagonal. Each block's circulant
+    has the first column ((taps - k) t_k + k t_(k - taps)) / taps: the blocks'
+    spectra smoothed over 1 / taps. They make one Hermitian P × P matrix per
+    frequency, positive definite with the damping, each inverted once."""
+    filters, _, size = cross.shape
+    lags = numpy.arange(taps)
+    ahead = cross[:, :, lags]
+    behind = cross[:, :, (size - (taps - lags)) % size]
+    column = ((taps - lags) * ahead + lags * behind) / taps
+    blocks = numpy.moveaxis(numpy.fft.fft(column, axis=-1), -1, 0)
+    inverse = numpy.linalg.inv(blocks + damping * numpy.eye(filters))
+
+    def apply(flat: numpy.ndarray) -> numpy.ndarray:
+        spectra = numpy.fft.fft(flat.reshape(filters, taps), axis=-1)
+        solved = numpy.einsum("fpq,qf->pf", inverse, spectra)
+        return numpy.fft.ifft(solved, axis=-1).real.ravel()
+
+    return apply
 
 
 def held_out_error(
-    room: Room,
-    corrector: LinearCorrector,
+    room: Room | Sequence[Room],
+    corrector: "LinearCorrector | LinearFilters",
     signal: numpy.ndarray,
     weighting: Weighting = "none",
 ) -> float:
     """The `waveform_error` of the corrected mic signal against the target, on an
     input that was not used to fit the corrector. With `weighting="none"` it is
-    the mean squared sample error."""
-    signal = numpy.asarray(signal, dtype=numpy.float64)
-    _check_target_reaches(room, signal, corrector.lookahead)
-    _check_sample_rate(room, weighting)
-    recorded = room.play(corrector.apply(signal))
+    the mean squared sample error.
+
+    For two rooms, `corrector` is the four `LinearFilters` and `signal` two
+    channels (2, frames); the mic signal sums the two linear speakers."""
+    if isinstance(room, Room):
+        if not isinstance(corrector, LinearCorrector):
+            raise ValueError("one room takes one LinearCorrector")
+        rooms: tuple[Room, ...] = (room,)
+        signal = numpy.asarray(signal, dtype=numpy.float64)
+        drive = corrector.apply(signal)
+    else:
+        if not isinstance(corrector, LinearFilters):
+            raise ValueError("two rooms take the four LinearFilters")
+        rooms = _two_rooms(room)
+        signal = _two_channels(signal, "a stereo held-out signal")
+        drive = apply_linear(signal, corrector)
+    for own_room in rooms:
+        _check_target_reaches(own_room, signal, corrector.lookahead)
+    _check_sample_rate(rooms[0], weighting)
+    recorded = simulate_room(drive, room)
     return waveform_error(recorded, target(room, signal, corrector.lookahead), weighting)

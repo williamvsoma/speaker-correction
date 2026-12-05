@@ -1,8 +1,10 @@
-"""A simulated room, a linear corrector fitted to it, and the error on held-out
-input: the thin end-to-end slice of ADR 0001 (P-09).
+"""A simulated speaker and room, a linear corrector fitted to it, and the error
+on held-out input: the thin end-to-end slice of ADR 0001 (P-09).
 
 The room is purely linear (P-37): one impulse response from the signal sent to
-the DAC to the mic. The corrector is one causal FIR filter, fitted by regularised
+the DAC to the mic. The speaker may add distortion with known parameters before
+the room (H1); `simulate_room` gives the mic signal and `simulated_distortion`
+its nonlinear contribution. The corrector is one causal FIR filter, fitted by regularised
 least squares (P-05) so that the mic signal approaches the target: the input
 delayed by the travel time plus the lookahead (P-33, with one speaker and the
 calibration constant at 1). Nothing here plays or records.
@@ -61,7 +63,7 @@ def no_correction(lookahead: int = 0) -> LinearCorrector:
     return LinearCorrector(taps=taps, lookahead=lookahead)
 
 
-def simulate_room(
+def generate_room(
     seed: int,
     sample_rate: int = SAMPLE_RATE,
     length_s: float = 0.1,
@@ -92,6 +94,64 @@ def simulate_room(
     mode = 0.02 * numpy.sin(2 * numpy.pi * mode_hz * after) * numpy.exp(-after / decay_s)
     response[travel_delay:] += mode
     return Room(impulse_response=response, travel_delay=travel_delay, sample_rate=sample_rate)
+
+
+@dataclass(frozen=True)
+class SpeakerDistortion:
+    """The simulated speaker's distortion: known parameters, kept as ground truth.
+
+    The drive `u` sent to the DAC leaves the speaker as
+
+        u + coefficients[0]·u² + coefficients[1]·u³ + ...
+
+    a memoryless polynomial, so the distortion depends on level (H1): at twice
+    the drive, the term in u^k is 2^k times as large. A tone at amplitude A gets
+    harmonics (an a2 of `coefficients[0]` puts a2·A²/2 at twice its frequency),
+    and two tones get intermodulation at their sum and difference. No
+    coefficients is a linear speaker.
+    """
+
+    coefficients: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        coefficients = tuple(float(c) for c in self.coefficients)
+        if not all(numpy.isfinite(coefficients)):
+            raise ValueError(f"the distortion coefficients must be finite: {coefficients}")
+        object.__setattr__(self, "coefficients", coefficients)
+
+    def nonlinear(self, drive: numpy.ndarray) -> numpy.ndarray:
+        """What the speaker adds to `drive`, before the room."""
+        drive = numpy.asarray(drive, dtype=numpy.float64)
+        added = numpy.zeros_like(drive)
+        for power, coefficient in enumerate(self.coefficients, start=2):
+            added += coefficient * drive**power
+        return added
+
+
+def simulate_room(
+    u: numpy.ndarray, room: Room, speaker_distortion: SpeakerDistortion | None = None
+) -> numpy.ndarray:
+    """The simulated mic signal for the drive `u`: the speaker's distortion, then
+    the linear room (P-03's order: driver model, then room impulse response).
+
+    It is the linear contribution, `room.play(u)`, plus `simulated_distortion`.
+    Without `speaker_distortion` the speaker is linear.
+    """
+    u = numpy.asarray(u, dtype=numpy.float64)
+    if speaker_distortion is None:
+        return room.play(u)
+    return room.play(u + speaker_distortion.nonlinear(u))
+
+
+def simulated_distortion(
+    u: numpy.ndarray, room: Room, speaker_distortion: SpeakerDistortion
+) -> numpy.ndarray:
+    """The nonlinear contribution at the mic for the drive `u`: what the
+    speaker's distortion adds, carried through the linear room. With the linear
+    contribution, `room.play(u)`, it sums to `simulate_room(u, room,
+    speaker_distortion)`. It is the ground truth a corrector's neural parts are
+    compared against."""
+    return room.play(speaker_distortion.nonlinear(u))
 
 
 def generate_input(seed: int, frames: int, rms: float = 0.1) -> numpy.ndarray:

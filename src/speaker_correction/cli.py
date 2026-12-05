@@ -35,8 +35,8 @@ from speaker_correction.simulation import (
     SAMPLE_RATE,
     fit_linear,
     generate_input,
+    generate_room,
     held_out_error,
-    simulate_room,
 )
 
 RESERVE_QUIET = "reserve-quiet"
@@ -46,7 +46,7 @@ RELEASE_QUIET = "release-quiet"
 def simulate(seed: int, seconds: float, sample_rate: int) -> float:
     """Fit a linear corrector to a simulated room on one generated input and return
     its error on another (ADR 0001, P-09)."""
-    room = simulate_room(seed=seed, sample_rate=sample_rate)
+    room = generate_room(seed=seed, sample_rate=sample_rate)
     frames = round(seconds * sample_rate)
     corrector = fit_linear(room, generate_input(seed=seed + 1, frames=frames))
     return held_out_error(room, corrector, generate_input(seed=seed + 2, frames=frames))

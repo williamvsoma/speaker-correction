@@ -101,7 +101,12 @@ def _fitted_gain(g: float, effort_lambda: float) -> float:
     room = _one_frequency_room(g)
     signal = generate_input(seed=2, frames=2_000)
     corrector = fit_linear(
-        room, signal, taps=16, lookahead=4, regularisation=0.0, effort_lambda=effort_lambda
+        room,
+        signal,
+        lookback_ms=11 / 48,
+        lookahead=4,
+        linear_regularization=0.0,
+        effort_lambda=effort_lambda,
     )
     others = numpy.delete(corrector.taps, corrector.lookahead)
     assert numpy.abs(others).max() < TOLERANCE * abs(corrector.taps[corrector.lookahead])
@@ -148,7 +153,12 @@ def test_across_a_null_the_corrector_follows_the_one_frequency_prediction():
     room = _null_room()
     signal = generate_input(seed=3, frames=200_000)
     corrector = fit_linear(
-        room, signal, taps=256, lookahead=128, regularisation=0.0, effort_lambda=EFFORT_LAMBDA
+        room,
+        signal,
+        lookback_ms=127 / 48,
+        lookahead=128,
+        linear_regularization=0.0,
+        effort_lambda=EFFORT_LAMBDA,
     )
 
     bins = 1024
@@ -183,9 +193,9 @@ def test_the_fit_minimises_error_plus_effort_penalty(weighting, effort_filter):
     corrector = fit_linear(
         room,
         signal,
-        taps=12,
+        lookback_ms=8 / 48,
         lookahead=3,
-        regularisation=0.0,
+        linear_regularization=0.0,
         weighting=weighting,
         effort_lambda=effort_lambda,
         effort_filter=effort_filter,
@@ -224,9 +234,9 @@ def test_a_stricter_effort_filter_band_draws_less_drive_there():
         corrector = fit_linear(
             room,
             signal,
-            taps=256,
+            lookback_ms=127 / 48,
             lookahead=128,
-            regularisation=0.0,
+            linear_regularization=0.0,
             effort_lambda=EFFORT_LAMBDA,
             effort_filter=effort_filter,
         )
@@ -241,7 +251,9 @@ def test_the_penalty_trades_error_for_drive_energy():
     held_out = generate_input(seed=6, frames=20_000)
 
     def fit(effort_lambda: float) -> LinearCorrector:
-        return fit_linear(room, signal, taps=256, lookahead=128, effort_lambda=effort_lambda)
+        return fit_linear(
+            room, signal, lookback_ms=127 / 48, lookahead=128, effort_lambda=effort_lambda
+        )
 
     free, charged = fit(0.0), fit(EFFORT_LAMBDA)
 
@@ -257,7 +269,7 @@ def test_the_fit_refuses_a_negative_effort_lambda():
         fit_linear(
             _one_frequency_room(0.5),
             generate_input(seed=7, frames=64),
-            taps=8,
+            lookback_ms=5 / 48,
             lookahead=2,
             effort_lambda=-1.0,
         )

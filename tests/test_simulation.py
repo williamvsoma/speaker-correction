@@ -67,11 +67,11 @@ def test_no_correction_passes_the_input_through_at_the_lookahead():
     numpy.testing.assert_allclose(delayed[:3], 0, atol=1e-12)
 
 
-def test_the_fit_rejects_a_lookahead_the_filter_cannot_reach():
+def test_the_fit_rejects_a_negative_lookahead():
     room = small_room()
     with pytest.raises(ValueError, match="lookahead"):
         speaker_correction.fit_linear(
-            room, generate_input(seed=5, frames=4_800), taps=8, lookahead=8
+            room, generate_input(seed=5, frames=4_800), lookback_ms=1.0, lookahead=-1
         )
 
 
@@ -97,7 +97,7 @@ def test_the_fit_rejects_a_signal_shorter_than_the_filter():
     room = small_room()
     with pytest.raises(ValueError, match="filter"):
         speaker_correction.fit_linear(
-            room, generate_input(seed=5, frames=100), taps=200, lookahead=10
+            room, generate_input(seed=5, frames=100), lookback_ms=189 / 48, lookahead=10
         )
 
 
@@ -106,7 +106,7 @@ def test_the_fit_rejects_a_signal_too_short_for_the_target():
     frames = room.travel_delay + 10
     with pytest.raises(ValueError, match="target"):
         speaker_correction.fit_linear(
-            room, generate_input(seed=5, frames=frames), taps=16, lookahead=10
+            room, generate_input(seed=5, frames=frames), lookback_ms=5 / 48, lookahead=10
         )
 
 

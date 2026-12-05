@@ -12,7 +12,13 @@ and polynomial now and later candidates on the same contract:
 - `sample_rate`, which turns both into milliseconds;
 - `parameters`: how many trainable values it holds;
 - the measured compute, `seconds_per_pass`, with the `workload` it was
-  measured on and the `device` it ran on.
+  measured on and the `device` it ran on, and, when the profile comes from a
+  training run (`joint_training.train_corrector`), `seconds_per_training_step`:
+  the median time of that run's updates on the same workload.
+
+A run's profile is read on the run's own input, so its effective context is
+the receptive field the candidate had on that workload: a context longer than
+the input reaches only as far as the input does.
 
 The compute is wall-clock time and depends on the machine, so the record
 carries the device's description with it; it is a record, not a check.
@@ -69,6 +75,16 @@ class CandidateProfile:
     workload: Workload
     device: str
     seconds_per_pass: float
+    seconds_per_training_step: float | None = None
+    """The median wall-clock time of one training update (forward, backward
+    and optimiser step, the linear filters and gains included) on the
+    workload, measured during the run; None outside a run or with no update."""
+
+    @property
+    def receptive_field(self) -> int:
+        """How many samples, the present one included, a correction was
+        measured to depend on: `effective_context + 1`."""
+        return self.effective_context + 1
 
     @property
     def configured_context_ms(self) -> float | None:

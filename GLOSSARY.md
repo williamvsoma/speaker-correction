@@ -155,6 +155,10 @@ What a captured input is for in a take. The measurement mic records the room. Th
 
 Calibrating one mic by comparing it with a calibrated mic at the same spot.
 
+## Calibration file
+
+The UMIK-1's calibration file from miniDSP, one for each serial number and angle: how many dB the mic reads above a perfect mic at each frequency, with a sensitivity factor for absolute [SPL](#spl). The upright mic uses its 90° file (P-16). The level curve corrects relative level only; absolute SPL also needs the sensitivity.
+
 ## SPL
 
 Sound pressure level: how loud the sound is at a point, in decibels on an absolute scale.

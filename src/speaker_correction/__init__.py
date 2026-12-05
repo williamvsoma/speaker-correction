@@ -32,6 +32,7 @@ from speaker_correction.simulation import (
     simulate_room,
     simulated_distortion,
 )
+from speaker_correction.umik_calibration import read_umik_90_calibration
 from speaker_correction.weighting import iso226_weighting
 
 __all__ = [
@@ -53,6 +54,7 @@ __all__ = [
     "held_out_error_by_position",
     "iso226_weighting",
     "predict_mics",
+    "read_umik_90_calibration",
     "score_predictions",
     "select_linear_baseline",
     "simulate_room",

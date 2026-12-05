@@ -41,14 +41,32 @@ describe("readingOf", () => {
     const { runs } = readingOf({
       headRefOid: COMMIT,
       statusCheckRollup: [
-        checkRun("COMPLETED", "SKIPPED"),
-        checkRun("COMPLETED", "NEUTRAL"),
-        checkRun("COMPLETED", "CANCELLED"),
-        checkRun("COMPLETED", "TIMED_OUT"),
+        checkRun("COMPLETED", "SKIPPED", "one"),
+        checkRun("COMPLETED", "NEUTRAL", "two"),
+        checkRun("COMPLETED", "CANCELLED", "three"),
+        checkRun("COMPLETED", "TIMED_OUT", "four"),
       ],
     });
 
     expect(runs.map((r) => r.outcome)).toEqual(["passed", "passed", "running", "failed"]);
+  });
+
+  test("a cancelled run is left out when a newer run of the same check overtook it", () => {
+    const { runs } = readingOf({
+      headRefOid: COMMIT,
+      statusCheckRollup: [checkRun("COMPLETED", "CANCELLED"), checkRun("COMPLETED", "SUCCESS")],
+    });
+
+    expect(runs.map((r) => r.outcome)).toEqual(["passed"]);
+  });
+
+  test("a cancelled run stays when the only other runs of the check were cancelled too", () => {
+    const { runs } = readingOf({
+      headRefOid: COMMIT,
+      statusCheckRollup: [checkRun("COMPLETED", "CANCELLED"), checkRun("COMPLETED", "CANCELLED")],
+    });
+
+    expect(runs.map((r) => r.outcome)).toEqual(["running", "running"]);
   });
 });
 

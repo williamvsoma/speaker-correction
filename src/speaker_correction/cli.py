@@ -14,9 +14,15 @@ speaker-correction jobs run-one <name> --device <device>
     The job runner: run the pending experiment <name> with the command above
     and commit its result (ADR 0004, docs/agents/job-runner.md).
 
+speaker-correction jobs serve --device <device> [--interval <seconds>]
+    The job runner serving the queue: run the pending jobs one at a time,
+    bringing the checkout up to date with its tracked branch and pushing the
+    results between jobs, until stopped with Ctrl-C.
+
 speaker-correction jobs list
-    Every job declared by experiments/<name>/job.toml, in name order, with its
-    state: pending, complete, not queued or invalid. Exits 1 if any is invalid.
+    The job runner owning this checkout, if any, and every job declared by
+    experiments/<name>/job.toml, in name order, with its state: pending,
+    running, complete, failed, not queued or invalid. Exits 1 if any is invalid.
 
 speaker-correction simulate [--effort-lambda <λ>]
     Fit a linear corrector to a simulated room and print its held-out error.
@@ -25,20 +31,22 @@ speaker-correction simulate [--effort-lambda <λ>]
 """
 
 import argparse
+import signal
 import sys
 from pathlib import Path
 
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
-from speaker_correction.jobs import JobFailed, checkout_root, run_one
+from speaker_correction.jobs import JobFailed, checkout_root, run_one, serve
 from speaker_correction.queue import INVALID, declared_jobs
 from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
+from speaker_correction.runner import RunnerBusy, runner_status
 from speaker_correction.simulation import (
     SAMPLE_RATE,
     fit_linear,
     generate_input,
+    generate_room,
     held_out_error,
-    simulate_room,
 )
 
 RESERVE_QUIET = "reserve-quiet"
@@ -48,7 +56,7 @@ RELEASE_QUIET = "release-quiet"
 def simulate(seed: int, seconds: float, sample_rate: int, effort_lambda: float = 0.0) -> float:
     """Fit a linear corrector to a simulated room on one generated input and return
     its error on another (ADR 0001, P-09), charging `effort_lambda` for drive."""
-    room = simulate_room(seed=seed, sample_rate=sample_rate)
+    room = generate_room(seed=seed, sample_rate=sample_rate)
     frames = round(seconds * sample_rate)
     corrector = fit_linear(
         room, generate_input(seed=seed + 1, frames=frames), effort_lambda=effort_lambda
@@ -83,7 +91,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     run.add_argument("name")
     run.add_argument("--device", required=True, choices=DEVICES, help="cpu, cuda or mps")
-    job_commands.add_parser("list", help="list the declared jobs and their states")
+    serve_parser = job_commands.add_parser(
+        "serve", help="run the pending jobs one at a time until stopped"
+    )
+    serve_parser.add_argument("--device", required=True, choices=DEVICES, help="cpu, cuda or mps")
+    serve_parser.add_argument(
+        "--interval",
+        type=float,
+        default=60.0,
+        help="seconds between looks at the tracked branch while no job is pending (default 60)",
+    )
+    job_commands.add_parser("list", help="list the runner, the declared jobs and their states")
 
     simulate_parser = commands.add_parser(
         "simulate",
@@ -147,7 +165,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"result written: {result}")
         elif arguments.job_command == "list":
             return list_jobs(checkout_root(Path.cwd()))
+        elif arguments.job_command == "serve":
+            if not 0 < arguments.interval < float("inf"):
+                serve_parser.error(f"--interval must be positive, not {arguments.interval}")
+            _stop_on_terminate()
+            serve(arguments.device, root=checkout_root(Path.cwd()), interval=arguments.interval)
         else:
+            _stop_on_terminate()
             commit = run_one(arguments.name, arguments.device, root=root)
             print(f"result of {arguments.name} committed: {commit}")
     except (
@@ -156,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         DeviceUnavailable,
         QuietReserved,
         QuietRefused,
+        RunnerBusy,
     ) as error:
         print(f"speaker-correction: {error}", file=sys.stderr)
         return 1
@@ -174,13 +199,33 @@ def _root() -> Path:
         return Path.cwd()
 
 
+def _stop_on_terminate() -> None:
+    """A runner stopped by SIGTERM (kill, systemctl stop) stops as on Ctrl-C:
+    its experiment is stopped and nothing is collected or committed."""
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+
+
 def list_jobs(root: Path) -> int:
+    runner = runner_status(root)
+    if runner is None:
+        print("runner: none")
+    else:
+        doing = f"running {runner.job}" if runner.job else "between jobs"
+        print(
+            f"runner: jobs {runner.command} on {runner.device}, process {runner.pid}, "
+            f"since {runner.started_at}, {doing}"
+        )
     jobs = declared_jobs(root)
     if not jobs:
         print("no jobs declared: no experiments/<name>/job.toml")
     width = max((len(job.name) for job in jobs), default=0)
     for job in jobs:
-        line = f"{job.name:<{width}}  {job.state}"
+        state = "running" if runner is not None and runner.job == job.name else job.state
+        line = f"{job.name:<{width}}  {state}"
         print(f"{line}: {job.problem}" if job.problem else line)
     return 1 if any(job.state == INVALID for job in jobs) else 0
 

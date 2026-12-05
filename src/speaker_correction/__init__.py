@@ -3,13 +3,23 @@
 import importlib.metadata
 
 from speaker_correction.loss import effort_penalty, waveform_error
-from speaker_correction.simulation import fit_linear, held_out_error, simulate_room
+from speaker_correction.simulation import (
+    SpeakerDistortion,
+    fit_linear,
+    generate_room,
+    held_out_error,
+    simulate_room,
+    simulated_distortion,
+)
 
 __all__ = [
+    "SpeakerDistortion",
     "effort_penalty",
     "fit_linear",
+    "generate_room",
     "held_out_error",
     "simulate_room",
+    "simulated_distortion",
     "waveform_error",
 ]
 

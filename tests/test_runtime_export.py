@@ -11,7 +11,11 @@ import pytest
 
 from speaker_correction import cli
 from speaker_correction.alignment import align_speakers
-from speaker_correction.linear_baseline import BaselineSetting, TunedLinearBaseline
+from speaker_correction.linear_baseline import (
+    BaselineSetting,
+    LinearBaseline,
+    TunedLinearBaseline,
+)
 from speaker_correction.runtime_export import (
     FORMAT_VERSION,
     MANIFEST,
@@ -25,6 +29,7 @@ from speaker_correction.runtime_export import (
 )
 from speaker_correction.simulation import (
     PATHS,
+    LinearCorrector,
     LinearFilters,
     apply_linear,
     fit_linear,
@@ -168,6 +173,8 @@ def test_paths_of_different_lengths_keep_their_own_lengths(tmp_path):
         (lambda m, d: (d / "left_to_right.f64").write_bytes(b"\0" * 8), "sha256"),
         (lambda m, d: m["coefficients"].update(type="float32"), "float64"),
         (lambda m, d: m["timing"].update(lookahead=10_000), "lookahead"),
+        (lambda m, d: m.update(paths=list(PATHS)), "paths"),
+        (lambda m, d: m.update(timing=[1]), "timing"),
     ],
 )
 def test_a_changed_or_unknown_export_is_refused(fitted, tmp_path, tamper, reason):
@@ -178,6 +185,16 @@ def test_a_changed_or_unknown_export_is_refused(fitted, tmp_path, tamper, reason
 
     with pytest.raises(ExportRefused, match=reason):
         read_runtime_export(tmp_path)
+
+
+def test_the_alignment_reads_back_whatever_order_its_keys_are_in(fitted, tmp_path):
+    export_linear(fitted, tmp_path, configuration=CONFIGURATION)
+    manifest = json.loads((tmp_path / MANIFEST).read_text())
+    left, right = fitted.alignment
+    manifest["timing"]["alignment"] = {"right": right, "left": left}
+    (tmp_path / MANIFEST).write_text(json.dumps(manifest))
+
+    assert read_runtime_export(tmp_path).filters.alignment == fitted.alignment
 
 
 def test_filters_without_a_sample_rate_or_a_bad_configuration_are_refused(fitted, tmp_path):
@@ -211,6 +228,43 @@ def test_the_frozen_linear_baseline_hands_over_its_filters_and_setting(fitted, t
         "lookahead_ms": setting.lookahead_ms,
         "linear_smoothing": 0.5,
     }
+
+
+def _linear_baseline(corrector) -> LinearBaseline:
+    return LinearBaseline(
+        corrector=corrector,
+        lookback_ms=LOOKBACK / 48,
+        linear_smoothing=0.25,
+        lookahead_ms=LOOKAHEAD / 48,
+        validation_errors={(LOOKBACK / 48, 0.25): 0.1},
+    )
+
+
+def test_a_linear_baseline_hands_over_its_filters_and_setting(fitted, tmp_path):
+    export_linear_baseline(_linear_baseline(fitted), tmp_path, configuration={"seed": 9})
+
+    exported = read_runtime_export(tmp_path)
+    for name in PATHS:
+        assert numpy.array_equal(getattr(exported.filters, name), getattr(fitted, name)), name
+    assert exported.filters.lookahead == fitted.lookahead
+    assert exported.filters.alignment == fitted.alignment
+    assert exported.kind == "linear"
+    assert exported.residual is None
+    assert exported.configuration == {
+        "seed": 9,
+        "corrector": "linear-only baseline",
+        "lookback_ms": LOOKBACK / 48,
+        "lookahead_ms": LOOKAHEAD / 48,
+        "linear_smoothing": 0.25,
+    }
+
+
+def test_a_linear_baseline_of_one_path_is_refused(fitted, tmp_path):
+    single = LinearCorrector(fitted.left_to_left, lookahead=LOOKAHEAD, sample_rate=48_000)
+
+    with pytest.raises(ValueError, match="left_to_left, right_to_right, left_to_right"):
+        export_linear_baseline(_linear_baseline(single), tmp_path)
+    assert not list(tmp_path.iterdir())
 
 
 def test_the_chosen_corrector_hands_over_its_linear_paths_and_names_its_residual(fitted, tmp_path):

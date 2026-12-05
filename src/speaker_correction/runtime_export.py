@@ -140,7 +140,8 @@ def _export(
 ) -> list[Path]:
     if not isinstance(filters, LinearFilters):
         raise ValueError(
-            f"the runtime takes the four linear paths (LinearFilters), not {type(filters).__name__}"
+            f"the runtime takes the four linear paths ({', '.join(PATHS)}) as LinearFilters, "
+            f"not {type(filters).__name__}"
         )
     if filters.sample_rate is None:
         raise ValueError("the filters must carry the sample rate they were fitted at")
@@ -312,11 +313,9 @@ def read_runtime_export(folder: Path, *, residual_allowed: bool = False) -> Runt
         )
 
     paths = manifest.get("paths")
-    names = (
-        [p.get("name") if isinstance(p, dict) else p for p in paths]
-        if isinstance(paths, list)
-        else None
-    )
+    if not (isinstance(paths, list) and all(isinstance(path, dict) for path in paths)):
+        raise _refuse(folder, f"the paths must be a list of objects, not {paths!r}")
+    names = [path.get("name") for path in paths]
     if names != list(PATHS):
         raise _refuse(folder, f"the paths must be in the order {list(PATHS)}, not {names}")
     taps = {}
@@ -339,7 +338,9 @@ def read_runtime_export(folder: Path, *, residual_allowed: bool = False) -> Runt
             raise _refuse(folder, f"{path['file']} is not {path.get('taps')} float64 taps")
         taps[name] = numpy.frombuffer(raw, dtype="<f8").astype(numpy.float64)
 
-    timing = manifest.get("timing") or {}
+    timing = manifest.get("timing")
+    if not isinstance(timing, dict):
+        raise _refuse(folder, f"the timing must be an object, not {timing!r}")
     lookahead = timing.get("lookahead")
     longest = max(t.size for t in taps.values())
     if not (_whole(lookahead, 0) and lookahead < longest):
@@ -351,7 +352,7 @@ def read_runtime_export(folder: Path, *, residual_allowed: bool = False) -> Runt
     alignment = timing.get("alignment")
     if not (
         isinstance(alignment, dict)
-        and list(alignment) == list(CHANNELS)
+        and set(alignment) == set(CHANNELS)
         and all(_whole(alignment[c], 0) for c in CHANNELS)
     ):
         raise _refuse(

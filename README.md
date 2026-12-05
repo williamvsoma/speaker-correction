@@ -37,6 +37,7 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [03-architecture/measurement.md](03-architecture/measurement.md) | Rig, mic positions, stimuli, and the repeatability floor |
 | [03-architecture/runtime.md](03-architecture/runtime.md) | Latency, compute, hardware and safety |
 | [runtime/](runtime/) | The listening-time corrector's Rust workspace ([ADR 0002](docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md)): `core`, the arithmetic on samples, builds and tests anywhere with no audio device or macOS SDK. `install-rust.sh` installs the Rust that `rust-toolchain.toml` names |
+| [runtime/export-format.md](runtime/export-format.md) | The versioned format in which Python hands fitted filters to the Rust corrector, and how to write one (`uv run speaker-correction export-runtime`) |
 | [runtime/reference/linear/](runtime/reference/linear/README.md) | The Python system's output that the Rust linear filters are tested against, sample for sample, and how to regenerate it (`uv run speaker-correction runtime-reference`) |
 | [runtime/reference/timing/](runtime/reference/timing/README.md) | The same for the lookahead and the time alignment: cases with zero and positive lookahead and each speaker delayed in turn, the delay, startup and valid span each speaker's drive has, written by the same command |
 | [rig/measured.toml](rig/measured.toml) | Numbers measured on the rig, each committed by the issue that measures it ([ADR 0003](docs/adr/0003-who-does-what.md)) |

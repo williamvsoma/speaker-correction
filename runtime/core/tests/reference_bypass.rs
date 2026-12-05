@@ -8,7 +8,7 @@
 //! uncorrected signal for the output check (P-22). Generated samples only:
 //! nothing plays.
 
-use speaker_correction_core::{Corrector, LinearFilters, LinearPaths};
+use speaker_correction_core::{Corrector, LinearFilters, LinearPaths, PolynomialResidual};
 
 const INPUT: &[u8] = include_bytes!("../../reference/bypass/input.f32");
 const EXPECTED: &[u8] = include_bytes!("../../reference/bypass/expected.f32");
@@ -81,18 +81,20 @@ fn pair(key: &str) -> [usize; 2] {
     [values[0], values[1]]
 }
 
-fn corrector() -> Corrector {
+/// The linear filters with a residual that gives zero and unity gains: the
+/// corrected output is the linear drive.
+fn corrector() -> Corrector<PolynomialResidual> {
     let paths = LinearPaths {
         left_to_left: samples(LEFT_TO_LEFT),
         right_to_right: samples(RIGHT_TO_RIGHT),
         left_to_right: samples(LEFT_TO_RIGHT),
         right_to_left: samples(RIGHT_TO_LEFT),
     };
-    Corrector::new(LinearFilters::new(
-        paths,
-        number("lookahead"),
-        pair("alignment"),
-    ))
+    Corrector::new(
+        LinearFilters::new(paths, number("lookahead"), pair("alignment")),
+        PolynomialResidual::new(vec![]),
+        [1.0, 1.0],
+    )
 }
 
 /// The drive frames at which the stream is switched off, then on.
@@ -114,7 +116,7 @@ struct Block {
 /// `requests` (drive frame, on) whose frame the stream has reached is passed
 /// to the corrector, as the menu-bar toggle would between two callbacks.
 fn stream(
-    corrector: &mut Corrector,
+    corrector: &mut Corrector<PolynomialResidual>,
     requests: &[(usize, bool)],
     sizes: &mut impl Iterator<Item = usize>,
 ) -> Vec<Block> {

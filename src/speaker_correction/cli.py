@@ -43,6 +43,8 @@ speaker-correction runtime-reference [--output-dir <folder>]
     right_delayed): the same files, with the lookahead and the time alignment
     applied. streaming/ holds one input with its four unequal paths and
     the whole-file output of it and its tail, for the core fed in blocks.
+    speaker-gain/ holds the same input and paths, and the output of the
+    corrector with unequal speaker gains around a stand-in residual.
     bypass/ holds one volume-adjusted input with its corrected and
     uncorrected output, and a stream switched off and on again.
 
@@ -81,6 +83,7 @@ from speaker_correction.runtime_export import (
     read_runtime_export,
 )
 from speaker_correction.runtime_reference import FOLDER, write_reference
+from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
 from speaker_correction.runtime_timing import write_timing_reference
 from speaker_correction.simulation import (
@@ -237,6 +240,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_reference(folder / "linear"),
             *write_timing_reference(folder / "timing"),
             *write_streaming_reference(folder / "streaming"),
+            *write_speaker_gain_reference(folder / "speaker-gain"),
             *write_bypass_reference(folder / "bypass"),
         ]:
             print(f"written: {path}")

@@ -43,12 +43,22 @@ speaker-correction runtime-reference [--output-dir <folder>]
     right_delayed): the same files, with the lookahead and the time alignment
     applied. streaming/ holds one input with its four unequal paths and
     the whole-file output of it and its tail, for the core fed in blocks.
+
+speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
+        [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
+    Fit the four linear paths to two generated rooms and export them for the
+    Rust corrector in the format of runtime/export-format.md: export.json and
+    one float64 file per path, into .runs/runtime-export/ of this checkout
+    (not tracked) or into --output-dir. It reads the export back and checks
+    that the filters and their apply_linear output are identical.
 """
 
 import argparse
 import signal
 import sys
 from pathlib import Path
+
+import numpy
 
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
@@ -57,14 +67,27 @@ from speaker_correction.queue import INVALID, REFUSED, declared_jobs, required_t
 from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
 from speaker_correction.readiness import resolve_data_root
 from speaker_correction.runner import RunnerBusy, runner_status
+from speaker_correction.runtime_export import (
+    GENERATED_LOOKAHEAD_MS,
+    GENERATED_LOOKBACK_MS,
+    GENERATED_ROOM_LENGTH_S,
+    GENERATED_SECONDS,
+    MANIFEST,
+    export_linear,
+    fit_generated,
+    read_runtime_export,
+)
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
 from speaker_correction.runtime_timing import write_timing_reference
 from speaker_correction.simulation import (
+    PATHS,
     SAMPLE_RATE,
+    apply_linear,
     fit_linear,
     generate_input,
     generate_room,
+    generate_stereo_input,
     held_out_error,
 )
 
@@ -74,6 +97,8 @@ DATA_ROOT_HELP = (
     "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
 )
 
+EXPORT_FOLDER = Path(".runs") / "runtime-export"
+"""Where `export-runtime` writes, relative to the top of the checkout."""
 
 SIMULATE_LOOKAHEAD = 2048
 SIMULATE_LOOKBACK = 2047
@@ -167,7 +192,41 @@ def main(argv: list[str] | None = None) -> int:
         "--output-dir", type=Path, help=f"default {FOLDER.parent}/ of this checkout"
     )
 
+    export_parser = commands.add_parser(
+        "export-runtime",
+        help="export a generated linear fit for the Rust corrector (runtime/export-format.md)",
+    )
+    export_parser.add_argument(
+        "--output-dir", type=Path, help=f"default {EXPORT_FOLDER}/ of this checkout"
+    )
+    export_parser.add_argument("--seed", type=int, default=0, help="the rooms' and input's seed")
+    export_parser.add_argument(
+        "--seconds", type=float, default=GENERATED_SECONDS, help="length of the fitting input"
+    )
+    export_parser.add_argument("--lookahead-ms", type=float, default=GENERATED_LOOKAHEAD_MS)
+    export_parser.add_argument("--lookback-ms", type=float, default=GENERATED_LOOKBACK_MS)
+    export_parser.add_argument(
+        "--room-length-s",
+        type=float,
+        default=GENERATED_ROOM_LENGTH_S,
+        help="length of each generated room response",
+    )
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "export-runtime":
+        try:
+            fit = fit_generated(
+                seed=arguments.seed,
+                seconds=arguments.seconds,
+                lookahead_ms=arguments.lookahead_ms,
+                lookback_ms=arguments.lookback_ms,
+                room_length_s=arguments.room_length_s,
+            )
+        except ValueError as problem:
+            export_parser.error(str(problem))
+        folder = arguments.output_dir or _root() / EXPORT_FOLDER
+        return export_runtime(fit, folder)
 
     if arguments.command == "runtime-reference":
         folder = arguments.output_dir or _root() / FOLDER.parent
@@ -255,6 +314,40 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("speaker-correction: stopped; no result collected", file=sys.stderr)
         return 130
+    return 0
+
+
+def export_runtime(fit, folder: Path) -> int:
+    """Export the generated `fit` into `folder`, read it back and check it."""
+    for path in export_linear(fit.filters, folder, configuration=fit.configuration):
+        print(f"written: {path}")
+    exported = read_runtime_export(folder)
+    filters = exported.filters
+    print(f"configuration_id {exported.configuration_id}")
+    print(
+        f"sample_rate {filters.sample_rate} lookahead {filters.lookahead} "
+        f"({filters.lookahead_ms:g} ms) lookback {filters.lookback} ({filters.lookback_ms:g} ms) "
+        f"alignment left {filters.alignment[0]} right {filters.alignment[1]}"
+    )
+    for name in PATHS:
+        taps = getattr(filters, name)
+        peak = int(numpy.argmax(numpy.abs(taps)))
+        print(f"{name}: {taps.size} taps, peak {taps[peak]:+.6f} at tap {peak}")
+    held_out = generate_stereo_input(fit.configuration["seed"] + 3, frames=filters.sample_rate)
+    same_taps = all(
+        numpy.array_equal(getattr(filters, name), getattr(fit.filters, name)) for name in PATHS
+    )
+    difference = float(
+        numpy.abs(apply_linear(held_out, filters) - apply_linear(held_out, fit.filters)).max()
+    )
+    if not same_taps or difference != 0.0:
+        print(
+            f"speaker-correction: the export in {folder / MANIFEST} does not read back to the "
+            f"fit: taps identical {same_taps}, largest drive difference {difference:.3g}",
+            file=sys.stderr,
+        )
+        return 1
+    print("round trip: identical taps and apply_linear output")
     return 0
 
 

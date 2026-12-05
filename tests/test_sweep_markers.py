@@ -302,6 +302,29 @@ def test_an_own_clock_input_that_began_recording_well_before_playback_finds_ever
     assert all(m.window[1] - m.window[0] < 1.1 * RATE for m in mic.matches[1:])
 
 
+@pytest.mark.parametrize("gap_s", [0.0, 0.05])
+def test_an_own_clock_input_that_did_not_hear_its_first_marker_reports_it_missing(
+    built, gap_s
+):
+    """With no marker found yet, the first window of an input on its own clock runs
+    on towards the next marker. Where the first marker was not heard, the start
+    of the next one's sweep must not be taken for it: it is missing, and every
+    other marker is found under its own ID."""
+    plan = built.plan
+    known = known_positions(plan, round(gap_s * RATE), 140.81, ppm=-180.0)
+    signal = to_24_bit(
+        stream(plan.drive_frames + 3 * RATE, [None, *known[1:]], MEASUREMENT_IR, seed=12)
+    )
+
+    matches = locate_in_recording(signal, plan)
+
+    assert [m.marker for m in matches] == list(plan.ids)
+    assert matches[0].status == MISSING and matches[0].position is None
+    assert [m.status for m in matches[1:]] == [FOUND] * (len(plan.ids) - 1)
+    errors = [m.position - k for m, k in zip(matches[1:], known[1:], strict=True)]
+    assert max(abs(e) for e in errors) < 0.1, errors
+
+
 def test_the_start_allowance_is_refused_when_negative(built):
     with pytest.raises(ValueError, match="positive"):
         locate_in_recording(np.zeros(100), built.plan, start_allowance_s=-1.0)

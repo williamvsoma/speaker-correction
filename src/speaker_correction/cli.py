@@ -35,9 +35,10 @@ speaker-correction simulate [--effort-lambda <λ>]
 
 speaker-correction runtime-reference [--output-dir <folder>]
     Write the reference files the Rust corrector is tested against (ADR 0002)
-    into runtime/reference/linear/ of this checkout, or into --output-dir: a
-    fixed generated stereo input, its four-path filter fixture with only
-    left_to_left active, the Python system's output and their metadata.
+    into runtime/reference/linear/ of this checkout, or into --output-dir: one
+    folder per fixture (left_to_left, right_to_right, combined), each with a
+    fixed generated stereo input, its four-path filter, the Python system's
+    output and their metadata.
 """
 
 import argparse

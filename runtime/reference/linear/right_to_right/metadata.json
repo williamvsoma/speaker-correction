@@ -1,5 +1,7 @@
 {
   "about": "Reference for the Rust linear filters (ADR 0002): the Python system's apply_linear output for this input. Not for playback.",
+  "fixture": "right_to_right",
+  "fixture_note": "only right_to_right active, on right-only input: the left output stays silent and the right output holds the taps, then the filtered noise",
   "regenerate": "uv run speaker-correction runtime-reference",
   "generator": "speaker_correction.runtime_reference",
   "sample_format": "float32 little-endian",
@@ -25,48 +27,54 @@
       "input": "left",
       "speaker": "left",
       "taps": 48,
-      "active": true
+      "active": false,
+      "seed": null
     },
     "right_to_right": {
       "file": "right_to_right.f32",
       "input": "right",
       "speaker": "right",
       "taps": 48,
-      "active": false
+      "active": true,
+      "seed": 3340
     },
     "left_to_right": {
       "file": "left_to_right.f32",
       "input": "left",
       "speaker": "right",
       "taps": 48,
-      "active": false
+      "active": false,
+      "seed": null
     },
     "right_to_left": {
       "file": "right_to_left.f32",
       "input": "right",
       "speaker": "left",
       "taps": 48,
-      "active": false
+      "active": false,
+      "seed": null
     }
   },
-  "impulse": {
-    "channel": "left",
-    "frame": 0,
-    "amplitude": 0.5
-  },
-  "seeded": {
+  "input_channels": {
     "left": {
-      "start": 64,
-      "frames": 2048
+      "impulse": null,
+      "seeded": null,
+      "seed": null,
+      "rms": null
     },
     "right": {
-      "start": 0,
-      "frames": 2112
-    },
-    "rms": 0.1,
-    "seed": 334
+      "impulse": {
+        "frame": 0,
+        "amplitude": 0.5
+      },
+      "seeded": {
+        "start": 64,
+        "frames": 2048
+      },
+      "seed": 3341,
+      "rms": 0.1
+    }
   },
-  "filter_seed": 333,
   "tolerance": 1e-06,
   "tolerance_note": "largest absolute difference allowed between a Rust output sample and the expected one"
 }

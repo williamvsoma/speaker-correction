@@ -24,7 +24,7 @@ from speaker_correction.precheck import (
     precheck_file,
 )
 from speaker_correction.rig import MEASURED_PATH, MissingMeasurement
-from speaker_correction.sustained import SustainedLevels
+from speaker_correction.sustained import SustainedLevels, SustainedMeasurement, SustainedState
 
 SAMPLE_RATE = 48000
 
@@ -210,7 +210,11 @@ def test_each_supplied_limit_is_the_one_compared(monkeypatch, field, name):
     levels = SustainedLevels(
         woofer_fast=-30.0, woofer_slow=-30.0, tweeter_fast=-30.0, tweeter_slow=-30.0
     )
-    monkeypatch.setattr(precheck_module, "measure_sustained_levels", lambda *_: levels)
+    monkeypatch.setattr(
+        precheck_module,
+        "measure_sustained",
+        lambda _, rate, __: SustainedMeasurement(levels, SustainedState.cold(rate)),
+    )
     limits = SustainedLimits(
         woofer_fast=-29.0, woofer_slow=-29.0, tweeter_fast=-29.0, tweeter_slow=-29.0
     )

@@ -6,7 +6,11 @@ from speaker_correction.alignment import align_speakers, estimate_arrival_times
 from speaker_correction.boost import BoostResponse, boost_response
 from speaker_correction.cross_feed_constraint import constrain_cross_feed
 from speaker_correction.forward_model import fit_forward_model, predict_mics
-from speaker_correction.linear_baseline import select_linear_baseline
+from speaker_correction.linear_baseline import (
+    fit_linear_baseline,
+    select_linear_baseline,
+    tune_linear_baseline,
+)
 from speaker_correction.loss import (
     effort_penalty,
     erb_weighting,
@@ -49,6 +53,7 @@ __all__ = [
     "estimate_arrival_times",
     "fit_forward_model",
     "fit_linear",
+    "fit_linear_baseline",
     "generate_listening_volume",
     "generate_simulated_takes",
     "generate_room",
@@ -64,6 +69,7 @@ __all__ = [
     "stereo_target",
     "synthetic_bass_rolloff",
     "take_targets",
+    "tune_linear_baseline",
     "waveform_error",
     "waveform_error_by_position",
     "with_bass_rolloff",

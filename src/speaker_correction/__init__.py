@@ -4,6 +4,7 @@ import importlib.metadata
 
 from speaker_correction.alignment import align_speakers, estimate_arrival_times
 from speaker_correction.boost import BoostResponse, boost_response
+from speaker_correction.cross_feed_constraint import constrain_cross_feed
 from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.linear_baseline import select_linear_baseline
 from speaker_correction.loss import (
@@ -42,6 +43,7 @@ __all__ = [
     "align_speakers",
     "apply_linear",
     "boost_response",
+    "constrain_cross_feed",
     "effort_penalty",
     "erb_weighting",
     "estimate_arrival_times",

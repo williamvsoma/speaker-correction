@@ -123,6 +123,10 @@ A difference larger than chance variation between recordings would plausibly pro
 
 Content from one channel played through the other channel's speaker. It can help cancel bass room modes and may shift a sound's apparent direction.
 
+## Capped representation
+
+How a cross path is stored when the cross-feed cap is on: as a few band-limited building blocks with nothing trainable above the cap's upper limit. Training changes only those values, so it cannot put cross-feed above the limit. See [cross-feed cap](03-architecture/cross-feed-cap.md#enforce-during-training).
+
 ## Phantom image
 
 The apparent position of a sound created by two speakers. Equal signals arriving together can make the sound seem to come from between them.

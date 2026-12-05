@@ -28,7 +28,9 @@
       "speaker": "left",
       "taps": 48,
       "active": true,
-      "seed": 333
+      "seed": 333,
+      "peak_tap": 8,
+      "peak": 0.8
     },
     "right_to_right": {
       "file": "right_to_right.f32",
@@ -36,7 +38,9 @@
       "speaker": "right",
       "taps": 48,
       "active": false,
-      "seed": null
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     },
     "left_to_right": {
       "file": "left_to_right.f32",
@@ -44,7 +48,9 @@
       "speaker": "right",
       "taps": 48,
       "active": false,
-      "seed": null
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     },
     "right_to_left": {
       "file": "right_to_left.f32",
@@ -52,7 +58,9 @@
       "speaker": "left",
       "taps": 48,
       "active": false,
-      "seed": null
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     }
   },
   "input_channels": {

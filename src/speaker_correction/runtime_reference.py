@@ -14,8 +14,14 @@ into runtime/reference/linear/, one folder per fixture (`FIXTURES`):
   channel is an impulse, silence, then seeded noise, as the left one above; the
   left channel is silent. So the left output must stay silent, and the right
   output holds the taps, then the filtered noise.
-- `combined`: both direct paths active at once, with the taps above, on the
-  left_to_left input's left channel and the right_to_right input's right one.
+- `left_to_right`: only the left-to-right cross path active, through a filter
+  of its own that peaks later than the direct ones, inverted. The input is
+  left-only: the left_to_left input's left channel, the right channel silent.
+  So the left output must stay silent, and the right output holds the taps,
+  then the filtered noise.
+- `combined`: every path supported so far active at once, left_to_left,
+  right_to_right and left_to_right, with the taps above, on the left_to_left
+  input's left channel and the right_to_right input's right one.
 
 Each folder holds:
 
@@ -65,13 +71,19 @@ float32 arithmetic of the Rust filter."""
 
 TAPS = 48
 LOOKAHEAD = 8
-FILTER_SEEDS = {"left_to_left": 333, "right_to_right": 3340}
-"""The seed of each active path's taps. Different seeds give the two direct
-paths filters with no tap in common."""
+FILTER_SEEDS = {"left_to_left": 333, "right_to_right": 3340, "left_to_right": 335}
+"""The seed of each active path's taps. Different seeds give the paths filters
+with no tap in common."""
 
-PEAKS = {"left_to_left": 0.8, "right_to_right": -0.6}
-"""Each active path's tap at the lookahead: the right one of opposite polarity
-and another size, so a swapped filter shows at a glance."""
+PEAKS = {
+    "left_to_left": (LOOKAHEAD, 0.8),
+    "right_to_right": (LOOKAHEAD, -0.6),
+    "left_to_right": (14, -0.6),
+}
+"""Each active path's largest tap, (tap, value). The right-to-right one is of
+opposite polarity and another size at the lookahead; the cross path peaks
+later, inverted. So a swapped, reversed or misrouted filter shows at a
+glance."""
 
 INPUT_SEEDS = {"left_to_left": 334, "right_to_right": 3341}
 IMPULSE_AMPLITUDE = 0.5
@@ -87,11 +99,12 @@ SEEDED_RMS = 0.1
 FRAMES = SEEDED_START + SEEDED_FRAMES
 
 CHANNELS = ("left", "right")
-FIXTURES = ("left_to_left", "right_to_right", "combined")
+FIXTURES = ("left_to_left", "right_to_right", "left_to_right", "combined")
 ACTIVE = {
     "left_to_left": ("left_to_left",),
     "right_to_right": ("right_to_right",),
-    "combined": ("left_to_left", "right_to_right"),
+    "left_to_right": ("left_to_right",),
+    "combined": ("left_to_left", "right_to_right", "left_to_right"),
 }
 """The paths each fixture makes active; every other path is zeros."""
 
@@ -139,6 +152,8 @@ def generate_input(fixture: str = "left_to_left") -> numpy.ndarray:
         signal[1] = rng.normal(scale=SEEDED_RMS, size=FRAMES)
     elif fixture == "right_to_right":
         signal[1] = _impulse_then_noise(numpy.random.default_rng(INPUT_SEEDS["right_to_right"]))
+    elif fixture == "left_to_right":
+        signal[0] = generate_input("left_to_left")[0]
     elif fixture == "combined":
         signal[0] = generate_input("left_to_left")[0]
         signal[1] = generate_input("right_to_right")[1]
@@ -148,12 +163,13 @@ def generate_input(fixture: str = "left_to_left") -> numpy.ndarray:
 
 
 def _path_taps(path: str) -> numpy.ndarray:
-    """An active path's seeded taps, peaking at the lookahead and decaying
+    """An active path's seeded taps, peaking at its `PEAKS` tap and decaying
     either side."""
     rng = numpy.random.default_rng(FILTER_SEEDS[path])
-    offsets = numpy.arange(TAPS) - LOOKAHEAD
+    peak_tap, peak = PEAKS[path]
+    offsets = numpy.arange(TAPS) - peak_tap
     taps = rng.normal(scale=0.25, size=TAPS) * numpy.exp(-numpy.abs(offsets) / 12)
-    taps[LOOKAHEAD] = PEAKS[path]
+    taps[peak_tap] = peak
     return taps.astype(numpy.float32)
 
 
@@ -195,6 +211,9 @@ def _input_description(fixture: str) -> dict:
     elif fixture == "right_to_right":
         channels = {"left": silent, "right": impulse_then_noise}
         seeds = {"left": None, "right": INPUT_SEEDS["right_to_right"]}
+    elif fixture == "left_to_right":
+        channels = {"left": impulse_then_noise, "right": silent}
+        seeds = {"left": INPUT_SEEDS["left_to_left"], "right": None}
     else:
         channels = {"left": impulse_then_noise, "right": impulse_then_noise}
         seeds = {"left": INPUT_SEEDS["left_to_left"], "right": INPUT_SEEDS["right_to_right"]}
@@ -209,8 +228,11 @@ _ABOUT = {
     "into the right output would show",
     "right_to_right": "only right_to_right active, on right-only input: the left output "
     "stays silent and the right output holds the taps, then the filtered noise",
-    "combined": "left_to_left and right_to_right active at once, on the left_to_left "
-    "fixture's left input and the right_to_right fixture's right input",
+    "left_to_right": "only left_to_right active, on left-only input: its response must "
+    "reach the right output and nothing the left",
+    "combined": "every path supported so far active at once, left_to_left, right_to_right "
+    "and left_to_right, on the left_to_left fixture's left input and the right_to_right "
+    "fixture's right input",
 }
 
 
@@ -242,6 +264,8 @@ def _metadata(fixture: str) -> dict:
                 "taps": TAPS,
                 "active": name in ACTIVE[fixture],
                 "seed": FILTER_SEEDS[name] if name in ACTIVE[fixture] else None,
+                "peak_tap": PEAKS[name][0] if name in ACTIVE[fixture] else None,
+                "peak": PEAKS[name][1] if name in ACTIVE[fixture] else None,
             }
             for name in PATHS
         },

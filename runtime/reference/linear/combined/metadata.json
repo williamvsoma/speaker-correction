@@ -1,7 +1,7 @@
 {
   "about": "Reference for the Rust linear filters (ADR 0002): the Python system's apply_linear output for this input. Not for playback.",
   "fixture": "combined",
-  "fixture_note": "left_to_left and right_to_right active at once, on the left_to_left fixture's left input and the right_to_right fixture's right input",
+  "fixture_note": "every path supported so far active at once, left_to_left, right_to_right and left_to_right, on the left_to_left fixture's left input and the right_to_right fixture's right input",
   "regenerate": "uv run speaker-correction runtime-reference",
   "generator": "speaker_correction.runtime_reference",
   "sample_format": "float32 little-endian",
@@ -28,7 +28,9 @@
       "speaker": "left",
       "taps": 48,
       "active": true,
-      "seed": 333
+      "seed": 333,
+      "peak_tap": 8,
+      "peak": 0.8
     },
     "right_to_right": {
       "file": "right_to_right.f32",
@@ -36,15 +38,19 @@
       "speaker": "right",
       "taps": 48,
       "active": true,
-      "seed": 3340
+      "seed": 3340,
+      "peak_tap": 8,
+      "peak": -0.6
     },
     "left_to_right": {
       "file": "left_to_right.f32",
       "input": "left",
       "speaker": "right",
       "taps": 48,
-      "active": false,
-      "seed": null
+      "active": true,
+      "seed": 335,
+      "peak_tap": 14,
+      "peak": -0.6
     },
     "right_to_left": {
       "file": "right_to_left.f32",
@@ -52,7 +58,9 @@
       "speaker": "left",
       "taps": 48,
       "active": false,
-      "seed": null
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     }
   },
   "input_channels": {

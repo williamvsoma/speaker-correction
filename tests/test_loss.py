@@ -30,6 +30,7 @@ from speaker_correction.simulation import (
     no_correction,
     target,
 )
+from speaker_correction.weighting import iso226_weighting
 
 
 def test_with_no_weighting_the_error_is_the_sample_mse():
@@ -79,6 +80,20 @@ def test_tensor_and_array_inputs_give_the_same_error():
     from_tensors = waveform_error(torch.from_numpy(y), torch.from_numpy(d), weighting=weighting)
 
     assert from_tensors.item() == pytest.approx(waveform_error(y, d, weighting=weighting))
+
+
+def test_a_long_filter_gives_the_same_error_in_torch_as_in_numpy():
+    # The ISO 226 filter is far longer than a direct convolution is quick for.
+    weighting = iso226_weighting(8_000, 75)
+    y = generate_input(seed=5, frames=3_000)
+    d = generate_input(seed=6, frames=3_000)
+
+    from_tensors = waveform_error(torch.from_numpy(y), torch.from_numpy(d), weighting=weighting)
+
+    assert weighting.size > 64
+    assert from_tensors.item() == pytest.approx(
+        waveform_error(y, d, weighting=weighting), rel=1e-10
+    )
 
 
 @pytest.mark.parametrize("weighting", ["iso226", [], [[1.0, 0.0]], [1.0, float("nan")]])

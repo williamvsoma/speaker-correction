@@ -142,6 +142,8 @@ Where the corrector can remove the error completely, the weighting makes no diff
 
 So the sensitivity can be measured. In simulation, train with each weighting and compare the resulting correctors. If they barely differ, the choice is not critical. If they differ a lot, the listening test decides (Q-10).
 
+The queued experiment `experiments/error-weighting/` runs this comparison (`speaker_correction.weighting_comparison`). It trains the same small TCN corrector three times: with no weighting, with ISO 226 at a synthetic level of 75 phon, and with the auditory bands. Each run takes the Route A path, the least-squares start and then joint training through one fitted forward model, under its own objective. The runs share everything else: data, target, lookahead, lookback, effort penalty and training budget. The setting is constrained: 1 ms of lookahead, an effort penalty, and five training positions spread over the cube. Every run is then scored, with the uncorrected input beside them, on the same validation takes at held-out positions, through the simulator. Each run gets every measure: the unweighted waveform error, both weighted scores and the relative error in each ERB band. Its training loss is not used, because each objective has its own units. Differences between runs are paired by take and reported in dB for each position.
+
 ### Masking
 
 [Masking](../GLOSSARY.md#masking) occurs when a loud sound hides a quieter sound nearby in frequency and time. A small error can disappear under a cymbal crash and be audible under a solo flute.

@@ -147,6 +147,10 @@ Delaying the nearer speaker so that both speakers' first arrivals meet at the re
 
 The DAC and the ADC each count samples with their own clock. If the clocks are separate, they tick at slightly different rates, and the played and recorded signals slide apart over time.
 
+## Input role
+
+What a captured input is for in a take. The measurement mic records the room. The timing mic records on the playback clock, so the measurement mic's samples can be aligned to it (D-19, P-34). The level guard is a mic that only watches the level while the take plays (D-24, D-29). The loopback is the interface's output wired back to one of its inputs. The agreed setup captures the UMIK-1 as measurement mic and the M7 through the AudioBox as timing mic. In the XLR fallback the XLR mic through the AudioBox is the measurement mic and the UMIK-1 can stay as level guard.
+
 ## Transfer calibration
 
 Calibrating one mic by comparing it with a calibrated mic at the same spot.

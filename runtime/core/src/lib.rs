@@ -1,0 +1,22 @@
+//! The corrector's arithmetic on samples (ADR 0002).
+//!
+//! The core is `no_std` and depends on nothing: it talks to no audio device
+//! and needs no macOS SDK, so it builds and tests on Linux, where the agents
+//! work, and can be reused by a later physical box (Q-07). The layer that
+//! talks to Core Audio wraps it on macOS.
+#![no_std]
+
+/// Bypass: the corrector switched out. The output is the input, sample for
+/// sample: off means bypass, not silence (ADR 0002).
+///
+/// # Panics
+///
+/// When `input` and `output` differ in length.
+pub fn bypass(input: &[f32], output: &mut [f32]) {
+    assert_eq!(
+        input.len(),
+        output.len(),
+        "bypass needs an output as long as its input"
+    );
+    output.copy_from_slice(input);
+}

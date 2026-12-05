@@ -2,3 +2,6 @@
 logs/
 worktrees/
 run.lock
+pause.json
+activity.json
+*.part

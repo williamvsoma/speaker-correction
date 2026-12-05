@@ -24,8 +24,16 @@ from datetime import datetime
 from pathlib import Path
 
 from speaker_correction.experiment import PLOT_NAMES, RESULT_NAME, result_folder
-from speaker_correction.queue import INVALID, job_state, pending_jobs
+from speaker_correction.queue import (
+    INVALID,
+    REFUSED,
+    WAITING,
+    declared_jobs,
+    job_state,
+    pending_jobs,
+)
 from speaker_correction.quiet import QuietRefused, holder
+from speaker_correction.readiness import MANIFEST, READY, check_takes, resolve_data_root
 from speaker_correction.runner import clear_failure, owning, record_failure
 
 STOP_GRACE_SECONDS = 30.0
@@ -49,9 +57,13 @@ def _quiet_held(root: Path) -> bool:
         return True
 
 
-def experiment_command(name: str, device: str) -> list[str]:
-    """The command the runner dispatches, the same one William can type."""
-    return ["uv", "run", "speaker-correction", "experiment", name, "--device", device]
+def experiment_command(name: str, device: str, data_root: Path | None = None) -> list[str]:
+    """The command the runner dispatches, the same one William can type; with
+    the data folder for an experiment that reads takes."""
+    command = ["uv", "run", "speaker-correction", "experiment", name, "--device", device]
+    if data_root is not None:
+        command += ["--data-root", str(data_root)]
+    return command
 
 
 def checkout_root(start: Path) -> Path:
@@ -59,33 +71,50 @@ def checkout_root(start: Path) -> Path:
     return Path(_git(Path(start), "rev-parse", "--show-toplevel"))
 
 
-def run_one(name: str, device: str, *, root: Path) -> str:
+def run_one(name: str, device: str, *, root: Path, data_root: Path | None = None) -> str:
     """Run the pending experiment `name` in the checkout at `root` and commit its result.
 
     Returns the commit's hash. Raises `RunnerBusy` when another runner owns the
     checkout, and `JobFailed`, with no commit made, when the experiment already
     has a result (it is not pending), its queue declaration `job.toml` is
-    invalid, it does not finish with a result, or its result cannot be
-    committed, in which case the collected result is removed again so the
-    experiment stays pending. A failed job, run again by name, is run.
+    invalid, it names a take in the locked test without declaring
+    opens_locked_test, a take it names is not in the data folder `data_root`
+    (`~/data/speaker-correction/` by default) yet, it does not finish with a
+    result, or its result cannot be committed, in which case the collected
+    result is removed again so the experiment stays pending. A failed job, run
+    again by name, is run.
     """
     root = Path(root).resolve()
+    data_root = resolve_data_root(data_root)
     with owning(root, "run-one", device) as owner:
         owner.running(name)
-        return _run_owned(name, device, root)
+        return _run_owned(name, device, root, data_root)
 
 
-def _run_owned(name: str, device: str, root: Path) -> str:
+def _run_owned(name: str, device: str, root: Path, data_root: Path) -> str:
     results = result_folder(root, name)
     result = results / RESULT_NAME
     if result.exists():
         raise JobFailed(f"experiment {name!r} is not pending: {result} already exists")
-    job = job_state(root, name)
-    if job.state == INVALID:
-        raise JobFailed(f"experiment {name!r} is invalid and is not launched: {job.problem}")
+    job = job_state(root, name, data_folder=data_root)
+    if job.state in (INVALID, REFUSED, WAITING):
+        raise JobFailed(f"experiment {name!r} is {job.state} and is not launched: {job.problem}")
+    if job.required_takes:
+        # A job run by name is checked as a pending one is, queued or not.
+        takes = check_takes(
+            job.required_takes,
+            manifest=root / MANIFEST,
+            data_folder=data_root,
+            opens_locked_test=job.opens_locked_test,
+        )
+        if takes.state != READY:
+            raise JobFailed(
+                f"experiment {name!r} is {takes.state} and is not launched: {takes.reason}"
+            )
 
+    command = experiment_command(name, device, data_root if job.required_takes else None)
     try:
-        status = _dispatch(experiment_command(name, device), root)
+        status = _dispatch(command, root)
         if status != 0 and _quiet_held(root):
             # The experiment refuses to start once a collection session holds
             # quiet, which it may have taken after the runner last looked. Such
@@ -160,6 +189,7 @@ def serve(
     *,
     root: Path,
     interval: float = 60.0,
+    data_root: Path | None = None,
     stop: threading.Event | None = None,
     log: Callable[[str], None] | None = None,
 ) -> None:
@@ -168,15 +198,21 @@ def serve(
 
     Before each job, and every `interval` seconds while no job is pending, the
     checkout is brought up to date with its tracked branch and the results
-    committed here are pushed to it. Raises `RunnerBusy` when another runner
+    committed here are pushed to it. A job naming takes waits until they are in
+    the data folder `data_root` (`~/data/speaker-correction/` by default), while
+    the jobs after it run. Raises `RunnerBusy` when another runner
     owns the checkout, and `JobFailed` when its branch tracks no remote branch.
     """
     root = Path(root).resolve()
+    data_root = resolve_data_root(data_root)
     stop = stop or threading.Event()
     log = log or _print
     remote, branch = tracked_branch(root)
     with owning(root, "serve", device) as owner:
-        log(f"serving the queue on {device}, tracking {remote}/{branch}")
+        log(
+            f"serving the queue on {device}, tracking {remote}/{branch}, "
+            f"takes from {data_root}"
+        )
         waiting = ""
         while not stop.is_set():
             _update(root, remote, branch, log)
@@ -184,9 +220,11 @@ def serve(
                 quiet = holder(root)
             except QuietRefused as error:
                 quiet = str(error)
-            jobs = [] if quiet else pending_jobs(root)
+            jobs = [] if quiet else pending_jobs(root, data_folder=data_root)
             if not jobs:
                 note = f"quiet reserved by {quiet}; waiting" if quiet else "no pending job; waiting"
+                if not quiet:
+                    note += _held_back(root, data_root)
                 if note != waiting:
                     log(note)
                     waiting = note
@@ -197,7 +235,7 @@ def serve(
             log(f"running {name}")
             owner.running(name)
             try:
-                commit = _run_owned(name, device, root)
+                commit = _run_owned(name, device, root, data_root)
             except JobDeferred as error:
                 log(str(error))
             except JobFailed as error:
@@ -207,6 +245,16 @@ def serve(
                 _publish(root, remote, branch, log)
             finally:
                 owner.running(None)
+
+
+def _held_back(root: Path, data_root: Path) -> str:
+    """The jobs waiting for their takes or refused, with why, one per line."""
+    held = [
+        f"\n  {job.name} {job.state}: {job.problem}"
+        for job in declared_jobs(root, data_folder=data_root)
+        if job.state in (WAITING, REFUSED)
+    ]
+    return "".join(held)
 
 
 def tracked_branch(root: Path) -> tuple[str, str]:

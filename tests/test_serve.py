@@ -5,17 +5,20 @@ and serves it in a thread. The jobs are a few lines of plain Python: nothing
 trains, plays or records."""
 
 import json
+import shutil
 import subprocess
 import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from speaker_correction.cli import main
 from speaker_correction.jobs import run_one, serve
 from speaker_correction.queue import declared_jobs, pending_jobs
 from speaker_correction.runner import RunnerBusy, runner_status
+from speaker_correction.takes import MicInput, write_take
 
 # Notes its start and end in .runs/serial.log; with .runs/hold present it holds
 # on after starting until the file is removed.
@@ -93,8 +96,9 @@ def declare(root: Path, name: str, script: str = SERIAL) -> None:
 class Serving:
     """`serve` running in a thread, as `jobs serve` runs in its terminal."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, data_root: Path | None = None):
         self.root = root
+        self.data_root = data_root
         self.stop = threading.Event()
         self.messages: list[str] = []
         self.errors: list[BaseException] = []
@@ -103,7 +107,14 @@ class Serving:
 
     def _serve(self) -> None:
         try:
-            serve("cpu", root=self.root, interval=0.05, stop=self.stop, log=self.messages.append)
+            serve(
+                "cpu",
+                root=self.root,
+                interval=0.05,
+                data_root=self.data_root,
+                stop=self.stop,
+                log=self.messages.append,
+            )
         except BaseException as error:
             self.errors.append(error)
 
@@ -125,8 +136,8 @@ class Serving:
 def serving():
     started: list[Serving] = []
 
-    def start(root: Path) -> Serving:
-        started.append(Serving(root))
+    def start(root: Path, data_root: Path | None = None) -> Serving:
+        started.append(Serving(root, data_root))
         return started[-1]
 
     yield start
@@ -327,8 +338,8 @@ def test_a_job_refused_for_quiet_taken_as_it_launches_stays_pending(host, servin
     declare(host, "first")
     taken: list[bool] = []
 
-    def pending_then_reserve(root):
-        found = pending_jobs(root)
+    def pending_then_reserve(root, **options):
+        found = pending_jobs(root, **options)
         if found and not taken:
             # A collection session reserves quiet just as the job launches.
             reserve(root, "session-1")
@@ -368,4 +379,76 @@ def test_a_local_commit_that_is_not_a_result_is_never_pushed(host, origin, servi
 
     assert "notes.txt" not in files_on(origin)
     assert "results/first/result.json" not in files_on(origin)
+
+
+# Reads the take from the data folder it is given and notes where that was.
+READS_A_TAKE = """\
+import argparse, json, pathlib, tomllib
+parser = argparse.ArgumentParser()
+for option in ("--config", "--output-dir", "--device", "--data-root"):
+    parser.add_argument(option, required=True)
+arguments = parser.parse_args()
+name = tomllib.loads(pathlib.Path(arguments.config).read_text())["name"]
+flac = pathlib.Path(arguments.data_root) / "takes" / "t1" / "room.flac"
+output = pathlib.Path(arguments.output_dir)
+(output / "result.json").write_text(json.dumps(
+    {"name": name, "metrics": {"bytes": flac.stat().st_size}, "data_root": arguments.data_root}
+))
+"""
+
+
+def test_a_job_waiting_for_its_take_lets_the_queue_go_on_and_runs_once_it_is_copied(
+    host, origin, serving, tmp_path
+):
+    recorder, data = tmp_path / "recorder", tmp_path / "data"
+    manifest = host / "rig" / "takes.toml"
+    manifest.parent.mkdir()
+    write_take(
+        "t1",
+        position="T0",
+        level="listening",
+        day="2027-01-10",
+        stimulus="multitone",
+        portion="training",
+        inputs=[
+            MicInput(
+                role="room",
+                mic="UMIK-1",
+                samples=np.arange(4800, dtype=np.int16),
+                sample_rate=48000,
+            )
+        ],
+        manifest=manifest,
+        data_folder=recorder,
+    )
+    folder = host / "experiments" / "a-recorded"
+    folder.mkdir(parents=True)
+    (folder / "run.py").write_text(READS_A_TAKE)
+    (folder / "config.toml").write_text('name = "a-recorded"\n')
+    (folder / "job.toml").write_text('queued = true\nrequired_takes = ["t1"]\n')
+    run_git(host, "add", "rig", "experiments")
+    run_git(host, "commit", "--quiet", "-m", "List t1 and queue a-recorded")
+    run_git(host, "push", "--quiet", "origin", "main")
+    declare(host, "b-generated")
+
+    runner = serving(host, data_root=data)
+    runner.until(complete(host, "b-generated"), "the generated-data job runs")
+    runner.until(
+        lambda: any("a-recorded waiting: take 't1'" in m for m in runner.messages),
+        "the runner says why a-recorded waits",
+    )
+    assert log_of(host) == ["start b-generated", "end b-generated"]
+    assert {job.name: job.state for job in declared_jobs(host, data_folder=data)} == {
+        "a-recorded": "waiting",
+        "b-generated": "complete",
+    }
+
+    shutil.copytree(recorder / "takes" / "t1", data / "takes" / "t1")
+    runner.until(complete(host, "a-recorded"), "a-recorded runs once its take is copied")
+    runner.close()
+
+    result = json.loads((host / "results" / "a-recorded" / "result.json").read_text())
+    assert result["data_root"] == str(data.resolve())
+    assert "results/a-recorded/result.json" in files_on(origin)
+    assert not [name for name in files_on(origin) if name.endswith(".flac")]
 

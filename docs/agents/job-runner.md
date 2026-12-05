@@ -17,7 +17,7 @@ The script writes into the output folder a `result.json` that is a JSON object w
 
 ## Queueing an experiment
 
-An experiment is queued by a third file beside the other two, `experiments/<name>/job.toml`, its queue declaration. It holds one key, an explicit boolean:
+An experiment is queued by a third file beside the other two, `experiments/<name>/job.toml`, its queue declaration. It holds an explicit boolean, and for an experiment on recordings the takes it reads ([A recorded-data entry](#a-recorded-data-entry)):
 
 ```toml
 queued = true
@@ -27,12 +27,14 @@ The job's name is the folder's name; the file does not repeat it. `queued = fals
 
 Each declared job is in one state:
 
-- **pending**: `queued = true` and `results/<name>/result.json` is not committed;
+- **pending**: `queued = true`, `results/<name>/result.json` is not committed, and every take it names is in the data folder;
 - **complete**: `results/<name>/result.json` is committed;
 - **not queued**: `queued = false`;
+- **waiting**: pending but for its takes: a take it names has no entry in the take manifest, or its FLAC is not in the data folder or does not match its checksum yet (see [A recorded-data entry](#a-recorded-data-entry));
+- **refused**: it names a take in the `locked_test` portion without declaring `opens_locked_test = true`. It is never launched, queued or not;
 - **failed**: pending, but its last run failed (see [When a job fails](#when-a-job-fails));
 - **running**: the job the runner is running now (`jobs list` shows it);
-- **invalid**: the file is not valid TOML, lacks `queued`, gives it a value that is not `true` or `false`, or has any other key; or `run.py` or `config.toml` is missing; or a result file is there but not committed. `jobs run-one` refuses to launch an invalid job.
+- **invalid**: the file is not valid TOML, lacks `queued`, gives it a value that is not `true` or `false`, gives `required_takes` or `opens_locked_test` a value of the wrong kind, or has any other key; or `run.py` or `config.toml` is missing; or a result file is there but not committed. `jobs run-one` refuses to launch an invalid job.
 
 An experiment folder without `job.toml` is not in the queue. From anywhere in the checkout:
 
@@ -40,7 +42,7 @@ An experiment folder without `job.toml` is not in the queue. From anywhere in th
 uv run speaker-correction jobs list
 ```
 
-prints the runner owning the checkout, if any, then every declared job in name order with its state, and the reason for an invalid or failed one. It exits with status 1 if any job is invalid. The jobs are found in name order from the folders, so the same checkout always gives the same pending work.
+prints the runner owning the checkout, if any, then every declared job in name order with its state, and the reason for an invalid, waiting, refused or failed one. It exits with status 1 if any job is invalid or refused. It looks for takes in `~/data/speaker-correction/`, or in the folder `--data-root <folder>` names. The jobs are found in name order from the folders, so the same checkout always gives the same pending work.
 
 ### A minimal generated-data entry
 
@@ -91,6 +93,24 @@ output.mkdir(parents=True, exist_ok=True)
 ### How a script accepts the CPU for its tests
 
 The script never chooses its device itself: it takes `--device` and puts every tensor and model on `torch.device(arguments.device)`. The job runner passes the device it runs on. The issue's test runs the same `run.py` with `--device cpu` and a tiny configuration it writes to a temporary folder (a few hundred samples, a few steps), with `--output-dir` in that folder too, and checks the `result.json` it leaves. Sandboxes and the pull request check have no GPU, and the run takes seconds. Nothing in the script may assume CUDA (`.cuda()`, `device="cuda"`) or a size only the full configuration has. The full configuration stays in `config.toml` for the runner.
+
+### A recorded-data entry
+
+An experiment on recordings names the takes it reads in its `job.toml`, by their IDs in the [take manifest](../../GLOSSARY.md#take-manifest), `rig/takes.toml`:
+
+```toml
+queued = true
+required_takes = ["2027-01-10-T0-music-01", "2027-01-10-T1-music-01"]
+```
+
+Its `run.py` takes one more option, `--data-root <folder>`, the data folder the takes are in, and reads them with `speaker_correction.takes.load_take(take_id, data_folder=Path(arguments.data_root))`. The runner looks for takes in `~/data/speaker-correction/` ([ADR 0004](../adr/0004-recordings-and-training-runs.md)), or in the folder `jobs serve --data-root <folder>` (or `run-one`, `list`) names, and passes the script that same folder, made absolute. `experiment <name>` by hand does the same. A script on generated data, whose `job.toml` names no takes, is not given `--data-root`.
+
+The recordings reach the desktop by `rsync`, so a job can be merged before its takes are there. Before it would launch the job, the runner checks its takes, in two steps:
+
+1. It reads each named take's portion from the manifest, before it opens or hashes any FLAC. A job naming a `locked_test` take is **refused** with the take named, and never launched, unless its `job.toml` declares `opens_locked_test = true`. Only the locked-test evaluation, run once after every choice is frozen, declares it (D-31, [held-out data](../../03-architecture/training.md#held-out-data)).
+2. It looks for each take's FLAC files in the data folder and checks each against its SHA-256 checksum in the manifest. While a take has no manifest entry, or a file is absent or does not match its checksum (still being copied, say), the job is **waiting**, with the take and the file named.
+
+A waiting job holds up nothing: `serve` runs the pending jobs after it, and the jobs without `required_takes` run throughout. While no job is pending it logs each waiting or refused job with its reason, and it launches a waiting job once its files and checksums are all there, at its next look. A file's checksum is computed once while its size and modification time stay the same. The runner only reads the data folder: it commits nothing from it, nor anything else but the result.
 
 ## One-time setup on the desktop
 
@@ -157,7 +177,7 @@ git push origin HEAD:main
 
 The checkout has PyTorch's CPU build, so `--device cpu` is the device that works today. `--device cuda` works once the CUDA build is installed, which the later issue adds; before that a PyTorch experiment run with it fails.
 
-`jobs run-one` refuses an experiment that already has a result or whose `job.toml` is invalid, and refuses to start while `jobs serve` or another `run-one` runs in the checkout. It does run a failed job. Otherwise it runs the same command you can type by hand:
+`jobs run-one` refuses an experiment that already has a result or whose `job.toml` is invalid, a refused job, and a job whose takes are not all in the data folder yet, and refuses to start while `jobs serve` or another `run-one` runs in the checkout. It does run a failed job. Otherwise it runs the same command you can type by hand:
 
 ```sh
 uv run speaker-correction experiment <name> --device <device>

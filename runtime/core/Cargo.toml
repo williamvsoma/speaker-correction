@@ -1,0 +1,10 @@
+[package]
+name = "speaker-correction-core"
+version = "0.1.0"
+description = "The corrector's arithmetic on samples, portable to any machine"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

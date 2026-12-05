@@ -1,0 +1,7 @@
+# The Rust the check runs, here and on the pull request: one version, so
+# clippy and rustfmt judge the code the same everywhere. runtime/install-rust.sh
+# installs it.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

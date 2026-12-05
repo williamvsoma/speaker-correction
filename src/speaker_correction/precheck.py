@@ -1,12 +1,14 @@
 """The playback pre-check: every signal is checked before it plays (P-27).
 
-The peak limit is digital full scale (D-27). The stored sample peak of each
-speaker's signal is compared with full scale, and the four sustained levels of
-its woofer and tweeter bands, the highest fast (0.8 s) and slow (20 s) average of
-each, with the four sustained limits (P-28, `sustained.measure_sustained_levels`).
-A level exactly at its limit passes; no margin is added. True peak (P-35) is a
-later check that adds its failures to the same verdict. The check never alters the signal, and
-nothing here plays or records.
+The peak limit is digital full scale (D-27), for the stored samples and for the
+waveform reconstructed from them alike. Each speaker's signal is checked in turn:
+its stored sample peak against full scale, then its true peak (P-35, `true_peak`),
+then the four sustained levels of its woofer and tweeter bands, the highest fast
+(0.8 s) and slow (20 s) average of each, against the four sustained limits (P-28,
+`sustained.measure_sustained_levels`). Every limit is checked on its own, so a
+sample above full scale fails the true peak too, the waveform passing through it.
+A level exactly at its limit passes; no margin is added. The check never alters
+the signal, and nothing here plays or records.
 """
 
 import argparse
@@ -19,6 +21,7 @@ import numpy
 import soundfile
 
 from speaker_correction.sustained import measure_sustained_levels
+from speaker_correction.true_peak import true_peak
 
 FULL_SCALE = 1.0
 """Full scale for floating-point samples: the largest magnitude the converter can
@@ -91,6 +94,7 @@ def precheck(samples: numpy.ndarray, sample_rate: float) -> Verdict:
     failures: list[Failure] = []
     for speaker in range(signals.shape[1]):
         failures.extend(_sample_peak_failures(signals[:, speaker], speaker))
+        failures.extend(_true_peak_failures(signals[:, speaker], speaker))
         failures.extend(_sustained_failures(signals[:, speaker], sample_rate, speaker))
     return Verdict(tuple(failures))
 
@@ -104,6 +108,15 @@ def _sample_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
     peak = float(numpy.max(numpy.abs(signal)))
     if peak > FULL_SCALE:
         return [Failure("sample peak", speaker, 20 * math.log10(peak / FULL_SCALE))]
+    return []
+
+
+def _true_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
+    if not numpy.all(numpy.isfinite(signal)):
+        return []  # already refused as not finite; a waveform through NaN says nothing more
+    peak = true_peak(signal)
+    if peak > FULL_SCALE:
+        return [Failure("true peak", speaker, 20 * math.log10(peak / FULL_SCALE))]
     return []
 
 

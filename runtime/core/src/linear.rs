@@ -23,12 +23,19 @@ use crate::stereo::{LinearPaths, StereoFir};
 /// alignment. Output frame n, streamed from rest, is the Python system's
 /// drive frame n (`runtime/reference/timing/`). The first `alignment()[s]`
 /// samples of speaker s are silent whatever the input.
+///
+/// Each path's history and each speaker's held samples carry over from one
+/// `process` call to the next, so a device callback may feed blocks of any
+/// size (`runtime/reference/streaming/`). A finite input's last moments come
+/// out after it: followed by `latency()` frames of silence, every moment of
+/// the input is answered on each speaker exactly once.
 pub struct LinearFilters {
     filters: StereoFir,
     lookahead: usize,
     lookback: usize,
     alignment: [usize; 2],
     delay_lines: [DelayLine; 2],
+    position: usize,
 }
 
 impl LinearFilters {
@@ -60,6 +67,7 @@ impl LinearFilters {
             lookback: longest - 1 - lookahead,
             alignment,
             delay_lines: alignment.map(DelayLine::new),
+            position: 0,
         }
     }
 
@@ -112,6 +120,28 @@ impl LinearFilters {
         &self.filters
     }
 
+    /// The drive frame the next output sample is, counted from rest: how many
+    /// frames have been processed since the filters were built or last reset.
+    /// A block given to `process` comes out as drive frames `position()` to
+    /// `position()` + its length, so blocks follow each other with no gap and
+    /// no frame twice.
+    #[must_use]
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// Put the filters back to rest, as built: every path's history and each
+    /// speaker's held samples silent, and the position at drive frame 0. The
+    /// next block starts again with the startup, each speaker's first
+    /// `alignment()` samples silent. Allocates nothing.
+    pub fn reset(&mut self) {
+        self.filters.reset();
+        for line in &mut self.delay_lines {
+            line.reset();
+        }
+        self.position = 0;
+    }
+
     /// Correct the next block of the stereo input, `[left, right]`, into the
     /// two drives, `[left, right]`. Blocks may be of any length; the output
     /// is the same however the input is cut into blocks.
@@ -126,6 +156,7 @@ impl LinearFilters {
         let [left_line, right_line] = &mut self.delay_lines;
         left_line.process(left_out);
         right_line.process(right_out);
+        self.position += left_out.len();
     }
 }
 
@@ -142,6 +173,11 @@ impl DelayLine {
             held: vec![0.0; delay],
             next: 0,
         }
+    }
+
+    fn reset(&mut self) {
+        self.held.fill(0.0);
+        self.next = 0;
     }
 
     fn process(&mut self, samples: &mut [f32]) {

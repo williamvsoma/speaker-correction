@@ -11,6 +11,7 @@ from speaker_correction.linear_baseline import (
     select_linear_baseline,
     tune_linear_baseline,
 )
+from speaker_correction.log_sweep import LogSweep, generate_log_sweep
 from speaker_correction.loss import (
     effort_penalty,
     erb_weighting,
@@ -44,6 +45,7 @@ from speaker_correction.weighting import iso226_weighting
 __all__ = [
     "BoostResponse",
     "LinearFilters",
+    "LogSweep",
     "SpeakerDistortion",
     "align_speakers",
     "apply_linear",
@@ -57,6 +59,7 @@ __all__ = [
     "fit_linear",
     "fit_linear_baseline",
     "generate_listening_volume",
+    "generate_log_sweep",
     "generate_simulated_takes",
     "generate_room",
     "held_out_error",

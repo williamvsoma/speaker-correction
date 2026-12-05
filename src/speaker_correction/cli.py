@@ -24,8 +24,10 @@ speaker-correction jobs list
     experiments/<name>/job.toml, in name order, with its state: pending,
     running, complete, failed, not queued or invalid. Exits 1 if any is invalid.
 
-speaker-correction simulate
+speaker-correction simulate [--effort-lambda <λ>]
     Fit a linear corrector to a simulated room and print its held-out error.
+    --effort-lambda charges the fit for the drive it sends to the simulated
+    speaker (the effort penalty, P-01); the default 0 charges nothing.
 """
 
 import argparse
@@ -51,12 +53,14 @@ RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
 
 
-def simulate(seed: int, seconds: float, sample_rate: int) -> float:
+def simulate(seed: int, seconds: float, sample_rate: int, effort_lambda: float = 0.0) -> float:
     """Fit a linear corrector to a simulated room on one generated input and return
-    its error on another (ADR 0001, P-09)."""
+    its error on another (ADR 0001, P-09), charging `effort_lambda` for drive."""
     room = generate_room(seed=seed, sample_rate=sample_rate)
     frames = round(seconds * sample_rate)
-    corrector = fit_linear(room, generate_input(seed=seed + 1, frames=frames))
+    corrector = fit_linear(
+        room, generate_input(seed=seed + 1, frames=frames), effort_lambda=effort_lambda
+    )
     return held_out_error(room, corrector, generate_input(seed=seed + 2, frames=frames))
 
 
@@ -108,6 +112,12 @@ def main(argv: list[str] | None = None) -> int:
         "--seconds", type=float, default=2.0, help="length of the fitting and held-out inputs"
     )
     simulate_parser.add_argument("--sample-rate", type=int, default=SAMPLE_RATE)
+    simulate_parser.add_argument(
+        "--effort-lambda",
+        type=float,
+        default=0.0,
+        help="weight of the effort penalty on drive; caps boost at 1 / (2 sqrt(λ)) (default 0)",
+    )
 
     arguments = parser.parse_args(argv)
 
@@ -117,7 +127,9 @@ def main(argv: list[str] | None = None) -> int:
         if arguments.sample_rate <= 0:
             simulate_parser.error(f"--sample-rate must be positive, not {arguments.sample_rate}")
         try:
-            error = simulate(arguments.seed, arguments.seconds, arguments.sample_rate)
+            error = simulate(
+                arguments.seed, arguments.seconds, arguments.sample_rate, arguments.effort_lambda
+            )
         except ValueError as problem:
             simulate_parser.error(str(problem))
         print(f"held_out_mse {error:.6e}")

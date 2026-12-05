@@ -17,7 +17,7 @@ import scipy.linalg
 import scipy.signal
 import scipy.sparse.linalg
 
-from speaker_correction.loss import Weighting, waveform_error, weight
+from speaker_correction.loss import Weighting, check_effort_lambda, waveform_error, weight
 
 SAMPLE_RATE = 48_000
 """The sample rate of the rig (D-23)."""
@@ -189,6 +189,8 @@ def fit_linear(
     lookahead: int = 2048,
     regularisation: float = 1e-6,
     weighting: Weighting = "none",
+    effort_lambda: float = 0.0,
+    effort_filter: Weighting = "none",
 ) -> LinearCorrector:
     """Fit a FIR corrector by regularised least squares on one input.
 
@@ -201,7 +203,13 @@ def fit_linear(
     The default filter is about 85 ms at 48 kHz, with half of it as lookahead, as
     D-33 proposes for the 500 ms filter. `regularisation` is relative to the
     weighted mic signal's energy.
+
+    `effort_lambda` adds the effort penalty (P-01): the fit minimises
+    `waveform_error` plus `effort_penalty` of the drive, the corrector's output
+    sent to the simulated speaker, through `effort_filter`. Both terms average
+    over the same samples. At 0 (the default) nothing is charged for drive.
     """
+    effort_lambda = check_effort_lambda(effort_lambda)
     if not 0 <= lookahead < taps:
         raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
     signal = numpy.asarray(signal, dtype=numpy.float64)
@@ -212,38 +220,61 @@ def fit_linear(
     _check_target_reaches(room, signal, lookahead)
     recorded = weight(room.play(signal), weighting)
     wanted = weight(target(room, signal, lookahead), weighting)
-    coefficients = _solve_valid_least_squares(recorded, wanted, taps, regularisation)
+    # The drive is the corrector applied to the input, so its effort-filtered
+    # samples are the taps applied to the effort-filtered input.
+    try:
+        charged_input = weight(signal, effort_filter)
+    except ValueError as problem:
+        raise ValueError(f"effort filter: {problem}") from None
+    coefficients = _solve_valid_least_squares(
+        recorded, wanted, taps, regularisation, effort_lambda, charged_input
+    )
     return LinearCorrector(taps=coefficients, lookahead=lookahead)
 
 
 def _solve_valid_least_squares(
-    recorded: numpy.ndarray, wanted: numpy.ndarray, taps: int, regularisation: float
+    recorded: numpy.ndarray,
+    wanted: numpy.ndarray,
+    taps: int,
+    regularisation: float,
+    effort_lambda: float,
+    charged_input: numpy.ndarray,
 ) -> numpy.ndarray:
-    """Solve (X^T X + regularisation * E * I) w = X^T wanted, where X is the
-    convolution matrix of `recorded` cut to its length (the samples the error
-    scores) and E is the energy of `recorded`.
+    """Solve (X^T X + effort_lambda * U^T U + regularisation * E * I) w = X^T wanted,
+    where X and U are the convolution matrices of `recorded` and `charged_input`
+    cut to their length (the samples the error and the effort penalty average
+    over) and E is the energy of `recorded`. Dividing by the length gives the
+    gradient of waveform error plus effort penalty.
 
-    X is never formed: conjugate gradients apply it by FFT convolution, so memory
-    stays O(taps + signal length). The Toeplitz normal equations of the full
-    convolution, which also count the corrector's taps - 1 tail rows past the
-    signal's end, are the preconditioner.
+    X and U are never formed: conjugate gradients apply them by FFT convolution,
+    so memory stays O(taps + signal length). The Toeplitz normal equations of the
+    full convolutions, which also count the corrector's taps - 1 tail rows past
+    the signal's end, are the preconditioner.
     """
     frames = recorded.size
-    reversed_recorded = recorded[::-1]
-    autocorrelation = scipy.signal.fftconvolve(recorded, reversed_recorded)[frames - 1 :]
+    autocorrelation = _autocorrelation(recorded)
     energy = autocorrelation[0]
     damping = regularisation * energy
+    charged = effort_lambda > 0.0
 
-    def correlate_back(residual: numpy.ndarray) -> numpy.ndarray:
-        """X^T residual: lags 0 to taps - 1 of residual against `recorded`."""
-        return scipy.signal.oaconvolve(residual, reversed_recorded)[frames - 1 : frames - 1 + taps]
+    def correlate_back(residual: numpy.ndarray, against: numpy.ndarray) -> numpy.ndarray:
+        """Lags 0 to taps - 1 of residual against `against`: X^T residual for X its
+        convolution matrix."""
+        return scipy.signal.oaconvolve(residual, against[::-1])[frames - 1 : frames - 1 + taps]
+
+    def gram(signal: numpy.ndarray, coefficients: numpy.ndarray) -> numpy.ndarray:
+        return correlate_back(scipy.signal.oaconvolve(signal, coefficients)[:frames], signal)
 
     def normal(coefficients: numpy.ndarray) -> numpy.ndarray:
-        mic = scipy.signal.oaconvolve(recorded, coefficients)[:frames]
-        return correlate_back(mic) + damping * coefficients
+        product = gram(recorded, coefficients) + damping * coefficients
+        if charged:
+            product += effort_lambda * gram(charged_input, coefficients)
+        return product
 
-    right_hand_side = correlate_back(wanted)
+    right_hand_side = correlate_back(wanted, recorded)
     preconditioner_column = autocorrelation[:taps].copy()
+    if charged:
+        preconditioner_column += effort_lambda * _autocorrelation(charged_input)[:taps]
     preconditioner_column[0] += damping
     # Gohberg-Semencul: from the first column of the Toeplitz inverse, one
     # Levinson solve, the inverse applies as triangular Toeplitz products by FFT.
@@ -275,6 +306,11 @@ def _solve_valid_least_squares(
     if info != 0:
         raise RuntimeError(f"the least-squares fit did not converge ({info} iterations)")
     return coefficients
+
+
+def _autocorrelation(signal: numpy.ndarray) -> numpy.ndarray:
+    """Lags 0 onward of `signal` against itself."""
+    return scipy.signal.fftconvolve(signal, signal[::-1])[signal.size - 1 :]
 
 
 def held_out_error(

@@ -26,11 +26,13 @@ the one `drift.sweep_interval_minutes` in `rig/measured.toml` takes;
 
 `check_long_take_neighbours` runs the prediction and this check on one long take,
 named by its manifest ID, and writes `results/neighbour-check/<take-id>.json`:
-each interior prediction with its discrepancy by band, the verdict and the usable
-spans, the stretches between consecutive markers that later fits may use. A
-stretch next to a failed marker is unusable; one next to a marker that could not
-be checked is unchecked. `read_spacing_criteria` reads criteria from a TOML file.
-Nothing here plays or records.
+each interior prediction with its discrepancy by band, the verdict, whether a
+five-minute take is requested (the take failed at a longer spacing), the interval
+that passed (null when it did not), and the usable spans, the stretches between
+consecutive markers that later fits may use. A stretch next to a failed marker
+is unusable; one next to a marker that could not be checked is unchecked.
+`read_spacing_criteria` reads criteria from a TOML file. Nothing here plays or
+records.
 """
 
 from __future__ import annotations
@@ -133,7 +135,8 @@ class TakeSpacing:
     """One long take's verdict at its own spacing. `interval_s` is its schedule's
     interval and `neighbour_span_s` the spacing its check tests, two intervals
     (twenty minutes on the ten-minute schedule). `worst_db` gives, per band of the
-    criteria, the largest discrepancy scored (None where nothing was scored)."""
+    criteria, the largest discrepancy scored (None where nothing was scored).
+    `follow_up_interval_s` is the follow-up schedule's interval, five minutes."""
 
     take_id: str
     schedule: str
@@ -148,6 +151,7 @@ class TakeSpacing:
     reasons: tuple[str, ...]
     worst_db: tuple[float | None, ...]
     predictions: NeighbourPredictions
+    follow_up_interval_s: float = FIVE_MINUTE_INTERVAL_S
 
     @property
     def passed(self) -> bool:
@@ -156,6 +160,19 @@ class TakeSpacing:
     @property
     def failing_markers(self) -> tuple[str, ...]:
         return tuple(failure.marker for failure in self.failures)
+
+    @property
+    def follow_up_requested(self) -> bool:
+        """True when this take failed on a measurement at a spacing longer than the
+        follow-up schedule's (five minutes): a five-minute take is then needed. A
+        five-minute take that fails requests nothing more."""
+        return self.verdict == FAIL and self.interval_s > self.follow_up_interval_s
+
+    @property
+    def sweep_interval_minutes(self) -> float | None:
+        """This take's interval when it passed, for `drift.sweep_interval_minutes`
+        in `rig/measured.toml`; None when it did not pass."""
+        return self.interval_s / 60 if self.passed else None
 
     def json(self) -> dict[str, Any]:
         """The verdict and its discrepancy summary, as plain JSON values."""
@@ -168,8 +185,7 @@ class TakeSpacing:
             "interior_markers": self.interior,
             "checked_markers": self.checked,
             "failing": [
-                {"marker": f.marker, "bands": [_band(b) for b in f.bands_hz]}
-                for f in self.failures
+                {"marker": f.marker, "bands": [_band(b) for b in f.bands_hz]} for f in self.failures
             ],
             "unchecked": [
                 {"marker": u.marker, "problems": list(u.problems)} for u in self.unchecked
@@ -250,9 +266,9 @@ def check_sweep_spacing(
     ValueError when the predictions were scored in other bands than the criteria
     name, when a follow-up's interval differs from `follow_up_interval_s`, or when
     that interval is not shorter than the first take's."""
-    first = check_take_spacing(predictions, criteria)
     if not (math.isfinite(follow_up_interval_s) and follow_up_interval_s > 0):
         raise ValueError(f"the follow-up interval is positive seconds, not {follow_up_interval_s}")
+    first = check_take_spacing(predictions, criteria, follow_up_interval_s=follow_up_interval_s)
     if follow_up_interval_s >= first.interval_s:
         raise ValueError(
             f"the follow-up's interval ({follow_up_interval_s:g} s) is shorter than the "
@@ -260,7 +276,7 @@ def check_sweep_spacing(
         )
     second = None
     if follow_up is not None:
-        second = check_take_spacing(follow_up, criteria)
+        second = check_take_spacing(follow_up, criteria, follow_up_interval_s=follow_up_interval_s)
         if second.interval_s != follow_up_interval_s:
             raise ValueError(
                 f"take {second.take_id!r} has a marker every {second.interval_s:g} s, not "
@@ -275,9 +291,15 @@ def check_sweep_spacing(
     )
 
 
-def check_take_spacing(predictions: NeighbourPredictions, criteria: SpacingCriteria) -> TakeSpacing:
-    """One long take's verdict at its own spacing against `criteria`. ValueError
-    when the predictions were scored in other bands than the criteria name."""
+def check_take_spacing(
+    predictions: NeighbourPredictions,
+    criteria: SpacingCriteria,
+    *,
+    follow_up_interval_s: float = FIVE_MINUTE_INTERVAL_S,
+) -> TakeSpacing:
+    """One long take's verdict at its own spacing against `criteria`, with the
+    follow-up schedule's interval `follow_up_interval_s`. ValueError when the
+    predictions were scored in other bands than the criteria name."""
     if tuple(predictions.bands_hz) != criteria.bands_hz:
         raise ValueError(
             f"take {predictions.take_id!r} was scored in {list(predictions.bands_hz)}, "
@@ -330,6 +352,7 @@ def check_take_spacing(predictions: NeighbourPredictions, criteria: SpacingCrite
         reasons=tuple(reasons),
         worst_db=tuple(worst),
         predictions=predictions,
+        follow_up_interval_s=float(follow_up_interval_s),
     )
 
 
@@ -390,14 +413,18 @@ def check_long_take_neighbours(
     results_folder: Path = RESULTS_FOLDER,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
+    follow_up_interval_s: float | None = None,
 ) -> tuple[TakeSpacing, Path]:
     """Predict every interior marker of long take `take_id` from its neighbours
     (`predict_neighbour_sweeps`, read from input `role`), check the take's spacing
-    against `criteria`, and write `<results_folder>/<take_id>.json`.
+    against `criteria`, and write `<results_folder>/<take_id>.json`. A five-minute
+    take is requested when the take fails at a spacing longer than
+    `follow_up_interval_s` (default `FIVE_MINUTE_INTERVAL_S`, read when called).
 
     The file holds every interior prediction with its discrepancy by band, the
-    verdict and the usable spans. Returns the verdict and the file written. A take
-    with no marker plan is a ValueError and writes nothing."""
+    verdict, `follow_up_requested` and `sweep_interval_minutes` (`TakeSpacing`'s
+    properties of those names) and the usable spans. Returns the verdict and the
+    file written. A take with no marker plan is a ValueError and writes nothing."""
     from speaker_correction.long_take import take_marker_plan
     from speaker_correction.takes import load_take
 
@@ -411,7 +438,9 @@ def check_long_take_neighbours(
         manifest=manifest,
         data_folder=data_folder,
     )
-    spacing = check_take_spacing(predictions, criteria)
+    if follow_up_interval_s is None:
+        follow_up_interval_s = FIVE_MINUTE_INTERVAL_S
+    spacing = check_take_spacing(predictions, criteria, follow_up_interval_s=follow_up_interval_s)
     spans = usable_spans(plan.ids, plan.frames, spacing)
     record = {
         "take_id": take_id,
@@ -421,6 +450,8 @@ def check_long_take_neighbours(
         "criteria": criteria.json(),
         "predictions": [_prediction_json(p, criteria) for p in predictions.predictions],
         "verdict": spacing.json(),
+        "follow_up_requested": spacing.follow_up_requested,
+        "sweep_interval_minutes": spacing.sweep_interval_minutes,
         "usable_spans": [
             {
                 "start": s.start,
@@ -456,6 +487,13 @@ def spacing_criteria_from_table(table: Mapping[str, Any]) -> SpacingCriteria:
         raise ValueError(f"the criteria have unknown keys {', '.join(unknown)}")
     if "name" not in table or not table.get("band"):
         raise ValueError("the criteria need a name and at least one [[band]]")
+    if not isinstance(table["band"], list) or not all(
+        isinstance(band, Mapping) for band in table["band"]
+    ):
+        raise ValueError(
+            "the criteria's bands are [[band]] tables with low_hz, high_hz and "
+            f"max_discrepancy_db, not {table['band']!r}"
+        )
     bands, limits = [], []
     for band in table["band"]:
         if set(band) != {"low_hz", "high_hz", "max_discrepancy_db"}:

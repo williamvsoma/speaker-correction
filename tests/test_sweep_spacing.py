@@ -373,12 +373,22 @@ def test_criteria_are_read_from_toml(tmp_path):
     path.write_text('name = "x"\nbands = 1\n', encoding="utf-8")
     with pytest.raises(ValueError, match="unknown"):
         read_spacing_criteria(path)
+    for band in ("1", "[1]", '"a"', "[[1, 2]]"):
+        path.write_text(f'name = "x"\nband = {band}\n', encoding="utf-8")
+        with pytest.raises(ValueError, match=r"\[\[band\]\]"):
+            read_spacing_criteria(path)
 
 
 def neighbour_check(folders, take_id, results):
     data, manifest = folders
     return check_long_take_neighbours(
-        take_id, CRITERIA, role=TIMING, results_folder=results, manifest=manifest, data_folder=data
+        take_id,
+        CRITERIA,
+        role=TIMING,
+        results_folder=results,
+        manifest=manifest,
+        data_folder=data,
+        follow_up_interval_s=FIVE.interval_s,
     )
 
 
@@ -411,6 +421,26 @@ def test_each_long_take_gets_its_own_neighbour_check_file(folders, takes, tmp_pa
     assert [s["start_frame"] for s in spans] == list(plan.frames[:-1])
     assert {s["disposition"] for s in spans} == {USABLE}
     assert written["five-steady"]["schedule"] == FIVE.name
+
+
+@pytest.mark.parametrize(
+    ("take_id", "requested", "interval"),
+    [
+        ("ten-door", True, None),
+        ("ten-steady", False, TEN.interval_s / 60),
+        ("five-door", False, None),
+    ],
+)
+def test_the_neighbour_check_file_says_whether_a_five_minute_take_is_requested(
+    folders, takes, tmp_path, take_id, requested, interval
+):
+    verdict, path = neighbour_check(folders, take_id, tmp_path)
+    written = json.loads(path.read_text(encoding="utf-8"))
+
+    assert verdict.follow_up_requested is requested
+    assert verdict.sweep_interval_minutes == interval
+    assert written["follow_up_requested"] is requested
+    assert written["sweep_interval_minutes"] == interval
 
 
 def test_a_failed_interior_sweep_marks_its_adjoining_stretches_unusable(folders, takes, tmp_path):
@@ -473,9 +503,14 @@ def test_the_package_exports_the_check_without_reaching_an_audio_device():
     assert loaded == ["True", "True", "False"]
 
 
-def test_the_neighbour_check_command_writes_the_take_file(folders, takes, tmp_path, capsys):
+def test_the_neighbour_check_command_writes_the_take_file(
+    folders, takes, tmp_path, capsys, monkeypatch
+):
+    from speaker_correction import sweep_spacing
     from speaker_correction.cli import main
 
+    # The generated takes run the two schedules scaled down to seconds.
+    monkeypatch.setattr(sweep_spacing, "FIVE_MINUTE_INTERVAL_S", FIVE.interval_s)
     data, manifest = folders
     criteria = tmp_path / "criteria.toml"
     criteria.write_text(
@@ -495,8 +530,27 @@ def test_the_neighbour_check_command_writes_the_take_file(folders, takes, tmp_pa
     printed = capsys.readouterr().out
     assert "ten-door: fail" in printed
     assert "marker01 is over" in printed
+    assert "a five-minute take is requested" in printed
+    assert "passing interval" not in printed
     written = json.loads((output / "ten-door.json").read_text(encoding="utf-8"))
     assert written["verdict"]["verdict"] == FAIL
+    assert written["follow_up_requested"] is True
+
+    assert main(["neighbour-check", "ten-steady", *arguments[2:]]) == 0
+    printed = capsys.readouterr().out
+    assert f"passing interval: {TEN.interval_s / 60:g} minutes" in printed
+    assert "five-minute take" not in printed
+
+    assert main(["neighbour-check", "five-door", *arguments[2:]]) == 0
+    printed = capsys.readouterr().out
+    assert "five-door: fail" in printed
+    assert "five-minute take" not in printed
+    assert "passing interval" not in printed
+
+    bad = tmp_path / "bad.toml"
+    bad.write_text('name = "x"\nband = 1\n', encoding="utf-8")
+    assert main(["neighbour-check", "ten-door", "--criteria", str(bad), *arguments[4:]]) == 1
+    assert "[[band]]" in capsys.readouterr().err
 
     assert main(["neighbour-check", "no-such-take", *arguments[2:]]) == 1
     assert "no-such-take" in capsys.readouterr().err

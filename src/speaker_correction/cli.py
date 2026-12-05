@@ -39,7 +39,9 @@ speaker-correction neighbour-check <take-id> --criteria <file> [--role <role>]
     interior marker from its two neighbours, judge the sweep spacing against
     the acceptance criteria (a TOML file: name, [[band]] low_hz, high_hz,
     max_discrepancy_db) and write results/neighbour-check/<take-id>.json of
-    this checkout, or into --output-dir. Every long take is checked with it.
+    this checkout, or into --output-dir. It prints whether a five-minute take is
+    requested (a measured failure at a longer spacing) or the interval that
+    passed. Every long take is checked with it.
 
 speaker-correction runtime-reference [--output-dir <folder>]
     Write the reference files the Rust corrector is tested against (ADR 0002)
@@ -304,6 +306,10 @@ def neighbour_check(arguments: argparse.Namespace) -> int:
     )
     for reason in spacing.reasons:
         print(f"  {reason}")
+    if spacing.follow_up_requested:
+        print("a five-minute take is requested")
+    if spacing.sweep_interval_minutes is not None:
+        print(f"passing interval: {spacing.sweep_interval_minutes:g} minutes")
     print(f"written: {path}")
     return 0
 

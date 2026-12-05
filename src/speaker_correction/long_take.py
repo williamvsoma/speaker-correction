@@ -195,11 +195,12 @@ def marker_plan_from_table(table: Mapping[str, Scalar]) -> MarkerPlan:
     """The plan a `[take.markers]` table holds (`MarkerPlan.table`). ValueError for
     a table that does not hold together: a key missing or unknown, a schedule
     named as a planned one at another interval, markers that are not where the
-    schedule puts them, an end marker less than one marker block (the reference's
-    `lead_s`, sweep and `tail_s`) after the one before, a drive that does not end
-    with the end marker's block, a fit that is not every marker once in order, or
-    checks that are not every marker with two neighbours, each predicted from
-    those two."""
+    schedule puts them, an end marker no more than one marker block (the
+    reference's `lead_s`, sweep and `tail_s`) after the one before (no material
+    in the last stretch) or more than one interval after it (markers missing), a
+    drive that does not end with the end marker's block, a fit that is not every
+    marker once in order, or checks that are not every marker with two
+    neighbours, each predicted from those two."""
     missing = [key for key in _KEYS if key not in table]
     if missing:
         raise ValueError(f"the marker table has no {', '.join(missing)}")
@@ -234,10 +235,12 @@ def marker_plan_from_table(table: Mapping[str, Scalar]) -> MarkerPlan:
     lead = round(options["lead_s"] * rate)
     block = lead + sweep_frames + round(options["tail_s"] * rate)
     interior = [frames[0] + k * interval for k in range(len(ids) - 1)]
-    if frames[0] != lead or list(frames[:-1]) != interior or frames[-1] - frames[-2] < block:
+    last_ok = block < frames[-1] - frames[-2] <= interval
+    if frames[0] != lead or list(frames[:-1]) != interior or not last_ok:
         raise ValueError(
             f"the markers at {frames} are not at the start and every {interval} frames, "
-            f"with the end marker at least one block of {block} frames after the one before"
+            f"with the end marker more than one block of {block} frames and at most one "
+            f"interval after the one before"
         )
     drive_frames = int(table["drive_frames"])
     if drive_frames != frames[-1] - lead + block:

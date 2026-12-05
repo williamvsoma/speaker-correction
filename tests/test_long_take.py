@@ -303,6 +303,28 @@ def test_a_recorded_long_take_keeps_its_markers_and_where_they_played(folders):
     assert not np.any(sweep[:, 1])
 
 
+def end_block(table):
+    """One marker block, from where the drive ends after the end marker."""
+    return table["drive_frames"] - (table["marker03_frame"] - table["marker00_frame"])
+
+
+def move_end_marker(table, after):
+    """Put the end marker `after` frames after the one before, the drive still
+    ending with its block, so only the end marker's place can be wrong."""
+    shift = table["marker02_frame"] + after - table["marker03_frame"]
+    table["marker03_frame"] += shift
+    table["drive_frames"] += shift
+
+
+@pytest.mark.parametrize(
+    "after", [lambda table: end_block(table) + 1, lambda table: table["interval_frames"]]
+)
+def test_an_end_marker_after_a_block_and_within_one_interval_is_accepted(after):
+    table = plan_markers(25 * 60 * RATE, marker_stimulus(), TEN_MINUTES).table()
+    move_end_marker(table, after(table))
+    assert marker_plan_from_table(table).frames[-1] == table["marker03_frame"]
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -323,12 +345,19 @@ def test_a_recorded_long_take_keeps_its_markers_and_where_they_played(folders):
         {"fit": "marker00"},
         {"fit": "marker00 marker01 marker02 marker03 marker03"},
         {"fit": "marker01 marker00 marker02 marker03"},
+        # The end marker more than one interval after the one before: markers missing.
+        lambda table: move_end_marker(table, table["interval_frames"] + 1),
+        # The end marker exactly one block after the one before: no material before it.
+        lambda table: move_end_marker(table, end_block(table)),
     ],
 )
 def test_a_marker_table_that_does_not_hold_together_is_refused(change):
     plan = plan_markers(25 * 60 * RATE, marker_stimulus(), TEN_MINUTES)
     table = plan.table()
     assert plan.ids == ("marker00", "marker01", "marker02", "marker03")
+    if callable(change):
+        change(table)
+        change = {}
     for key, value in change.items():
         if value is None:
             del table[key]

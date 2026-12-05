@@ -2,6 +2,12 @@
 commits its result (ADR 0004). No Sandcastle sandbox is involved: the job is a
 plain process in a Git checkout."""
 
+import fcntl
+import signal
+import subprocess
+import sys
+import time
+
 import pytest
 
 from speaker_correction.cli import main
@@ -100,3 +106,28 @@ def test_a_job_whose_commit_fails_leaves_the_experiment_pending(checkout, git):
 
     files = git(checkout, "show", "--name-only", "--format=", commit).splitlines()
     assert sorted(files) == ["results/tiny/plot.png", "results/tiny/result.json"]
+
+
+def test_a_runner_stopped_by_sigterm_leaves_no_experiment_running(checkout, git):
+    before = git(checkout, "rev-parse", "HEAD")
+    runner = subprocess.Popen(
+        [sys.executable, "-m", "speaker_correction.cli", "jobs", "run-one", "waits"]
+        + ["--device", "cpu"],
+        cwd=checkout,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 30
+    while not (checkout / "started").exists():
+        assert runner.poll() is None and time.monotonic() < deadline
+        time.sleep(0.02)
+
+    runner.send_signal(signal.SIGTERM)
+
+    assert runner.wait(timeout=10) == 130
+    # The script held the running lock while it lived; it is free, so it is gone.
+    with open(checkout / ".runs" / "running.lock", "a") as running:
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert "no result collected" in runner.stderr.read()
+    assert git(checkout, "rev-parse", "HEAD") == before
+    assert not (checkout / "results" / "waits").exists()

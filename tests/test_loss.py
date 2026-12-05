@@ -25,9 +25,9 @@ from speaker_correction.simulation import (
     Room,
     fit_linear,
     generate_input,
+    generate_room,
     held_out_error,
     no_correction,
-    simulate_room,
     target,
 )
 
@@ -207,10 +207,10 @@ def _dense_reference_fit(
     [
         (_tiny_room(), 300, 12, 3, 0.0, "none"),
         (_tiny_room(), 300, 12, 3, 1e-3, [1.0, -0.9]),
-        (simulate_room(seed=0, length_s=0.01), 2_000, 256, 128, 1e-6, "none"),
-        (simulate_room(seed=1, length_s=0.01), 2_000, 256, 128, 1e-6, [0.25, 0.5, 0.25]),
+        (generate_room(seed=0, length_s=0.01), 2_000, 256, 128, 1e-6, "none"),
+        (generate_room(seed=1, length_s=0.01), 2_000, 256, 128, 1e-6, [0.25, 0.5, 0.25]),
         (_tiny_room(), 300, 12, 3, 0.0, erb_weighting(48_000)),
-        (simulate_room(seed=2, length_s=0.01), 2_000, 256, 128, 1e-6, erb_weighting(48_000)),
+        (generate_room(seed=2, length_s=0.01), 2_000, 256, 128, 1e-6, erb_weighting(48_000)),
     ],
 )
 def test_the_fit_matches_a_dense_reference_solve(
@@ -379,7 +379,7 @@ def test_a_malformed_band_bank_is_refused(filters):
 
 
 def test_a_fit_and_its_score_with_the_erb_bands_are_finite_and_agree():
-    room = simulate_room(seed=0, length_s=0.02)
+    room = generate_room(seed=0, length_s=0.02)
     bands = erb_weighting(room.sample_rate)
     fitting = generate_input(seed=1, frames=9_600)
     held_out = generate_input(seed=2, frames=9_600)

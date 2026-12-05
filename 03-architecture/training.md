@@ -128,6 +128,8 @@ The auditory bands are 4th-order gammatone filters, one per ERB, centred from 20
 3. Design a short filter with that response.
 4. Pass the error through the filter, then square and average it.
 
+`speaker_correction.weighting.iso226_weighting(sample_rate_hz, listening_level_phon)` builds this filter from the ISO 226:2003 contour, normalised to 0 dB at 1 kHz. Until the listening level is calibrated, simulation supplies the level.
+
 The contours were measured with single pure tones in a free field on young listeners. They describe how loud a tone sounds. How audible a reproduction error is in music is a different question. Using the contours as error weights is a reasoned choice. Its value as an error weighting still needs testing. See [ISO 226 background](../06-research/iso-226.md).
 
 ### How sensitive the result is

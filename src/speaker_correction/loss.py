@@ -241,15 +241,62 @@ def waveform_error(y: Any, d: Any, weighting: Weighting = "none") -> Any:
     if not isinstance(weighting, BandWeighting):
         error_filter(weighting)
     _check_signals(y, d)
-    torch = sys.modules.get("torch")
-    if torch is not None and (isinstance(y, torch.Tensor) or isinstance(d, torch.Tensor)):
+    torch = _torch_if(y, d)
+    if torch is not None:
         if isinstance(weighting, BandWeighting):
             return _torch_band_error(torch, y, d, weighting)
-        return _torch_waveform_error(torch, y, d, error_filter(weighting))
+        residual = torch.as_tensor(y) - torch.as_tensor(d)
+        return _torch_filtered_mean_square(torch, residual, error_filter(weighting))
     if isinstance(weighting, BandWeighting):
         return float(numpy.nanmean(band_errors(y, d, weighting)))
     residual = numpy.asarray(y, dtype=numpy.float64) - numpy.asarray(d, dtype=numpy.float64)
     return float(numpy.mean(weight(residual, weighting) ** 2))
+
+
+def effort_penalty(u: Any, effort_lambda: float, effort_filter: Weighting = "none") -> Any:
+    """The effort penalty (P-01): `effort_lambda` times the mean of the squared
+    drive `u` after the fixed effort filter, time on the last axis, averaged over
+    output samples (and speakers, on leading axes).
+
+    This is the second term of the loss, `λ · mean((V * u)²)` in training.md, with
+    `u` the signal the corrector sends to the speaker. It charges for drive
+    energy, so it caps boost: at one frequency where the room passes a fraction
+    `g`, the best corrector gain becomes `g / (g² + λ)`, at most `1 / (2√λ)`.
+    `effort_filter` is `V`, named and checked as a weighting is: `"none"` (the
+    identity) or its taps. It lets the penalty be stricter in chosen ranges.
+
+    NumPy arrays give a float; torch tensors give a scalar tensor that
+    backpropagates to `u`.
+    """
+    effort_lambda = check_effort_lambda(effort_lambda)
+    try:
+        taps = error_filter(effort_filter)
+    except ValueError as problem:
+        raise ValueError(f"effort filter: {problem}") from None
+    if len(u.shape) == 0 or u.shape[-1] == 0:
+        raise ValueError("the drive holds no samples to charge for")
+    torch = _torch_if(u)
+    if torch is not None:
+        return effort_lambda * _torch_filtered_mean_square(torch, torch.as_tensor(u), taps)
+    drive = numpy.asarray(u, dtype=numpy.float64)
+    return effort_lambda * float(numpy.mean(weight(drive, taps) ** 2))
+
+
+def check_effort_lambda(effort_lambda: float) -> float:
+    """`effort_lambda` as a float, refused unless finite and not negative."""
+    effort_lambda = float(effort_lambda)
+    if not 0.0 <= effort_lambda < float("inf"):
+        raise ValueError(f"effort_lambda must be finite and not negative, not {effort_lambda}")
+    return effort_lambda
+
+
+def _torch_if(*signals: Any) -> Any:
+    """torch, if any of `signals` is a tensor; None otherwise. torch is never
+    imported here, so NumPy callers do not load it."""
+    torch = sys.modules.get("torch")
+    if torch is not None and any(isinstance(s, torch.Tensor) for s in signals):
+        return torch
+    return None
 
 
 def _torch_filter(torch: Any, signal: Any, filters: numpy.ndarray) -> Any:
@@ -260,9 +307,8 @@ def _torch_filter(torch: Any, signal: Any, filters: numpy.ndarray) -> Any:
     return torch.nn.functional.conv1d(padded, kernel.flip(-1).unsqueeze(1))
 
 
-def _torch_waveform_error(torch: Any, y: Any, d: Any, taps: numpy.ndarray) -> Any:
-    residual = torch.as_tensor(y) - torch.as_tensor(d)
-    return torch.mean(_torch_filter(torch, residual, taps[None, :]) ** 2)
+def _torch_filtered_mean_square(torch: Any, signal: Any, taps: numpy.ndarray) -> Any:
+    return torch.mean(_torch_filter(torch, signal, taps[None, :]) ** 2)
 
 
 def _torch_band_error(torch: Any, y: Any, d: Any, weighting: BandWeighting) -> Any:

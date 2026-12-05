@@ -77,7 +77,7 @@ def simulate(seed: int, seconds: float, sample_rate: int, effort_lambda: float =
         room,
         generate_input(seed=seed + 1, frames=frames),
         lookback_ms=SIMULATE_LOOKBACK * 1000 / sample_rate,
-        lookahead=SIMULATE_LOOKAHEAD,
+        lookahead_ms=SIMULATE_LOOKAHEAD * 1000 / sample_rate,
         sample_rate_hz=sample_rate,
         effort_lambda=effort_lambda,
     )

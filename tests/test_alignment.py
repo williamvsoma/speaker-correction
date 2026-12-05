@@ -160,7 +160,7 @@ def test_the_fit_starts_from_aligned_arrivals_and_keeps_the_original_target(effo
         rooms,
         x,
         lookback_ms=(taps - 1 - lookahead) / 48,
-        lookahead=lookahead,
+        lookahead_ms=lookahead / 48,
         linear_regularization=1e-6,
         effort_lambda=effort_lambda,
         alignment=alignment,
@@ -221,7 +221,7 @@ def test_the_score_uses_the_alignment_the_fit_used():
         rooms,
         generate_stereo_input(seed=22, frames=4_000),
         lookback_ms=255 / 48,
-        lookahead=256,
+        lookahead_ms=256 / 48,
         alignment=alignment,
     )
     held_out = generate_stereo_input(seed=23, frames=4_000)
@@ -245,7 +245,7 @@ def test_the_fit_refuses_an_alignment_for_one_speaker():
             _room(2),
             generate_input(seed=24, frames=300),
             lookback_ms=8 / 48,
-            lookahead=3,
+            lookahead_ms=3 / 48,
             alignment=(0, 1),
         )
 
@@ -257,6 +257,6 @@ def test_the_fit_refuses_an_alignment_beyond_the_lookahead():
     rooms = (generate_room(seed=0, length_s=0.01), generate_room(seed=1, length_s=0.01))
     x = generate_stereo_input(seed=25, frames=2_000)
     with pytest.raises(ValueError, match=r"alignment.*27.*lookahead.*16"):
-        fit_linear(rooms, x, lookback_ms=495 / 48, lookahead=16, alignment=(0, 27))
+        fit_linear(rooms, x, lookback_ms=495 / 48, lookahead_ms=16 / 48, alignment=(0, 27))
     # An alignment up to the lookahead is fitted.
-    fit_linear(rooms, x, lookback_ms=484 / 48, lookahead=27, alignment=(0, 27))
+    fit_linear(rooms, x, lookback_ms=484 / 48, lookahead_ms=27 / 48, alignment=(0, 27))

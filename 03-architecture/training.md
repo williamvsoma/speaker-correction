@@ -28,6 +28,8 @@ Roll off the bottom of the original before using it as the target (P-41). Willia
 
 Use the [close-up recordings](measurement.md#near-field-measurement) of each woofer and port to get the shape from the speaker itself (P-07). At the listening position, room resonances can hide that shape. Use the same roll-off for every method. This sets the low end of the target bandwidth from [review finding 4](../04-decisions/spec-review.md).
 
+In simulation, `speaker_correction.shared_target.stereo_target(rooms, x, lookahead_ms=..., calibration_gain=..., bass_rolloff=...)` builds this target once from the original input at each mic position: each speaker's first arrival there (the rooms' travel delays, or arrival times read from the solo sweeps), before any time alignment, plus the one lookahead. `take_targets` builds every generated take's target with one calibration gain, so the takes keep their relative levels. Until the close-up recordings exist, `synthetic_bass_rolloff` stands in for the speakers' roll-off: a fourth-order Butterworth high-pass, minimum phase and flat above its corner, which `with_bass_rolloff` also gives the simulated speakers, so the comparison is matched. `fit_linear(..., target=...)` and `held_out_error(..., target=...)` fit and score against the supplied target, and `score_predictions` scores every method's mic signals, bypass, linear or corrected, against its identical samples.
+
 ## Loss
 
 The loss combines weighted error with the effort penalty (P-01).
@@ -89,6 +91,8 @@ William suggested finding a value with a clear basis or starting with a large va
 - **Try a very large cap.** Train once with a very large allowed boost and inspect boost by frequency, as in the uncapped cross-feed run (D-26). If boost stays within the measured allowance, the cap is doing little and the exact value matters little. If boost is large, its frequency shows where to look.
 
 Claude expects two places to check. A narrow [null](../GLOSSARY.md#null) at one mic position can draw boost that makes other positions worse. Training across several positions should already discourage that. The run checks whether it does. The other place is the lowest bass, where the speakers produce little sound. The agreed bass target follows the speakers’ own roll-off (P-41).
+
+`speaker_correction.boost.boost_response(filters, room, frequencies_hz=..., positions=...)` gives a fitted corrector's gain by frequency, from the input to each speaker's drive, beside each speaker's room response at each position, on one frequency grid. Gains are linear amplitude ratios. A speaker's drive gain counts both input paths that feed it, with the two inputs uncorrelated and at the same level, so the input passed straight to its speaker is 1 (0 dB). The room gain is the mic signal over the drive, with the target's level at 1. Two fits on the same grid compare directly, a large-boost fit against a penalised one.
 
 ### Frequency limits on boost
 

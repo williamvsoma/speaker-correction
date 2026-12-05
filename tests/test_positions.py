@@ -197,7 +197,7 @@ def test_conflicting_positions_share_one_fit_at_their_mean():
             volume,
             x,
             lookback_ms=(7 - lookahead) / 48,
-            lookahead=lookahead,
+            lookahead_ms=lookahead / 48,
             linear_regularization=0.0,
             positions=positions,
         )
@@ -222,10 +222,10 @@ def test_the_shared_fit_does_best_on_the_mean_of_the_positions():
     volume = _two_positions()
     fitting = generate_input(seed=7, frames=600)
     each = {
-        p: fit_linear(volume, fitting, lookback_ms=4 / 48, lookahead=1, positions=[p])
+        p: fit_linear(volume, fitting, lookback_ms=4 / 48, lookahead_ms=1 / 48, positions=[p])
         for p in volume
     }
-    shared = fit_linear(volume, fitting, lookback_ms=4 / 48, lookahead=1)
+    shared = fit_linear(volume, fitting, lookback_ms=4 / 48, lookahead_ms=1 / 48)
 
     for own in each.values():
         assert held_out_error(volume, shared, fitting) < held_out_error(volume, own, fitting)
@@ -242,10 +242,15 @@ def test_one_position_in_a_volume_fits_as_its_room_alone():
 
     for weighting in ("none", [1.0, -0.9], erb_weighting(SAMPLE_RATE)):
         alone = fit_linear(
-            volume["corner"], x, lookback_ms=7 / 48, lookahead=2, weighting=weighting
+            volume["corner"], x, lookback_ms=7 / 48, lookahead_ms=2 / 48, weighting=weighting
         )
         in_volume = fit_linear(
-            volume, x, lookback_ms=7 / 48, lookahead=2, weighting=weighting, positions=["corner"]
+            volume,
+            x,
+            lookback_ms=7 / 48,
+            lookahead_ms=2 / 48,
+            weighting=weighting,
+            positions=["corner"],
         )
         numpy.testing.assert_allclose(in_volume.taps, alone.taps, atol=1e-12)
 
@@ -261,7 +266,7 @@ def test_the_same_corrector_scores_a_position_kept_out_of_the_fit():
         volume,
         fitting,
         lookback_ms=5 / 48,
-        lookahead=2,
+        lookahead_ms=2 / 48,
         linear_regularization=1e-6,
         positions=["centre", "corner"],
     )
@@ -328,7 +333,7 @@ def test_the_volume_fit_matches_a_dense_reference_solve(weighting, regularisatio
         volume,
         signal,
         lookback_ms=8 / 48,
-        lookahead=3,
+        lookahead_ms=3 / 48,
         linear_regularization=regularisation,
         weighting=weighting,
     )
@@ -344,7 +349,7 @@ def test_the_fit_refuses_unknown_positions():
             _two_positions(),
             generate_input(1, 300),
             lookback_ms=4 / 48,
-            lookahead=1,
+            lookahead_ms=1 / 48,
             positions=["x"],
         )
 

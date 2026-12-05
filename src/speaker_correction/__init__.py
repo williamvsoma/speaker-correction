@@ -3,6 +3,7 @@
 import importlib.metadata
 
 from speaker_correction.alignment import align_speakers, estimate_arrival_times
+from speaker_correction.boost import BoostResponse, boost_response
 from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.linear_baseline import select_linear_baseline
 from speaker_correction.loss import (
@@ -10,6 +11,13 @@ from speaker_correction.loss import (
     erb_weighting,
     waveform_error,
     waveform_error_by_position,
+)
+from speaker_correction.shared_target import (
+    score_predictions,
+    stereo_target,
+    synthetic_bass_rolloff,
+    take_targets,
+    with_bass_rolloff,
 )
 from speaker_correction.simulated_takes import generate_simulated_takes
 from speaker_correction.simulation import (
@@ -27,10 +35,12 @@ from speaker_correction.simulation import (
 from speaker_correction.weighting import iso226_weighting
 
 __all__ = [
+    "BoostResponse",
     "LinearFilters",
     "SpeakerDistortion",
     "align_speakers",
     "apply_linear",
+    "boost_response",
     "effort_penalty",
     "erb_weighting",
     "estimate_arrival_times",
@@ -43,11 +53,16 @@ __all__ = [
     "held_out_error_by_position",
     "iso226_weighting",
     "predict_mics",
+    "score_predictions",
     "select_linear_baseline",
     "simulate_room",
     "simulated_distortion",
+    "stereo_target",
+    "synthetic_bass_rolloff",
+    "take_targets",
     "waveform_error",
     "waveform_error_by_position",
+    "with_bass_rolloff",
 ]
 
 __version__ = importlib.metadata.version("speaker-correction")

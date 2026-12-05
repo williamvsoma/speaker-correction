@@ -3,11 +3,12 @@
 The peak limit is digital full scale (D-27), for the stored samples and for the
 waveform reconstructed from them alike. Each speaker's signal is checked in turn:
 its stored sample peak against full scale, then its true peak (P-35, `true_peak`),
-then the highest fast (0.8 s) average of its woofer and tweeter bands against each
-band's fast sustained limit (P-28, `sustained`). Every limit is checked on its own,
-so a sample above full scale fails the true peak too, the waveform passing through
-it. The slow averages are later checks that add their failures to the same verdict.
-The check never alters the signal, and nothing here plays or records.
+then the four sustained levels of its woofer and tweeter bands, the highest fast
+(0.8 s) and slow (20 s) average of each, against the four sustained limits (P-28,
+`sustained.measure_sustained_levels`). Every limit is checked on its own, so a
+sample above full scale fails the true peak too, the waveform passing through it.
+A level exactly at its limit passes; no margin is added. The check never alters
+the signal, and nothing here plays or records.
 """
 
 import argparse
@@ -19,12 +20,7 @@ from os import PathLike
 import numpy
 import soundfile
 
-from speaker_correction.sustained import (
-    FAST_TIME_CONSTANT_S,
-    highest_average_dbfs,
-    tweeter_band,
-    woofer_band,
-)
+from speaker_correction.sustained import measure_sustained_levels
 from speaker_correction.true_peak import true_peak
 
 FULL_SCALE = 1.0
@@ -40,6 +36,16 @@ TWEETER_FAST_LIMIT_DBFS = -24.0
 """The tweeter band's fast (0.8 s) average limit, an RMS level in dBFS: the agreed
 starting value (P-28), 13 dB below the woofer's, until it is measured on William's
 music (Q-24). Kept here for the same reason (Q-22)."""
+
+WOOFER_SLOW_LIMIT_DBFS = -14.0
+"""The woofer band's slow (20 s) average limit, an RMS level in dBFS: the agreed
+starting value (P-28), 3 dB below its fast limit, until it is measured on
+William's music (Q-24). Kept here for the same reason (Q-22)."""
+
+TWEETER_SLOW_LIMIT_DBFS = -27.0
+"""The tweeter band's slow (20 s) average limit, an RMS level in dBFS: the agreed
+starting value (P-28), 3 dB below its fast limit, until it is measured on
+William's music (Q-24). Kept here for the same reason (Q-22)."""
 
 
 @dataclass(frozen=True)
@@ -117,12 +123,14 @@ def _true_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
 def _sustained_failures(signal: numpy.ndarray, sample_rate: float, speaker: int) -> list[Failure]:
     if not numpy.all(numpy.isfinite(signal)):
         return []  # already refused as not finite; an average of NaN says nothing more
+    levels = measure_sustained_levels(signal, sample_rate)
     failures: list[Failure] = []
-    for name, band, limit in (
-        ("woofer fast average", woofer_band, WOOFER_FAST_LIMIT_DBFS),
-        ("tweeter fast average", tweeter_band, TWEETER_FAST_LIMIT_DBFS),
+    for name, level, limit in (
+        ("woofer fast average", levels.woofer_fast, WOOFER_FAST_LIMIT_DBFS),
+        ("woofer slow average", levels.woofer_slow, WOOFER_SLOW_LIMIT_DBFS),
+        ("tweeter fast average", levels.tweeter_fast, TWEETER_FAST_LIMIT_DBFS),
+        ("tweeter slow average", levels.tweeter_slow, TWEETER_SLOW_LIMIT_DBFS),
     ):
-        level = highest_average_dbfs(band(signal, sample_rate), sample_rate, FAST_TIME_CONSTANT_S)
         if level > limit:
             failures.append(Failure(name, speaker, level - limit))
     return failures

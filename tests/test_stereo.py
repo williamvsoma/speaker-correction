@@ -240,7 +240,7 @@ def test_the_four_filters_match_a_dense_reference_solve(
         rooms,
         x,
         lookback_ms=(taps - 1 - lookahead) / 48,
-        lookahead=lookahead,
+        lookahead_ms=lookahead / 48,
         linear_regularization=regularisation,
         weighting=weighting,
         effort_lambda=effort_lambda,
@@ -255,7 +255,10 @@ def test_the_four_filters_match_a_dense_reference_solve(
 def _fitted_tiny_case() -> tuple[tuple[Room, Room], LinearFilters]:
     rooms = (generate_room(seed=1, length_s=0.01), generate_room(seed=2, length_s=0.01))
     filters = fit_linear(
-        rooms, generate_stereo_input(seed=9, frames=4_000), lookback_ms=255 / 48, lookahead=256
+        rooms,
+        generate_stereo_input(seed=9, frames=4_000),
+        lookback_ms=255 / 48,
+        lookahead_ms=256 / 48,
     )
     return rooms, filters
 
@@ -312,7 +315,7 @@ def test_the_stereo_fit_is_charged_for_the_drive_to_both_speakers():
 
     def drive_effort(effort_lambda: float) -> float:
         filters = fit_linear(
-            rooms, x, lookback_ms=255 / 48, lookahead=256, effort_lambda=effort_lambda
+            rooms, x, lookback_ms=255 / 48, lookahead_ms=256 / 48, effort_lambda=effort_lambda
         )
         return effort_penalty(apply_linear(held_out, filters), effort_lambda=1.0)
 
@@ -322,12 +325,14 @@ def test_the_stereo_fit_is_charged_for_the_drive_to_both_speakers():
 def test_the_stereo_fit_refuses_a_mono_input_and_no_regularisation():
     rooms = _tiny_rooms()
     with pytest.raises(ValueError, match="two channels"):
-        fit_linear(rooms, generate_input(seed=15, frames=300), lookback_ms=8 / 48, lookahead=3)
+        fit_linear(
+            rooms, generate_input(seed=15, frames=300), lookback_ms=8 / 48, lookahead_ms=3 / 48
+        )
     with pytest.raises(ValueError, match="regularisation"):
         fit_linear(
             rooms,
             generate_stereo_input(seed=15, frames=300),
             lookback_ms=8 / 48,
-            lookahead=3,
+            lookahead_ms=3 / 48,
             linear_regularization=0,
         )

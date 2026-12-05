@@ -122,8 +122,8 @@ class ClockedDevice(FakeAudioDevice):
         self._returned = None
         self.stopped_at = None
 
-    def read_block(self, role, frames):
-        block = super().read_block(role, frames)
+    def read_block(self, role, frames, timeout=None):
+        block = super().read_block(role, frames, timeout)
         if role == MEASUREMENT:
             end = block.start_frame + len(block.samples)
             self.now = max(self.now, end / FS + CAPTURE_LATENCY_S)
@@ -142,7 +142,8 @@ def device(mic_codes, cls=FakeAudioDevice):
     return cls(
         [
             ScriptedInput(UMIK, mic_codes),
-            ScriptedInput(BOX, np.zeros(frames, dtype=np.int32)),
+            # the timing mic's own noise: a held value would read as a frozen input
+            ScriptedInput(BOX, np.random.default_rng(7).integers(-64, 64, frames, dtype=np.int32)),
         ],
         output_channels=2,
     )

@@ -11,6 +11,7 @@ from speaker_correction.simulation import (
     simulate_room,
     simulated_distortion,
 )
+from speaker_correction.weighting import iso226_weighting
 
 __all__ = [
     "SpeakerDistortion",
@@ -18,6 +19,7 @@ __all__ = [
     "fit_linear",
     "generate_room",
     "held_out_error",
+    "iso226_weighting",
     "simulate_room",
     "simulated_distortion",
     "waveform_error",

@@ -72,6 +72,25 @@ def test_the_response_is_the_published_sensitivity_ratio(level, sample_rate_hz):
     assert response[0] == pytest.approx(wanted[0], abs=1.0)
 
 
+@pytest.mark.parametrize("level", [20, 40, 80, 90])
+@pytest.mark.parametrize("sample_rate_hz", [22_050, 44_100, 48_000, 96_000])
+def test_the_response_follows_the_contour_at_every_contour_frequency(level, sample_rate_hz):
+    # The module's stated bounds: within 0.25 dB of the contour above 20 Hz and
+    # within 1.1 dB at 20 Hz, at every contour frequency below the Nyquist
+    # frequency and at both ends of the accepted range of levels.
+    frequencies, spl = iso226_contour(level)
+    wanted = spl[list(frequencies).index(1000)] - spl
+    below_nyquist = frequencies < sample_rate_hz / 2
+
+    response = _response_db(
+        iso226_weighting(sample_rate_hz, level), frequencies[below_nyquist], sample_rate_hz
+    )
+
+    error = numpy.abs(response - wanted[below_nyquist])
+    assert error[0] <= 1.1
+    assert numpy.max(error[1:]) <= 0.25
+
+
 def test_changing_the_simulated_level_changes_the_curve():
     sample_rate_hz = 48_000
     quiet = _response_db(iso226_weighting(sample_rate_hz, 40), [100, 1000], sample_rate_hz)

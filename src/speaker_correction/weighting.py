@@ -22,7 +22,7 @@ keeps the filter's gain bounded where the standard says nothing.
 The filter is minimum phase, so its energy comes first and the least is lost to
 the tail the error drops past the signal's end; its phase does not change the
 error of a long signal. It is about 43 ms long (2064 taps at 48 kHz), within
-0.25 dB of the contour from 25 Hz to 12.5 kHz and within 1 dB at 20 Hz.
+0.25 dB of the contour from 25 Hz to 12.5 kHz and within 1.1 dB at 20 Hz.
 """
 
 import math

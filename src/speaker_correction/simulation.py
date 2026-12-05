@@ -388,7 +388,9 @@ def fit_linear(
     `held_out_error` scores them with the same alignment. The target keeps each
     room's own first arrival (P-33): the alignment moves where each speaker's
     sound arrives, not where the target asks for it, and the filters make up the
-    difference within the lookahead.
+    difference within the lookahead. A causal filter can bring a drive earlier
+    only by up to its lookahead, so an alignment delay above the lookahead is
+    refused rather than fitted to filters that barely correct.
     """
     effort_lambda = check_effort_lambda(effort_lambda)
     if not 0 <= lookahead < taps:
@@ -397,6 +399,12 @@ def fit_linear(
     if not stereo and alignment is not None:
         raise ValueError("an alignment is for two speakers; one room takes none")
     delays = _check_alignment((0, 0) if alignment is None else alignment)
+    if max(delays) > lookahead:
+        raise ValueError(
+            f"an alignment delay of {max(delays)} samples is beyond the lookahead "
+            f"({lookahead}): the target keeps each speaker's first arrival, and a "
+            f"causal filter can bring a delayed drive earlier only within the lookahead"
+        )
     if stereo:
         rooms = _two_rooms(room)
         signal = _two_channels(signal, "a stereo fitting signal")

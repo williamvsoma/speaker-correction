@@ -244,3 +244,15 @@ def test_the_fit_refuses_an_alignment_for_one_speaker():
         fit_linear(
             _room(2), generate_input(seed=24, frames=300), taps=12, lookahead=3, alignment=(0, 1)
         )
+
+
+def test_the_fit_refuses_an_alignment_beyond_the_lookahead():
+    # The target keeps each speaker's original first arrival, so a delayed drive
+    # must be brought that much earlier, which a causal filter can do only
+    # within its lookahead.
+    rooms = (generate_room(seed=0, length_s=0.01), generate_room(seed=1, length_s=0.01))
+    x = generate_stereo_input(seed=25, frames=2_000)
+    with pytest.raises(ValueError, match=r"alignment.*27.*lookahead.*16"):
+        fit_linear(rooms, x, taps=512, lookahead=16, alignment=(0, 27))
+    # An alignment up to the lookahead is fitted.
+    fit_linear(rooms, x, taps=512, lookahead=27, alignment=(0, 27))

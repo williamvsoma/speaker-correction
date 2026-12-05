@@ -44,7 +44,9 @@ HIGHEST_BAND_HZ = 20_000.0
 """No band is centred above the top of hearing, nor above 0.45 of the sample rate."""
 
 FLOOR_DB = -60.0
-"""How far below the target's loudest band a band may be and still count."""
+"""How far below the target's loudest band a band may be and still count. A
+numerical safeguard against dividing by near-zero band energies, not a
+perceptual threshold; whether it changes the result is open (Q-10)."""
 
 _TAIL_DB = -60.0
 """Each band filter runs until the lowest band's envelope is this far below its peak."""
@@ -108,7 +110,13 @@ def erb_weighting(sample_rate_hz: float, floor_db: float = FLOOR_DB) -> BandWeig
 
     Each band is a 4th-order gammatone FIR filter of bandwidth 1.019 ERB (SciPy's
     `gammatone`). All filters have one length: until the lowest band's envelope
-    has fallen 60 dB below its peak (4,094 taps, 85 ms, at 48 kHz).
+    has fallen 60 dB below its peak (4,096 taps, 85 ms, at 48 kHz).
+
+    A band's target energy is summed over samples and mic positions. A band is
+    inactive, and its error does not count, where the target has no energy in it
+    or more than `floor_db` (default `FLOOR_DB`, -60 dB) less than in its loudest
+    band. The floor is a numerical safeguard against dividing by near-zero band
+    energies, not a perceptual threshold (03-architecture/training.md, Q-10).
     """
     rate = float(sample_rate_hz)
     if not (math.isfinite(rate) and 0.45 * rate > LOWEST_BAND_HZ):

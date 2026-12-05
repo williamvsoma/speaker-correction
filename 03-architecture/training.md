@@ -119,6 +119,8 @@ Plain MSE already has a weighting built in: the spectrum of the music. Music has
 
 Proposed (P-02): train with the equal-loudness weighting at the calibrated listening level, and compare with the other candidates in simulation.
 
+The auditory bands are 4th-order gammatone filters, one per ERB, centred from 20 Hz up to 20 kHz or 0.45 of the sample rate, whichever is lower. A band's energy is summed over all samples and all mic positions. The fit counts each band's error relative to the energy of the fitting input's target in that band. The validation score counts it relative to the held-out target. A band is inactive, and its error does not count, where the target has no energy in it or more than 60 dB less than in its loudest band. That 60 dB floor is a numerical safeguard against dividing by near-zero band energies. It is not a perceptual threshold and does not come from hearing data. The experiment that compares the weightings treats it as open (Q-10).
+
 ### How the weighting is built
 
 1. Take the ISO 226 equal-loudness contour for the calibrated listening level.

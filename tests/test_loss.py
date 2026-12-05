@@ -253,7 +253,7 @@ def test_the_erb_bands_are_one_erb_apart_from_20_hz_to_20_khz():
     assert len(bands.centres_hz) == 41
     # Glasberg and Moore (1990): ERB = 24.7 (4.37 f / 1000 + 1)
     assert erb_hz(1000.0) == pytest.approx(132.639)
-    assert bands.filters.shape[0] == len(bands.centres_hz)
+    assert bands.filters.shape == (41, 4096)
     # Each band's filter passes most at its own centre.
     for centre, taps in zip(bands.centres_hz[::8], bands.filters[::8], strict=True):
         frequencies, response = scipy.signal.freqz(taps, worN=2**16, fs=48_000)

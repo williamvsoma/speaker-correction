@@ -90,6 +90,8 @@ William suggested finding a value with a clear basis or starting with a large va
 
 Claude expects two places to check. A narrow [null](../GLOSSARY.md#null) at one mic position can draw boost that makes other positions worse. Training across several positions should already discourage that. The run checks whether it does. The other place is the lowest bass, where the speakers produce little sound. The agreed bass target follows the speakers’ own roll-off (P-41).
 
+`speaker_correction.boost.boost_response(filters, room, frequencies_hz=..., positions=...)` gives a fitted corrector's gain by frequency, from the input to each speaker's drive, beside each speaker's room response at each position, on one frequency grid. Gains are linear amplitude ratios. A speaker's drive gain counts both input paths that feed it, with the two inputs uncorrelated and at the same level, so the input passed straight to its speaker is 1 (0 dB). The room gain is the mic signal over the drive, with the target's level at 1. Two fits on the same grid compare directly, a large-boost fit against a penalised one.
+
 ### Frequency limits on boost
 
 Nulls are handled without a classifier that labels them as unfixable. The filter `V` lets the penalty be stricter in chosen ranges, for example below the speaker's lowest usable frequency, to protect the woofer.

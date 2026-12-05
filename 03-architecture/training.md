@@ -238,6 +238,8 @@ Tune the linear filters' length and smoothing on validation data for both system
 
 William notes that improving the linear part helps both systems. Claude distinguishes improving how the filters are fitted from reusing fitted weights. Joint training can fit filters that work well with the network and differ from the best filters on their own. Train the linear-only baseline separately, on its own (P-32).
 
+What is built (Claude's choices, `speaker_correction.linear_baseline`). `fit_linear_baseline` plays the training takes one after another, each followed by silence, through the frozen forward model at every fitted position. It starts from the regularised least-squares fit to the model's room responses. It then makes Adam updates through the whole model, its drivers included, on the waveform and effort objective with the same regularisation and smoothing. After each update the cross paths are projected within the cap. It keeps the filters with the lowest objective, so with linear drivers it keeps the start. `tune_linear_baseline` fits each lookback, lookahead and smoothing in a search afresh and scores it on the validation takes through the same model. It refuses a lookahead beyond the delay limit. The fit reads the training portion and the score the validation portion; neither reads the locked test. The forward model predicts only where it was fitted, so validation here holds out kind of sound, source and day, not position.
+
 ## Training data
 
 - Takes with left alone, right alone and both together, for the acoustic sum test (D-16). Measure digital cross-feed separately (D-18).

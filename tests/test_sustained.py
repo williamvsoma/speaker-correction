@@ -8,7 +8,10 @@ import pytest
 
 from speaker_correction.sustained import (
     FAST_TIME_CONSTANT_S,
+    SLOW_TIME_CONSTANT_S,
+    SustainedLevels,
     highest_average_dbfs,
+    measure_sustained_levels,
     running_average,
     tweeter_band,
     woofer_band,
@@ -137,3 +140,65 @@ def test_silence_reads_minus_infinity():
 def test_a_time_constant_that_is_not_positive_is_an_error():
     with pytest.raises(ValueError):
         running_average(numpy.ones(10), SAMPLE_RATE, 0)
+
+
+def test_the_slow_time_constant_is_20_s():
+    assert SLOW_TIME_CONSTANT_S == 20.0
+
+
+def test_the_four_levels_of_a_held_bass_tone():
+    # A 40 s 100 Hz tone at full scale: the fast average settles at -3 dBFS, the slow
+    # one reaches 1 - exp(-2) of it; the tweeter band is far down on both.
+    levels = measure_sustained_levels(tone(1.0, 100, 40), SAMPLE_RATE)
+
+    assert isinstance(levels, SustainedLevels)
+    assert levels.woofer_fast == pytest.approx(HELD_FULL_SCALE_TONE_DBFS, abs=0.01)
+    assert levels.woofer_slow == pytest.approx(
+        HELD_FULL_SCALE_TONE_DBFS + 10 * math.log10(1 - math.exp(-2)), abs=0.01
+    )
+    expected_tweeter = HELD_FULL_SCALE_TONE_DBFS - high_pass_loss_db(100)
+    assert levels.tweeter_fast == pytest.approx(expected_tweeter, abs=0.05)
+    assert levels.tweeter_slow == pytest.approx(
+        expected_tweeter + 10 * math.log10(1 - math.exp(-2)), abs=0.05
+    )
+
+
+def test_the_four_levels_of_a_held_high_tone():
+    levels = measure_sustained_levels(tone(0.1, 15000, 40), SAMPLE_RATE)
+
+    held = HELD_FULL_SCALE_TONE_DBFS - 20
+    assert levels.tweeter_fast == pytest.approx(held, abs=0.05)
+    assert levels.tweeter_slow == pytest.approx(held + 10 * math.log10(1 - math.exp(-2)), abs=0.05)
+    assert levels.woofer_fast == pytest.approx(held - butterworth_loss_db(15000), abs=0.05)
+    assert levels.woofer_slow < levels.woofer_fast
+
+
+def test_the_fast_levels_are_those_of_the_band_measurements():
+    signal = numpy.concatenate([tone(0.5, 300, 3), tone(0.2, 6000, 2), numpy.zeros(SAMPLE_RATE)])
+
+    levels = measure_sustained_levels(signal, SAMPLE_RATE)
+
+    assert levels.woofer_fast == woofer_fast_dbfs(signal)
+    assert levels.tweeter_fast == tweeter_fast_dbfs(signal)
+
+
+def test_a_short_burst_reads_far_lower_on_the_slow_average():
+    # level-limits.md, Why two averages: the slow average barely sees one second.
+    burst = numpy.concatenate([tone(1.0, 100, 1), numpy.zeros(SAMPLE_RATE)])
+
+    levels = measure_sustained_levels(burst, SAMPLE_RATE)
+
+    expected = HELD_FULL_SCALE_TONE_DBFS + 10 * math.log10(1 - math.exp(-1 / 20))
+    assert levels.woofer_slow == pytest.approx(expected, abs=0.05)
+    assert levels.woofer_fast - levels.woofer_slow > 10
+
+
+def test_silence_reads_minus_infinity_on_all_four():
+    for frames in (0, 480):
+        levels = measure_sustained_levels(numpy.zeros(frames), SAMPLE_RATE)
+        assert levels == SustainedLevels(-math.inf, -math.inf, -math.inf, -math.inf)
+
+
+def test_the_measurement_takes_one_speaker_signal_only():
+    with pytest.raises(ValueError):
+        measure_sustained_levels(numpy.zeros((480, 2)), SAMPLE_RATE)

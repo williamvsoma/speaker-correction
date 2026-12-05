@@ -113,6 +113,10 @@ Here, the name of the corrector's neural stage: the [neural driver correction](0
 
 Elsewhere, in the loss and the analysis notes, "residual" means the error left over: `y - d` in the loss, or what is left after the aligned linear response. That error is not the neural stage, and the two meanings are not the same thing.
 
+## Speaker gain
+
+One learned number per speaker around the shared [residual](#residual) (P-30). The speaker's signal is multiplied by it on the way into the network, and the network's correction is divided by it on the way out. The rear volume knobs can differ, so the same digital signal can drive the two speakers at different real levels; the gain lets the one network see each speaker at its own level. The running average of power the network also sees is taken of the multiplied signal, separately for each speaker.
+
 ## Held-out data
 
 Recordings kept out of training. Validation data helps choose settings and when to stop. The locked test portion is opened once after choices are frozen. It checks positions and kinds of sound kept out of training. The different-day result reflects the goal of correction that holds across days. Report it separately from the same-session result (D-31). See [training.md](03-architecture/training.md#held-out-data).

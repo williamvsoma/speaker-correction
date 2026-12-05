@@ -1,29 +1,39 @@
 """Joint training of the corrector for Route A (P-05, D-04, D-14, D-30).
 
 The corrector is the four linear filters followed by one shared neural
-residual (corrector.md, Structure):
+residual (corrector.md, Structure), with one learned gain per speaker around
+it (P-30):
 
-    x ──> four linear filters, then each speaker's alignment ──> linear drive
-      ──> + residual(linear drive), each speaker on its own ──> drive u
+    x ──> four linear filters, then each speaker's alignment ──> linear drive v
+      ──> + residual(g·v, power(g·v)) / g, each speaker on its own ──> drive u
+
+`g` is the speaker's gain and `power(g·v)` the running average of the
+gain-scaled drive's square (corrector.md, Inputs; GLOSSARY.md, Running
+average), the stand-in for voice-coil temperature. Each speaker has its own
+power history, from silence at the start of the input.
 
 `initialize_corrector` starts it at step 3 of the training procedure: the
 filters a regularised least-squares fit returned (`simulation.fit_linear`),
-with their alignment, and a residual whose correction is zero for every
-input, so the full system starts exactly at the linear fit (P-05). It proves
-that on probe signals before anything trains.
+with their alignment, the starting speaker gains and power time constant,
+and a residual whose correction is zero for every input, so the full system
+starts exactly at the linear fit (P-05), whatever the gains. It proves that
+on probe signals before anything trains.
 
 The residual is one network with shared weights (D-30): `apply_corrector`
-passes each speaker's full linear drive, cross-feed included (D-14), through
-the same weights as its own sequence, with its own state, and adds what it
-gives to that drive. Errors from both speakers adjust the same weights.
+passes each speaker's full linear drive, cross-feed included (D-14),
+multiplied by that speaker's gain, through the same weights as its own
+sequence, with its own state and power history, and adds what it gives,
+divided by the same gain, to that drive. Errors from both speakers adjust the
+same weights; each gain learns from its own speaker, so the one network can
+work at each speaker's real drive level when the rear knobs differ (P-30).
 `build_residual` is the factory every neural candidate is built through
 (D-13, P-32): a candidate is a `Residual`, so later stages add a kind and
 train it here unchanged.
 
-`train_corrector` is step 4: it updates the linear filters and the residual
-together (D-04) by gradient descent on the configured `Objective`, the
-waveform error of the forward model's predicted mic signals against the
-target plus the effort penalty of the drive (P-01, D-02), through the frozen
+`train_corrector` is step 4: it updates the linear filters, the speaker
+gains and the residual together (D-04) by gradient descent on the
+configured `Objective`, the waveform error of the forward model's predicted
+mic signals against the target plus the effort penalty of the drive (P-01, D-02), through the frozen
 forward model (`forward_model.predict_mics`), whose fitted values are NumPy
 constants that no update reaches. With a cross-feed cap, every update of the
 linear filters is followed by the shared projection
@@ -77,6 +87,35 @@ below the music to well above full scale."""
 PROBE_FRAMES = 4_096
 """The length of each probe signal, in samples."""
 
+POWER_TIME_CONSTANT_S = 0.8
+"""The starting time constant of the power history, in seconds: with it the
+running average follows power roughly as a tweeter's coil temperature does
+(GLOSSARY.md, Running average; the pre-check's fast average)."""
+
+
+def running_power(drives: torch.Tensor, sample_rate: float, time_constant_s: float) -> torch.Tensor:
+    """Each speaker's power history: the first-order running average of the
+    square of its row of `drives` (speakers, frames), from silence, moving the
+    fraction 1 - exp(-1 / (time constant x sample rate)) of the way towards the
+    present square at each sample, as `sustained.running_average` does. Each
+    row is averaged on its own. It is computed as the average's impulse
+    response convolved with the squares, so the gradient reaches the drives;
+    it matches the sample-by-sample average to rounding (about 1e-16 of the
+    row's largest square)."""
+    frames = drives.shape[-1]
+    if frames == 0:
+        return drives.clone()
+    fraction = -math.expm1(-1 / (time_constant_s * sample_rate))
+    decay = torch.arange(frames, dtype=drives.dtype) * math.log1p(-fraction)
+    response = fraction * torch.exp(decay)
+    size = scipy.fft.next_fast_len(2 * frames - 1, real=True)
+    average = torch.fft.irfft(
+        torch.fft.rfft(drives**2, size) * torch.fft.rfft(response, size), size
+    )[..., :frames]
+    # A mean square is never negative; the transform's rounding can leave
+    # values of about -1e-17 where the drive is silent.
+    return average.clamp_min(0.0)
+
 
 # The residual candidates (D-13): one interface, built by one factory.
 
@@ -84,14 +123,24 @@ PROBE_FRAMES = 4_096
 class Residual(torch.nn.Module):
     """A neural candidate for the per-speaker driver correction.
 
-    `forward(drives)` takes the speakers' linear drives (speakers, frames) and
-    gives each speaker's correction (speakers, frames), each row on its own:
-    one sequence per speaker, with its own state (or context), through the one
-    set of weights (D-30). It must be causal and give no correction for
-    silence. `zero_correction_()` sets the weights so that the correction is
-    exactly zero for every input, and trainable from there: the Route A start
-    (P-05). Candidates are float64, as the linear filters are.
+    `forward(drives, power)` takes the speakers' gain-scaled drives (speakers,
+    frames) and each speaker's power history, the running average of its
+    drive's square (speakers, frames) (corrector.md, Inputs), and gives each
+    speaker's correction (speakers, frames), each row on its own: one sequence
+    per speaker, with its own state (or context), through the one set of
+    weights (D-30). It must be causal and give no correction for silence.
+    `zero_correction_()` sets the weights so that the correction is exactly
+    zero for every input, and trainable from there: the Route A start (P-05).
+    Candidates are float64, as the linear filters are.
+
+    `architecture` names the candidate and its settings, and `context` is how
+    many past samples, besides the present one, its settings let a correction
+    see (None for unbounded, as a recurrent network's state is). Both are
+    recorded by `candidate_profile.profile_candidate`.
     """
+
+    architecture: str = "residual"
+    context: int | None = None
 
     def zero_correction_(self) -> None:  # pragma: no cover - each candidate defines its own
         raise NotImplementedError
@@ -99,19 +148,21 @@ class Residual(torch.nn.Module):
 
 class TCNResidual(Residual):
     """A small TCN: causal dilated convolutions with `tanh` between them, the
-    dilation doubling each layer, then a 1x1 output layer. No layer has a
-    bias, so silence gets no correction. Its correction is zero when the
-    output layer is."""
+    dilation doubling each layer, then a 1x1 output layer. Its first layer
+    takes two channels, the drive and its power history. No layer has a bias,
+    so silence gets no correction. Its correction is zero when the output
+    layer is."""
 
     def __init__(self, channels: int = 8, layers: int = 3, kernel: int = 3):
         super().__init__()
         for name, value in (("channels", channels), ("layers", layers), ("kernel", kernel)):
             if not (isinstance(value, int) and value >= 1):
                 raise ValueError(f"the TCN's {name} must be a whole number from 1, not {value}")
+        self.architecture = f"tcn channels={channels} layers={layers} kernel={kernel}"
         self.paddings = [(kernel - 1) * 2**layer for layer in range(layers)]
         self.hidden = torch.nn.ModuleList(
             torch.nn.Conv1d(
-                1 if layer == 0 else channels,
+                2 if layer == 0 else channels,
                 channels,
                 kernel,
                 dilation=2**layer,
@@ -123,12 +174,12 @@ class TCNResidual(Residual):
         self.zero_correction_()
 
     @property
-    def context(self) -> int:
+    def context(self) -> int:  # type: ignore[override]
         """How many past samples, besides the present one, a correction sees."""
         return sum(self.paddings)
 
-    def forward(self, drives: torch.Tensor) -> torch.Tensor:
-        signal = drives.unsqueeze(1)
+    def forward(self, drives: torch.Tensor, power: torch.Tensor) -> torch.Tensor:
+        signal = torch.stack([drives, power], dim=1)
         for padding, layer in zip(self.paddings, self.hidden, strict=True):
             signal = torch.tanh(layer(torch.nn.functional.pad(signal, (padding, 0))))
         return self.output(signal).squeeze(1)
@@ -140,16 +191,19 @@ class TCNResidual(Residual):
 
 class PolynomialResidual(Residual):
     """The simple polynomial stage of P-32: each speaker's correction is
-    `a2·u² + a3·u³ + …` of its own linear drive, up to `order`, with no
-    memory. Zero coefficients give no correction."""
+    `a2·u² + a3·u³ + …` of its own drive, up to `order`, with no memory; it
+    does not use the power history. Zero coefficients give no correction."""
+
+    context = 0
 
     def __init__(self, order: int = 3):
         super().__init__()
         if not (isinstance(order, int) and order >= 2):
             raise ValueError(f"the polynomial's order must be a whole number from 2, not {order}")
+        self.architecture = f"polynomial order={order}"
         self.coefficients = torch.nn.Parameter(torch.zeros(order - 1))
 
-    def forward(self, drives: torch.Tensor) -> torch.Tensor:
+    def forward(self, drives: torch.Tensor, power: torch.Tensor) -> torch.Tensor:
         correction = torch.zeros_like(drives)
         for power, coefficient in enumerate(self.coefficients, start=2):
             correction = correction + coefficient * drives**power
@@ -180,16 +234,24 @@ def build_residual(kind: str = "tcn", *, seed: int = 0, **options: Any) -> Resid
     return residual.double()
 
 
-# The corrector: linear filters, then the shared residual.
+# The corrector: linear filters, then the shared residual between the gains.
 
 
 class Corrector(torch.nn.Module):
     """The linear filters, trainable (four float64 parameters, one per path
     of `LinearFilters`, `simulation.PATHS`), their lookahead, sample rate and
-    alignment, and the shared `residual`. `forward(x)` gives the drives for a
-    torch input (2, frames), keeping the gradient to both parts."""
+    alignment, one trainable gain per speaker (kept as its logarithm,
+    `log_gains`, so it stays positive), the power history's time constant, and
+    the shared `residual`. `forward(x)` gives the drives for a torch input
+    (2, frames), keeping the gradient to every part."""
 
-    def __init__(self, linear_filters: LinearFilters, residual: Residual):
+    def __init__(
+        self,
+        linear_filters: LinearFilters,
+        residual: Residual,
+        speaker_gains: tuple[float, float] = (1.0, 1.0),
+        power_time_constant_s: float = POWER_TIME_CONSTANT_S,
+    ):
         super().__init__()
         if not isinstance(linear_filters, LinearFilters):
             raise ValueError(
@@ -201,6 +263,29 @@ class Corrector(torch.nn.Module):
                 f"the residual must be a candidate from build_residual, not "
                 f"{type(residual).__name__}"
             )
+        if linear_filters.sample_rate is None:
+            raise ValueError(
+                "the linear filters must carry their sample rate: the power history's "
+                "time constant is in seconds"
+            )
+        gains = tuple(speaker_gains)
+        if len(gains) != SPEAKERS or not all(
+            isinstance(g, int | float) and math.isfinite(g) and g > 0 for g in gains
+        ):
+            raise ValueError(
+                f"give one finite gain above 0 per speaker (two), not {speaker_gains!r}"
+            )
+        if not (
+            isinstance(power_time_constant_s, int | float)
+            and math.isfinite(power_time_constant_s)
+            and power_time_constant_s > 0
+        ):
+            raise ValueError(
+                "the power time constant must be a finite number of seconds above 0, "
+                f"not {power_time_constant_s!r}"
+            )
+        self.power_time_constant_s = float(power_time_constant_s)
+        self.log_gains = torch.nn.Parameter(torch.log(torch.tensor(gains, dtype=torch.float64)))
         self.lookahead = linear_filters.lookahead
         self.sample_rate = linear_filters.sample_rate
         self.alignment = linear_filters.alignment
@@ -213,6 +298,21 @@ class Corrector(torch.nn.Module):
             }
         )
         self.residual = residual
+
+    @property
+    def speaker_gains(self) -> tuple[float, ...]:
+        """Each speaker's gain (left, right) as it stands."""
+        return tuple(float(g) for g in torch.exp(self.log_gains.detach()))
+
+    def correction(self, linear: torch.Tensor) -> torch.Tensor:
+        """Each speaker's neural correction of its linear drive `linear`
+        (2, frames): the drive times the speaker's gain, with the power history
+        of that gain-scaled drive, goes through the shared residual, and what
+        it gives is divided by the same gain (P-30)."""
+        gains = torch.exp(self.log_gains).unsqueeze(1)
+        scaled = gains * linear
+        power = running_power(scaled, self.sample_rate, self.power_time_constant_s)
+        return self.residual(scaled, power) / gains
 
     def linear_filters(self) -> LinearFilters:
         """The linear filters as they stand, as read-only `LinearFilters`."""
@@ -249,15 +349,23 @@ class Corrector(torch.nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         linear = self.linear_drives(x)
-        return linear + self.residual(linear)
+        return linear + self.correction(linear)
 
 
-def initialize_corrector(linear_filters: LinearFilters, *, residual: Residual) -> Corrector:
+def initialize_corrector(
+    linear_filters: LinearFilters,
+    *,
+    residual: Residual,
+    speaker_gains: tuple[float, float] = (1.0, 1.0),
+    power_time_constant_s: float = POWER_TIME_CONSTANT_S,
+) -> Corrector:
     """The Route A start (P-05): a `Corrector` holding a trainable copy of the
     regularised least-squares `linear_filters`, their lookahead, sample rate
-    and alignment, and a copy of `residual` set to a zero correction. Neither
-    the fitted filters nor the given residual are changed, so the linear-only
-    baseline keeps its own fit (P-32).
+    and alignment, the starting `speaker_gains` (left, right; trainable, P-30),
+    the power history's time constant `power_time_constant_s` in seconds, and
+    a copy of `residual` set to a zero correction. Neither the fitted filters
+    nor the given residual are changed, so the linear-only baseline keeps its
+    own fit (P-32).
 
     The zero start is proved before it is returned: on stereo probe noise
     from far below the music to well above full scale, the residual's
@@ -267,17 +375,17 @@ def initialize_corrector(linear_filters: LinearFilters, *, residual: Residual) -
     residual = copy.deepcopy(residual)
     if isinstance(residual, Residual):
         residual.zero_correction_()
-    corrector = Corrector(linear_filters, residual)
-    _prove_zero_correction(corrector.residual)
+    corrector = Corrector(linear_filters, residual, speaker_gains, power_time_constant_s)
+    _prove_zero_correction(corrector)
     return corrector
 
 
-def _prove_zero_correction(residual: Residual) -> None:
+def _prove_zero_correction(corrector: Corrector) -> None:
     rng = numpy.random.default_rng(0)
     with torch.no_grad():
         for level in PROBE_LEVELS:
             probe = torch.from_numpy(rng.normal(scale=level, size=(SPEAKERS, PROBE_FRAMES)))
-            correction = residual(probe)
+            correction = corrector.correction(probe)
             if tuple(correction.shape) != tuple(probe.shape):
                 raise ValueError(
                     f"the residual must give one correction per speaker and sample, "
@@ -297,10 +405,12 @@ def apply_corrector(x: Any, corrector: Corrector) -> Any:
 
     Each speaker's linear drive is `apply_linear`'s: its direct path plus the
     other input's cross path, then its alignment. That full drive goes through
-    the one shared residual on its own, with its own state, and the correction
-    is added to it (D-14, D-30). A NumPy input gives a NumPy array, the linear
-    part computed by `apply_linear` itself; a torch tensor gives a tensor that
-    keeps the gradient to the input, the filters and the shared weights.
+    the one shared residual on its own, multiplied by the speaker's gain and
+    with its own state and power history, and the correction, divided by the
+    same gain, is added to it (D-14, D-30, P-30). A NumPy input gives a NumPy
+    array, the linear part computed by `apply_linear` itself; a torch tensor
+    gives a tensor that keeps the gradient to the input, the filters, the
+    gains and the shared weights.
     """
     if not isinstance(corrector, Corrector):
         raise ValueError("give a Corrector from initialize_corrector")
@@ -311,7 +421,7 @@ def apply_corrector(x: Any, corrector: Corrector) -> Any:
     _check_input(x.shape)
     linear = apply_linear(x, corrector.linear_filters())
     with torch.no_grad():
-        correction = corrector.residual(torch.from_numpy(linear)).numpy()
+        correction = corrector.correction(torch.from_numpy(linear)).numpy()
     return linear + correction
 
 
@@ -373,11 +483,12 @@ def train_corrector(
     objective: Objective = Objective(),
     linear_learning_rate: float = 1e-5,
     residual_learning_rate: float = 1e-3,
+    gain_learning_rate: float = 1e-3,
     cross_feed_cap: "CrossFeedCap | None" = None,
     cross_feed_tolerance: float = CROSS_FEED_TOLERANCE,
 ) -> TrainingRun:
-    """Train a copy of `corrector`, its linear filters and residual together
-    (D-04), for `steps` updates through the frozen `forward_model` on the
+    """Train a copy of `corrector`, its linear filters, speaker gains and
+    residual together (D-04), for `steps` updates through the frozen `forward_model` on the
     training input `x` (2, frames) against `target`.
 
     `target` is a `shared_target.Target` built from `x` at the corrector's
@@ -386,8 +497,11 @@ def train_corrector(
     Every position must be fitted in the forward model. The forward model is
     not trained: its driver coefficients and room responses enter as
     constants. Each update is one Adam step on the whole input, the linear
-    filters at `linear_learning_rate` and the residual at
-    `residual_learning_rate`. `seed` fixes torch's random state for the run,
+    filters at `linear_learning_rate`, the residual at
+    `residual_learning_rate` and the logarithm of each speaker's gain at
+    `gain_learning_rate`. A gain moves once the residual gives a correction:
+    from the zero start, the first update reaches the residual's output layer
+    but not the gains. `seed` fixes torch's random state for the run,
     so a run repeats exactly.
 
     With `cross_feed_cap`, the starting filters must be within it (fit them
@@ -407,6 +521,7 @@ def train_corrector(
     for name, rate in (
         ("linear_learning_rate", linear_learning_rate),
         ("residual_learning_rate", residual_learning_rate),
+        ("gain_learning_rate", gain_learning_rate),
     ):
         if not (math.isfinite(rate) and rate >= 0):
             raise ValueError(f"{name} must be finite and not negative, not {rate}")
@@ -442,6 +557,7 @@ def train_corrector(
             [
                 {"params": list(trained.linear.values()), "lr": linear_learning_rate},
                 {"params": list(trained.residual.parameters()), "lr": residual_learning_rate},
+                {"params": [trained.log_gains], "lr": gain_learning_rate},
             ]
         )
         for _ in range(steps):

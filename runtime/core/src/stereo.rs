@@ -75,6 +75,15 @@ impl StereoFir {
         &self.right_to_left
     }
 
+    /// Put the four paths back to rest, their histories silent. Allocates
+    /// nothing.
+    pub fn reset(&mut self) {
+        self.left_to_left.reset();
+        self.right_to_right.reset();
+        self.left_to_right.reset();
+        self.right_to_left.reset();
+    }
+
     /// Filter the next block of the stereo input, `[left, right]`, into the
     /// two drives, `[left, right]`. Blocks may be of any length; the output
     /// is the same however the input is cut into blocks.

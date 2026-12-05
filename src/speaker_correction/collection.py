@@ -29,13 +29,25 @@ the session's playback history, then checked once more by the session before any
 frame plays (P-27), guarded by the level guard the caller's guard factory arms for
 it (D-29, P-35; `unattended_guard`), captured, and saved and listed in the
 manifest. The guard factory is required, so no run plays unguarded by accident.
+
+Before each take its wake step plays (`wake`): the wake signal on both speakers,
+the wait, and an awake check on each speaker, all in front of the take's drive, so
+capture and both guards run from the wake's first sample. The caller's wake factory
+gives the settings (`unattended_wake` reads the four `wake.*` keys from
+`rig/measured.toml`); it too is required. The wake section is checked from the
+session's history first, and the take's drive from the history the wake leaves.
+A missing wake setting fails the take at stage `wake` before anything opens; a wake
+signal the pre-check refuses at stage `refused`; a speaker that did not wake at
+stage `asleep`, before the take's drive plays, naming the speaker.
+
 The run ends:
 
 - `complete`: every planned take is recorded;
 - `move`: the next unfinished take is at another position. Nothing more plays;
   the agent asks William to move the mics, and the run goes on with `resume`;
 - `stopped`: a take failed. A refused pre-check, a refused level guard (stage
-  `guard`, nothing opened), a failed save, a latched stop
+  `guard`, nothing opened), missing wake settings (stage `wake`, nothing opened), a
+  speaker asleep (`asleep`), a failed save, a latched stop
   (`stop_latch`) or any other `TakeFailed` ends the run at that take, and the
   report names the take and the stage it failed at. A stop the level or capture
   guard made is latched by `record_take` and refuses every take until William or
@@ -56,7 +68,8 @@ resume as well.
 
 Nothing here opens a device: the session (and its device) comes from the caller.
 The command (`speaker-correction collect`) gets its guard factory from
-`command_guard` and its session from `open_session`. It has no verified UMIK-1
+`command_guard`, its wake factory from `command_wake` and its session from
+`open_session`. It has no verified UMIK-1
 calibration or device latency to arm the guard with yet, and no device until the
 macOS adapter is built, so on any machine today it refuses before a session opens
 and plays nothing.
@@ -99,6 +112,7 @@ from speaker_correction.takes import (
     take_listed,
 )
 from speaker_correction.umik_calibration import UmikCalibration
+from speaker_correction.wake import WakeRefused, WakeSettings, read_wake, wake_section
 
 SETUPS: dict[str, Callable[[], CaptureSetup]] = {
     "two-mic": two_mic_setup,
@@ -144,6 +158,10 @@ class NoLevelGuard(RuntimeError):
 
 GuardFactory = Callable[["PlannedTake"], LevelGuard | None]
 """Arms the level guard for one planned take; raises `GuardRefused` when it cannot."""
+
+WakeFactory = Callable[["PlannedTake"], WakeSettings | None]
+"""The wake settings for one planned take (`None`: no wake step); raises
+`WakeRefused` when they are missing."""
 
 
 @dataclass(frozen=True)
@@ -375,6 +393,7 @@ def collect(
     position: str,
     session: PlaybackSession,
     guard: GuardFactory,
+    wake: WakeFactory,
     resume: bool = False,
     stop_latch: StopLatch | None = None,
     block_frames: int | None = None,
@@ -390,7 +409,10 @@ def collect(
     `guard(take)` and `stop_latch`. The guard factory is required: an unattended
     run without the D-29 stop rule cannot happen by leaving it out
     (`unattended_guard`). A factory that raises `GuardRefused` fails that take at
-    stage `guard`, before anything opens. `progress` is told of each take as it
+    stage `guard`, before anything opens. The wake factory is required as well: each
+    take is preceded by the wake step `wake(take)` gives (`unattended_wake`), and one
+    that raises `WakeRefused` fails that take at stage `wake`, before anything
+    opens. `progress` is told of each take as it
     starts, completes or fails. Returns the `CollectionReport`; a failed take ends
     the run as `stopped` rather than raising. Raises `CollectionRefused`, with
     nothing opened, for a plan already started without `resume`, or a recorded take
@@ -433,7 +455,7 @@ def collect(
         failure: TakeStatus | None = None
         try:
             failure = _record(
-                take, session, setup, guard, stop_latch, manifest, data_folder, options, now
+                take, session, setup, guard, wake, stop_latch, manifest, data_folder, options, now
             )
         except KeyboardInterrupt:
             statuses[index] = TakeStatus(
@@ -472,6 +494,7 @@ def _record(
     session: PlaybackSession,
     setup: CaptureSetup,
     guard: GuardFactory,
+    wake: WakeFactory,
     stop_latch: StopLatch | None,
     manifest: Path,
     data_folder: Path,
@@ -492,9 +515,23 @@ def _record(
             f"{session.device.sample_rate} Hz; nothing played",
         )
     try:
-        made = sweep_stimulus(
-            sweep, rate, limits=session.limits, history=session.history, **settings
-        )
+        woken = wake(take)
+    except WakeRefused as error:
+        return failed("wake", f"take {take.take_id!r}: nothing played: {error}")
+    history = session.history
+    section = None
+    if woken is not None:
+        try:
+            section = wake_section(woken, rate, limits=session.limits, history=history)
+        except SignalRefused as error:
+            return failed(
+                "refused", f"take {take.take_id!r}: nothing played, the wake signal was {error}"
+            )
+        except WakeRefused as error:
+            return failed("wake", f"take {take.take_id!r}: nothing played: {error}")
+        history = section.verdict.projected
+    try:
+        made = sweep_stimulus(sweep, rate, limits=session.limits, history=history, **settings)
     except SignalRefused as error:
         return failed("refused", f"take {take.take_id!r}: nothing played, the drive was {error}")
     except ValueError as error:
@@ -519,6 +556,7 @@ def _record(
             guard=armed,
             stimulus_frames={SWEEP: made.sweep_frames},
             stop_latch=stop_latch,
+            wake=section,
             manifest=manifest,
             data_folder=data_folder,
             **options,
@@ -555,9 +593,10 @@ def unattended_guard(
     policy: Path = POLICY_PATH,
 ) -> GuardFactory:
     """The guard factory for an unattended run: `level_guard.arm_unattended` for each
-    take's stimulus kind (a sweep), its reference's speakers and its position. It
-    refuses every take while `rig/stop-rule.md` is pending or a committed key is
-    missing (`GuardRefused`)."""
+    take's stimulus kind (a sweep), its reference's speakers and its position, with
+    the wake's bound (every unattended take has its wake step). It refuses every take
+    while `rig/stop-rule.md` is pending or a committed key is missing
+    (`GuardRefused`)."""
 
     def arm(take: PlannedTake) -> LevelGuard:
         _, settings = sweep_from_reference(take.stimulus)
@@ -568,11 +607,29 @@ def unattended_guard(
             position=take.position,
             calibration=calibration,
             latency_frames=latency_frames,
+            wake=True,
             measured=measured,
             policy=policy,
         )
 
     return arm
+
+
+def unattended_wake(*, measured: Path = MEASURED_PATH) -> WakeFactory:
+    """The wake factory for an unattended run: the four `wake.*` settings from
+    `measured` (`wake.read_wake`), read for each take. While any is missing it
+    raises `WakeRefused`, naming them, and the take fails at stage `wake` with
+    nothing opened."""
+
+    def settings(take: PlannedTake) -> WakeSettings:
+        return read_wake(measured)
+
+    return settings
+
+
+def command_wake() -> WakeFactory:
+    """The wake factory for the command: `unattended_wake` on `rig/measured.toml`."""
+    return unattended_wake()
 
 
 def command_guard() -> GuardFactory:

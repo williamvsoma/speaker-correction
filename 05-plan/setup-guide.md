@@ -65,7 +65,7 @@ This is Claude's mounting guidance, to test on the rig (P-11, D-19).
 2. Place the mics and leave the room. The [agent](../GLOSSARY.md#agent) runs the takes (P-25).
 3. When the agent says the mics need moving, re-enter only after the measurement program reports that playback has stopped. Move the mics, leave, and tell the agent to continue. The agent reaches William through [Remote Control](../GLOSSARY.md#remote-control) on his phone and asks an explicit question when the mics need moving (Q-23). Keep the computer awake.
 4. Let the speakers and the room settle after moving the stand or leaving the room. No fixed waiting time is set yet.
-5. Claude suggests playing a short, quiet wake signal before the take. The speakers mute themselves after 30 minutes of silence and take a second or two to wake.
+5. The program plays a short, quiet [wake step](../GLOSSARY.md#wake-step) before every take and checks that each speaker woke. The speakers mute themselves after 30 minutes of silence and take a second or two to wake. A speaker that stays asleep stops the take before it starts.
 6. Check the level against the ceiling with the UMIK-1's level reading (D-24). The range of test levels is open (Q-06).
 
 ## Safety

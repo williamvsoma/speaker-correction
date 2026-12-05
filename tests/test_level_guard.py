@@ -599,6 +599,30 @@ def test_wake_and_silence_entries_are_accepted_beside_the_stimulus_entry(rig):
     assert entry.takes == ("commission-capture", "commission-repeat")
 
 
+WAKE_ENTRY = (
+    '\n[[stop.expected_ranges]]\nstimulus = "wake"\nspeakers = "both"\n'
+    'positions = ["T0"]\ngain_high_db = 95.0\ncrest_db = 10.0\ntakes = ["wake-trial"]\n'
+)
+
+
+def test_a_take_with_a_wake_step_is_armed_with_the_wakes_high_bound(rig):
+    rig.write_measured(extra=WAKE_ENTRY)
+    guard = rig.unattended(wake=True)
+    assert (guard.wake.gain_high_db, guard.wake.crest_db) == (95.0, 10.0)
+    entries = guard.manifest_entries()
+    assert entries["level_guard_wake_gain_high_db"] == 95.0
+    assert entries["level_guard_wake_range_takes"] == "wake-trial"
+    assert rig.unattended().wake is None  # a take without a wake step needs none
+
+
+def test_an_unattended_take_with_a_wake_step_needs_the_wake_entry(rig):
+    with pytest.raises(GuardRefused, match="no stop.expected_ranges entry for wake on both"):
+        rig.unattended(wake=True)
+    rig.write_measured(extra=WAKE_ENTRY)
+    with pytest.raises(GuardRefused, match="for wake on both at T1"):
+        rig.unattended(wake=True, position="T1")
+
+
 def test_a_drive_whose_loudest_second_could_reach_the_ceiling_is_not_admitted(rig):
     signal = drive(level_dbfs=-15.0)  # -15 + 85 + 15 = 85 dB SPL peak > 80
     fake = device(codes(pressure(signal)))

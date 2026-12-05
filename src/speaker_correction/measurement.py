@@ -90,6 +90,7 @@ from speaker_correction.takes import (
     write_take,
 )
 from speaker_correction.true_peak import true_peak
+from speaker_correction.wake import ANALYSIS, AwakeWatch, SpeakerAsleep, WakeSection
 
 UMIK_1_MIC = "UMIK-1"
 M7 = "PreSonus M7"
@@ -293,6 +294,8 @@ def play_and_capture(
     capture_frames: int | None = None,
     guard: LevelGuard | None = None,
     rule: StopRule = STOP_RULE,
+    span: tuple[int, int] | None = None,
+    awake: AwakeWatch | None = None,
 ) -> Capture:
     """Open the inputs of `setup` on the session's device, then play `signal`,
     (frames, channels), through the pre-check (`PlaybackSession.play_checked`),
@@ -315,7 +318,12 @@ def play_and_capture(
     checked as it arrives, before any further block is read. A level outside a
     bound stops playback and raises `LevelFault` with the reading and the bound.
     A setup without the UMIK-1, or a drive the guard does not admit, raises
-    `GuardRefused` before anything opens.
+    `GuardRefused` before anything opens. `span` is the take's own drive within
+    `signal` when a wake step plays before it (`wake`, `LevelGuard.watch`).
+
+    With an `awake` watch (`wake.AwakeWatch`) and a guard, each block of the UMIK-1
+    is also handed to it; a speaker that did not wake stops playback and raises
+    `SpeakerAsleep`.
     """
     if block_frames <= 0:
         raise ValueError(f"block_frames must be positive, not {block_frames}")
@@ -328,7 +336,7 @@ def play_and_capture(
             raise GuardRefused(
                 f"capture setup {setup.name!r} has no UMIK-1 input for the level guard"
             )
-        watch = guard.watch(signal, device.sample_rate, role=guarded[0])
+        watch = guard.watch(signal, device.sample_rate, role=guarded[0], span=span)
     settings = open_capture(device, setup)
     roles = setup.roles
     identities = {item.identity.role: item.identity for item in settings}
@@ -362,7 +370,9 @@ def play_and_capture(
                 if watch is not None and role == watch.role:
                     try:
                         watch.check(block)
-                    except LevelFault:
+                        if awake is not None:
+                            awake.check(block)
+                    except (LevelFault, SpeakerAsleep):
                         done += frames  # the faulty block played; count it
                         raise
             done += frames
@@ -400,6 +410,7 @@ counts them."""
 Stage = Literal[
     "latched",
     "drive",
+    "wake",
     "refused",
     "guard",
     "setup",
@@ -407,6 +418,7 @@ Stage = Literal[
     "missing",
     "clipped",
     "stopped",
+    "asleep",
     "save",
 ]
 
@@ -417,17 +429,25 @@ class TakeFailed(RuntimeError):
     `stage` says where it failed: `latched` (a stop is latched and not cleared,
     `stop_latch`; nothing was looked at or opened), `drive` (the drive is not shaped for the device,
     the block size is not positive, a capture length is given and is not positive,
-    or the drive does not fit the 24-bit grid; nothing was opened), `refused` (the
+    or the drive does not fit the 24-bit grid; nothing was opened), `wake` (the wake
+    step is not made for this device; nothing was opened), `refused` (the
     pre-check refused it; nothing played), `guard` (the level guard does not admit
     the drive or the setup; nothing played), `setup` (the inputs could not be opened
     as asked), `capture` (the device failed while capturing), `missing` or `clipped`
     (an input's capture was missing or clipped, and playback stopped: `fault` names
     the input and the cause, `capture_faults.CaptureFault`), `stopped` (the level
     guard stopped playback; `fault` holds the `LevelFault`, with the reading and the
-    violated bound) or `save` (the take writer failed, or the take ID is already
-    listed). The cause is chained."""
+    violated bound), `asleep` (a speaker's awake check read below the awake threshold
+    during the wake step, and playback stopped before the take's drive; `fault` is the
+    `wake.SpeakerAsleep`, naming the speaker) or `save` (the take writer failed, or the
+    take ID is already listed). The cause is chained."""
 
-    def __init__(self, stage: Stage, message: str, fault: CaptureFault | LevelFault | None = None):
+    def __init__(
+        self,
+        stage: Stage,
+        message: str,
+        fault: CaptureFault | LevelFault | SpeakerAsleep | None = None,
+    ):
         super().__init__(message)
         self.stage = stage
         self.fault = fault
@@ -468,6 +488,7 @@ def record_take(
     guard: LevelGuard | None = None,
     stimulus_frames: Mapping[str, tuple[int, int]] | None = None,
     stop_latch: StopLatch | None = None,
+    wake: WakeSection | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -515,6 +536,21 @@ def record_take(
     `TakeFailed('latched', ...)` before anything else is looked at or opened. A
     clear (`StopLatch.clear`) plays nothing; the next take that completes records it
     in its capture table (`Clearance.manifest_entries`).
+
+    With a `wake` step (`wake.wake_section`, made from the session's history, with
+    `drive` made from the history it leaves), the wake section and the drive play as
+    one drive, the wake first, so capture runs and the level and capture guards are
+    armed from the wake's first sample, and the session pre-checks them together. The
+    take needs a `guard`: the awake check reads the UMIK-1 with its calibration and
+    latency (`wake.AwakeWatch`), and the guard holds the wake step to the wake's high
+    bound and the drive to the take's range, and admits the take by the drive alone.
+    A speaker below the awake threshold stops playback before the drive plays and
+    raises `TakeFailed('asleep', ...)`, latched like a level stop. The saved drive is
+    the whole of it; its playback table marks the wake step's parts (`wake`,
+    `settle`, `awake_left`, `awake_right`) and the take's own drive as `analysis`.
+    `stimulus_frames` and `capture_frames` count from the start of `drive`. The
+    capture table holds the wake settings and each speaker's awake reading
+    (`wake_left_db_spl`, `wake_right_db_spl`).
     """
     latch = StopLatch(data_folder / STOP_FILE) if stop_latch is None else stop_latch
     try:
@@ -532,11 +568,33 @@ def record_take(
     except ValueError as error:
         raise TakeFailed("drive", f"take {take_id!r}: {error}") from error
     played = grid / DRIVE_FULL_SCALE
+    if wake is not None:
+        _check_wake(wake, device, guard, take_id)
     if guard is not None:
         try:
             guard.admit(played, position)
         except GuardRefused as error:
             raise TakeFailed("guard", f"take {take_id!r}: nothing played: {error}") from error
+    span = None
+    awake = None
+    if wake is not None and guard is not None:
+        offset = wake.frames
+        span = (offset, offset + len(played))
+        parts = {
+            **wake.parts,
+            ANALYSIS: span,
+            **{name: (start + offset, end + offset) for name, (start, end) in parts.items()},
+        }
+        grid = np.concatenate([quantize_drive(np.asarray(wake.drive)), grid])
+        played = grid / DRIVE_FULL_SCALE
+        if capture_frames is not None:
+            capture_frames += offset
+        awake = AwakeWatch(
+            wake,
+            k_pa_per_fs=guard.sensitivity.k_pa_per_fs,
+            latency_frames=guard.latency_frames,
+            role=next((r.role for r in setup.inputs if r.device == UMIK_1), MEASUREMENT),
+        )
 
     try:
         try:
@@ -547,6 +605,8 @@ def record_take(
                 block_frames=block_frames,
                 capture_frames=capture_frames,
                 guard=guard,
+                span=span,
+                awake=awake,
             )
         except PlaybackRefused as error:
             raise TakeFailed(
@@ -557,6 +617,14 @@ def record_take(
         except LevelFault as fault:
             raise _latched(
                 latch, take_id, "stopped", f"take {take_id!r}: playback stopped, {fault}", fault
+            ) from fault
+        except SpeakerAsleep as fault:
+            raise _latched(
+                latch,
+                take_id,
+                "asleep",
+                f"take {take_id!r} held before its drive played: {fault}",
+                fault,
             ) from fault
         except CaptureSetupError as error:
             raise TakeFailed("setup", f"take {take_id!r}: {error}") from error
@@ -569,6 +637,11 @@ def record_take(
                 capture.fault.kind,
                 f"take {take_id!r} stopped, not saved: {capture.fault}",
                 capture.fault,
+            )
+        if awake is not None and not awake.done:
+            raise TakeFailed(
+                "asleep",
+                f"take {take_id!r} not saved: the capture ended before both awake checks were read",
             )
         clearance = latch.clearance()
         frames = len(played) if capture_frames is None else capture_frames
@@ -586,6 +659,8 @@ def record_take(
                     "block_frames": block_frames,
                     "frames": frames,
                     **(guard.manifest_entries() if guard is not None else {}),
+                    **(wake.settings.manifest_entries() if wake is not None else {}),
+                    **(awake.manifest_entries() if awake is not None else {}),
                     **(clearance.manifest_entries() if clearance is not None else {}),
                 },
                 inputs=_mic_inputs(capture),
@@ -606,8 +681,33 @@ def record_take(
     return take_id
 
 
+def _check_wake(
+    wake: WakeSection, device: AudioDevice, guard: LevelGuard | None, take_id: str
+) -> None:
+    """Refuse a wake step the device cannot play on both speakers at its rate
+    (`TakeFailed('wake', ...)`), or one with no level guard to read the awake check
+    (`TakeFailed('guard', ...)`), before anything opens."""
+    if wake.sample_rate != device.sample_rate or wake.drive.shape[1:] != (device.output_channels,):
+        raise TakeFailed(
+            "wake",
+            f"take {take_id!r}: the wake step is {wake.drive.shape[1]} channels at "
+            f"{wake.sample_rate} Hz and the device plays {device.output_channels} at "
+            f"{device.sample_rate} Hz; nothing played",
+        )
+    if guard is None:
+        raise TakeFailed(
+            "guard",
+            f"take {take_id!r}: a wake step needs the level guard armed: the awake check "
+            "reads the UMIK-1 with its calibration and latency; nothing played",
+        )
+
+
 def _latched(
-    latch: StopLatch, take_id: str, stage: Stage, message: str, fault: CaptureFault | LevelFault
+    latch: StopLatch,
+    take_id: str,
+    stage: Stage,
+    message: str,
+    fault: CaptureFault | LevelFault | SpeakerAsleep,
 ) -> TakeFailed:
     """Latch the stop of take `take_id`, and give the `TakeFailed` to raise. A stop
     that cannot be written is said so in the message: it would not hold."""

@@ -46,10 +46,13 @@ speaker-correction collect <plan.toml> --status
         [--data-root <folder>] [--manifest <rig/takes.toml>]
     Run a take plan's unfinished takes in order at the mic position the mics are
     at now, each through the pre-check, the level guard (D-29) and the one-take
-    path, and report each recorded take by its manifest ID (collection.py). It
-    ends when the plan is complete (exit 0), when the next take needs the mics
-    moved (exit 3), or at a take that failed: refused, guard refused, not saved,
-    a latched stop (exit 1, naming the take and the stage). A started plan runs
+    path, each after its wake step (the wake signal on both speakers, the wait
+    and an awake check on each, from the wake.* keys in rig/measured.toml), and
+    report each recorded take by its manifest ID (collection.py). It ends when
+    the plan is complete (exit 0), when the next take needs the mics moved
+    (exit 3), or at a take that failed: refused, guard refused, wake settings
+    missing, a speaker asleep, not saved, a latched stop (exit 1, naming the
+    take and the stage). A started plan runs
     again only with --resume, from its first unfinished take. --status prints
     every planned take's last status and plays nothing. The command cannot yet
     get the UMIK-1 calibration and device latency the level guard needs, and no
@@ -344,11 +347,13 @@ def collect_command(arguments: argparse.Namespace) -> int:
                 print(line)
             return 0
         guard = collection.command_guard()
+        wake = collection.command_wake()
         report = collect(
             plan,
             position=arguments.position,
             session=collection.open_session(),
             guard=guard,
+            wake=wake,
             resume=arguments.resume,
             manifest=manifest,
             data_folder=data_root,

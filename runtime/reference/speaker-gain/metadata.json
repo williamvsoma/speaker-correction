@@ -1,0 +1,70 @@
+{
+  "about": "Speaker gain reference for the Rust corrector (ADR 0002, P-30): the Python system's apply_corrector output with unequal speaker gains around a polynomial stand-in residual, to be matched by the Rust core. Not for playback.",
+  "regenerate": "uv run speaker-correction runtime-reference",
+  "generator": "speaker_correction.runtime_speaker_gain",
+  "sample_format": "float32 little-endian",
+  "full_scale": 1.0,
+  "layout": "interleaved frames",
+  "channels": [
+    "left",
+    "right"
+  ],
+  "sample_rate": 48000,
+  "frames": 2900,
+  "input": "input.f32",
+  "linear": "linear.f32",
+  "expected": "expected.f32",
+  "speaker_gains": [
+    0.625,
+    1.75
+  ],
+  "speaker_gains_note": "left then right: each speaker's full linear drive v is multiplied by its gain g on the way into the residual, and the residual's correction divided by g on the way out: drive = v + residual(g v) / g",
+  "residual": {
+    "kind": "polynomial",
+    "coefficients": [
+      0.5,
+      -0.75
+    ],
+    "first_power": 2,
+    "note": "a stand-in with no memory that ignores the power history: its correction of a gain-scaled drive u is coefficients[0] u^2 + coefficients[1] u^3"
+  },
+  "lookahead": 6,
+  "paths": {
+    "left_to_left": {
+      "file": "left_to_left.f32",
+      "taps": 47
+    },
+    "right_to_right": {
+      "file": "right_to_right.f32",
+      "taps": 30
+    },
+    "left_to_right": {
+      "file": "left_to_right.f32",
+      "taps": 18
+    },
+    "right_to_left": {
+      "file": "right_to_left.f32",
+      "taps": 38
+    }
+  },
+  "arrival_times": [
+    120,
+    116
+  ],
+  "alignment": [
+    0,
+    4
+  ],
+  "delays": [
+    6,
+    10
+  ],
+  "latency": 10,
+  "tail": 10,
+  "emitted": 2910,
+  "emitted_note": "linear.f32 and expected.f32 hold every drive frame a stream from rest emits for the input and then tail frames of silence",
+  "linear_note": "apply_linear of the input and tail: what a zero residual leaves",
+  "rust_output_origin": 0,
+  "tolerance": 1e-06,
+  "tolerance_note": "largest absolute difference allowed between a Rust output sample and the expected one"
+}

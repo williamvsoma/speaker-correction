@@ -48,3 +48,20 @@ fn a_filter_refuses_a_nan_tap() {
 fn a_filter_refuses_an_output_of_another_length() {
     Fir::new(vec![1.0]).process(&[0.0; 4], &mut [0.0; 3]);
 }
+
+#[test]
+fn a_reset_filter_forgets_its_history_and_starts_again_from_rest() {
+    let input = [0.5, -0.25, 0.75, 0.125, -1.0];
+    let taps = vec![1.0, 0.5, -0.25, 0.125];
+    let mut fresh = [0.0; 5];
+    Fir::new(taps.clone()).process(&input, &mut fresh);
+
+    let mut fir = Fir::new(taps);
+    let mut first = [0.0; 3];
+    fir.process(&[1.0, -1.0, 0.5], &mut first);
+    fir.reset();
+    let mut again = [0.0; 5];
+    fir.process(&input, &mut again);
+
+    assert_eq!(again, fresh);
+}

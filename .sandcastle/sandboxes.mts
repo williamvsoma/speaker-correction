@@ -39,11 +39,40 @@ export const macMounts = (checkout: string, claudeTmpdir: string) => [
   },
 ];
 
+// Several tickets are built at once, and each runs the check. Left alone,
+// every Python process starts one numeric thread per core (OpenMP in PyTorch,
+// OpenBLAS in NumPy), so three checks on eight cores ask for three times the
+// machine and the threads spend their time waiting on each other: two test
+// files that take 10 s took 22 minutes on the desktop that way. Two threads
+// per process keeps a check as fast as it is alone.
+export const numericThreads = {
+  OMP_NUM_THREADS: "2",
+  OPENBLAS_NUM_THREADS: "2",
+  MKL_NUM_THREADS: "2",
+};
+
+// What every sandbox is started with. Kept apart from starting one, so a test
+// can read it: on macOS a Seatbelt sandbox cannot be made inside another, and
+// the check runs inside a ticket's sandbox.
+export const sandboxOptions = () => ({
+  env: numericThreads,
+  mounts: CLAUDE_TMPDIR ? macMounts(join(import.meta.dirname, ".."), CLAUDE_TMPDIR) : [],
+});
+
+// Installs the Rust a ticket's checkout names. Where the host has a rustup of
+// its own on the PATH (the desktop), the sandbox runs that one, and its folder
+// is read-only there. A rustup that sees a newer rustup updates itself after
+// installing a toolchain, cannot write its own folder, and fails the whole
+// setup: "Read-only file system ... .cargo/bin/updtest". So it is told not to,
+// in the sandbox's private settings, before the checkout's script runs. That
+// covers branches whose script is from before it said so itself.
+export const installRust =
+  "if [ -f runtime/install-rust.sh ]; then " +
+  "if command -v rustup >/dev/null 2>&1; then rustup set auto-self-update disable; fi; " +
+  "sh runtime/install-rust.sh; fi";
+
 export const setUpSandboxes = () => {
-  const sandbox = () =>
-    nativeSandbox({
-      mounts: CLAUDE_TMPDIR ? macMounts(join(import.meta.dirname, ".."), CLAUDE_TMPDIR) : [],
-    });
+  const sandbox = () => nativeSandbox(sandboxOptions());
 
   // Set up each ticket's checkout. node_modules is copied from the host for
   // speed and `npm install` covers what the copy misses. Once the project has
@@ -58,7 +87,7 @@ export const setUpSandboxes = () => {
       onSandboxReady: [
         { command: "npm install" },
         { command: "if [ -f pyproject.toml ]; then rm -rf .venv && uv sync; fi" },
-        { command: "if [ -f runtime/install-rust.sh ]; then sh runtime/install-rust.sh; fi" },
+        { command: installRust },
       ],
     },
   };

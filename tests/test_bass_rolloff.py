@@ -322,6 +322,34 @@ def test_a_missing_path_is_an_explicit_error(folders, capsys):
     assert not (folders["data_folder"] / "out").exists()
 
 
+@pytest.mark.parametrize("absent", ["manifest", "measured"])
+def test_an_absent_manifest_or_measured_file_is_an_explicit_error(folders, capsys, absent):
+    record_all(folders)
+    missing = folders[absent].parent / "nope.toml"
+    given = {**folders, absent: missing}
+    out = folders["data_folder"] / "out"
+
+    code = main(
+        [
+            "bass-rolloff",
+            "--data-root",
+            str(given["data_folder"]),
+            "--manifest",
+            str(given["manifest"]),
+            "--measured",
+            str(given["measured"]),
+            "--output-dir",
+            str(out),
+        ]
+    )
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("speaker-correction: bass-rolloff: ")
+    assert str(missing) in err
+    assert not out.exists()
+
+
 def test_a_reference_that_does_not_match_its_drive_is_unusable(folders):
     record_all(folders)
     manifest = folders["manifest"]

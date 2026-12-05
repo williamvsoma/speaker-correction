@@ -233,6 +233,10 @@ class BassRolloffEstimate:
 def close_up_groups(*, manifest: Path = MANIFEST_PATH) -> dict[tuple[str, str], tuple[str, ...]]:
     """The take IDs of each (speaker, source) close-up group, in manifest order.
     Raises `MissingCloseUpPath` naming every group with no take."""
+    if not Path(manifest).is_file():
+        raise MissingCloseUpPath(
+            f"{manifest} does not exist: the close-up groups are read from the take manifest"
+        )
     with Path(manifest).open("rb") as file:
         listed = tomllib.load(file).get("take", [])
     groups = {
@@ -510,6 +514,11 @@ def load_bass_rolloff(path: Path) -> BassRolloff:
 
 
 def _area(key: str, measured: Path) -> float:
+    if not Path(measured).is_file():
+        raise ValueError(
+            f"{measured} does not exist: the woofer and port areas are read from the "
+            "measured-values file"
+        )
     value = read_measured(key, Path(measured))
     if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value < math.inf:
         raise ValueError(f"{measured}: {key} is an area in cm², above 0, not {value!r}")

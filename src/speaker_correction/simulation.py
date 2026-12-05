@@ -56,6 +56,13 @@ SAMPLE_RATE = 48_000
 SPEED_OF_SOUND = 343.0
 """Metres per second in air at room temperature."""
 
+LOOKBACK_MS = 500.0
+"""The starting lookback: how long bass can ring in a domestic room (D-07),
+24,000 taps at 48 kHz."""
+
+LOOKAHEAD_MS = 250.0
+"""The starting lookahead for files processed ahead of time (D-33)."""
+
 
 @dataclass(frozen=True)
 class Room:
@@ -78,13 +85,40 @@ class Room:
         return scipy.signal.fftconvolve(signal, self.impulse_response)[: signal.size]
 
 
+def _owned_taps(taps, name: str) -> numpy.ndarray:
+    """A read-only copy of `taps`: the filter's own state, which nothing else
+    holds and no other method can change in place."""
+    taps = numpy.array(taps, dtype=numpy.float64)
+    if taps.ndim != 1 or taps.size == 0 or not numpy.all(numpy.isfinite(taps)):
+        raise ValueError(f"{name} must be a non-empty list of finite taps")
+    taps.flags.writeable = False
+    return taps
+
+
 @dataclass(frozen=True)
 class LinearCorrector:
     """A causal FIR filter. Its `lookahead`, in samples, is how far ahead of the
-    target's moment it can see: the target is delayed by that much."""
+    target's moment it can see: the target is delayed by that much. The taps
+    after the target's moment are its `lookback`.
+
+    The taps are a read-only copy, so a corrector's filter is its own: a method
+    that starts from it (the joint system, P-05) changes a copy, never it."""
 
     taps: numpy.ndarray
     lookahead: int
+
+    def __post_init__(self) -> None:
+        taps = _owned_taps(self.taps, "taps")
+        if not 0 <= self.lookahead < taps.size:
+            raise ValueError(
+                f"the lookahead ({self.lookahead}) must be under the filter length ({taps.size})"
+            )
+        object.__setattr__(self, "taps", taps)
+
+    @property
+    def lookback(self) -> int:
+        """How many past samples, after the target's moment, the filter reaches."""
+        return self.taps.size - 1 - self.lookahead
 
     def apply(self, signal: numpy.ndarray) -> numpy.ndarray:
         """Filter `signal`, cut to its length."""
@@ -105,7 +139,8 @@ class LinearFilters:
     """The stereo linear corrector: four causal FIR filters (D-14). The first
     channel named is the input's, the second the speaker's: `left_to_right`
     carries the left input to the right speaker's drive. They share one
-    `lookahead`, in samples: the target is delayed by that much (P-33)."""
+    `lookahead`, in samples: the target is delayed by that much (P-33). Each
+    filter is a read-only copy, as in `LinearCorrector`."""
 
     left_to_left: numpy.ndarray
     right_to_right: numpy.ndarray
@@ -115,10 +150,12 @@ class LinearFilters:
 
     def __post_init__(self) -> None:
         for name in PATHS:
-            taps = numpy.asarray(getattr(self, name), dtype=numpy.float64)
-            if taps.ndim != 1 or taps.size == 0 or not numpy.all(numpy.isfinite(taps)):
-                raise ValueError(f"{name} must be a non-empty list of finite taps")
-            object.__setattr__(self, name, taps)
+            object.__setattr__(self, name, _owned_taps(getattr(self, name), name))
+
+    @property
+    def lookback(self) -> int:
+        """How many past samples the longest of the four filters reaches."""
+        return max(getattr(self, name).size for name in PATHS) - 1 - self.lookahead
 
 
 PATHS = ("left_to_left", "right_to_right", "left_to_right", "right_to_left")
@@ -489,18 +526,46 @@ def _check_target_reaches(room: Room, signal: numpy.ndarray, lookahead: int) -> 
         )
 
 
+def smoothing_profile(lookahead: int, lookback: int) -> numpy.ndarray:
+    """How much the smoothing charges each tap of a filter reaching `lookahead`
+    samples ahead of the target's moment and `lookback` after it: 0 at the
+    target's moment, rising with the square of the distance from it to 1 at
+    each end of the filter."""
+    offsets = numpy.arange(-lookahead, lookback + 1, dtype=numpy.float64)
+    reach = numpy.where(offsets < 0, lookahead, lookback)
+    return numpy.divide(offsets, reach, out=numpy.zeros_like(offsets), where=reach > 0) ** 2
+
+
+def _check_setting(value: float, name: str) -> float:
+    value = float(value)
+    if not (numpy.isfinite(value) and value >= 0):
+        raise ValueError(f"{name} must be finite and not negative, not {value}")
+    return value
+
+
 def fit_linear(
     room: "Room | Sequence[Room] | Volume",
     signal: numpy.ndarray,
-    taps: int = 4096,
-    lookahead: int = 2048,
-    regularisation: float = 1e-6,
+    *,
+    lookback_ms: float = LOOKBACK_MS,
+    lookahead: int | None = None,
+    sample_rate_hz: int = SAMPLE_RATE,
+    linear_smoothing: float = 0.0,
+    linear_regularization: float = 1e-6,
     weighting: Weighting = "none",
     effort_lambda: float = 0.0,
     effort_filter: Weighting = "none",
     positions: Sequence[str] | None = None,
 ) -> "LinearCorrector | LinearFilters":
-    """Fit a FIR corrector by regularised least squares on one input.
+    """Fit a FIR corrector by regularised least squares on one input (P-05).
+
+    The filter reaches `lookahead` samples ahead of the target's moment and
+    `lookback_ms` after it, set independently (D-07): `lookahead + lookback + 1`
+    taps, the lookback `round(lookback_ms * sample_rate_hz / 1000)` samples.
+    `sample_rate_hz` must be the room's; it starts at 48 kHz (D-23). The
+    starting lookback is 500 ms and the lookahead, when not given, 250 ms
+    (D-33). Each call solves afresh and returns filters of its own, read-only,
+    so a fit never starts from, nor shares, filters another method has changed.
 
     It minimises the same `waveform_error` that `held_out_error` scores, over the
     same samples, with the same `weighting`. The room, the corrector and the error
@@ -510,9 +575,14 @@ def fit_linear(
     same filter. A band weighting normalises each band to the energy of this
     input's target in that band (`loss.error_bank`).
 
-    The default filter is about 85 ms at 48 kHz, with half of it as lookahead, as
-    D-33 proposes for the 500 ms filter. `regularisation` is relative to the
-    weighted mic signal's energy: its weighted error against silence.
+    `linear_regularization` is relative to the weighted mic signal's energy: its
+    weighted error against silence. `linear_smoothing`, relative to the same
+    energy, charges each tap's square by `smoothing_profile`: nothing at the
+    target's moment, the full amount at either end of the filter. It is a soft
+    window on the taps, so it shortens the filter where the error gains little
+    from its length and smooths its frequency response, as a shorter window
+    does. Both penalties are quadratic, so the fit stays regularised least
+    squares; at 0 smoothing it is the plain regularised fit.
 
     `effort_lambda` adds the effort penalty (P-01): the fit minimises
     `waveform_error` plus `effort_penalty` of the drive, the corrector's output
@@ -539,15 +609,26 @@ def fit_linear(
     positions of the weighted mic energy.
     """
     effort_lambda = check_effort_lambda(effort_lambda)
-    if not 0 <= lookahead < taps:
-        raise ValueError(f"the lookahead ({lookahead}) must be under the filter length ({taps})")
+    lookback_ms = _check_setting(lookback_ms, "lookback_ms")
+    linear_smoothing = _check_setting(linear_smoothing, "linear_smoothing")
+    linear_regularization = _check_setting(linear_regularization, "linear_regularization")
+    if not (isinstance(sample_rate_hz, int | numpy.integer) and sample_rate_hz > 0):
+        raise ValueError(
+            f"the sample rate must be a positive whole number of Hz, not {sample_rate_hz}"
+        )
+    if lookahead is None:
+        lookahead = round(LOOKAHEAD_MS * sample_rate_hz / 1000)
+    if not (isinstance(lookahead, int | numpy.integer) and lookahead >= 0):
+        raise ValueError(f"the lookahead must be a whole number of samples, not {lookahead}")
+    lookback = round(lookback_ms * sample_rate_hz / 1000)
+    taps = lookahead + lookback + 1
     volume = _positions(room, positions)
     placed = [room] if volume is None else list(volume.values())
     stereo = not isinstance(placed[0], Room)
     if stereo:
         by_position = [_two_rooms(rooms) for rooms in placed]
         signal = _two_channels(signal, "a stereo fitting signal")
-        if not regularisation > 0:
+        if not linear_regularization > 0:
             raise ValueError(
                 "the four filters need a regularisation above 0: one mic leaves "
                 "the split between each input's two paths open"
@@ -555,6 +636,11 @@ def fit_linear(
     else:
         by_position = [(rooms,) for rooms in placed]
         signal = numpy.asarray(signal, dtype=numpy.float64)
+    if sample_rate_hz != by_position[0][0].sample_rate:
+        raise ValueError(
+            f"the fit's sample rate is {sample_rate_hz} Hz "
+            f"and the room's {by_position[0][0].sample_rate} Hz"
+        )
     frames = signal.shape[-1]
     if frames < taps:
         raise ValueError(
@@ -611,8 +697,9 @@ def fit_linear(
             [response_gains, numpy.full(len(drives), effort_lambda / (len(drives) * frames))]
         )
         targets = numpy.concatenate([targets, numpy.zeros((len(drives), frames))])
+    penalty = linear_regularization + linear_smoothing * smoothing_profile(lookahead, lookback)
     coefficients = _solve_valid_least_squares(
-        responses, response_gains, inputs, feeds, targets, len(scored), taps, regularisation
+        responses, response_gains, inputs, feeds, targets, len(scored), penalty
     )
     if stereo:
         return LinearFilters(*coefficients, lookahead=lookahead)
@@ -645,12 +732,14 @@ def _solve_valid_least_squares(
     feeds: numpy.ndarray,
     targets: numpy.ndarray,
     scored: int,
-    taps: int,
-    regularisation: float,
+    penalty: numpy.ndarray,
 ) -> numpy.ndarray:
-    """Solve for P filters w_p of `taps` taps each, all at once:
+    """Solve for P filters w_p of `taps` = `penalty.size` taps each, all at once:
 
-        (sum_t g_t X_t^T X_t + regularisation * E * I) w = sum_t g_t X_t^T targets_t
+        (sum_t g_t X_t^T X_t + E * diag(penalty)) w = sum_t g_t X_t^T targets_t
+
+    `penalty` charges each tap of every filter: the regularisation plus the
+    smoothing's share.
 
     Filter p takes the input `inputs[feeds[p]]`. In term t its output reaches
     what is scored through `responses[t, p]`: a room then an error filter, or the
@@ -670,7 +759,9 @@ def _solve_valid_least_squares(
     preconditioner comes from the (block) Toeplitz normal equations of the full
     convolutions, which also count the corrector's taps - 1 tail rows past the
     signal's end: for one filter their exact inverse, for several the inverse of
-    T. Chan's block circulant approximation.
+    T. Chan's block circulant approximation. Both take the penalty's mean on
+    their diagonal, so a smoothing penalty that varies along the filter is left
+    to the conjugate gradients.
 
     With several filters and one mic the system is ill-conditioned: the error
     sees each input's filters only through their sum at the mic, and the small
@@ -678,11 +769,13 @@ def _solve_valid_least_squares(
     iterations where one filter takes tens.
     """
     filters = feeds.size
+    taps = penalty.size
     frames = inputs.shape[-1]
     regressors = scipy.signal.fftconvolve(inputs[feeds][None, :, :], responses, axes=-1)
     regressors = regressors[..., :frames]
     energy = numpy.sum(regressors[:scored] ** 2, axis=-1)
-    damping = regularisation * float(numpy.mean(gains[:scored] @ energy))
+    damping_by_tap = penalty * float(numpy.mean(gains[:scored] @ energy))
+    damping = float(numpy.mean(damping_by_tap))
     # Long enough that no product below wraps around: the frames plus the taps.
     size = scipy.fft.next_fast_len(frames + taps, real=True)
     spectra = scipy.fft.rfft(regressors, size, axis=-1)
@@ -699,7 +792,7 @@ def _solve_valid_least_squares(
         coefficient_spectra = scipy.fft.rfft(coefficients, size, axis=-1)
         mic = scipy.fft.irfft(numpy.einsum("tpf,pf->tf", spectra, coefficient_spectra), size)
         back = correlate_back(scipy.fft.rfft(mic[:, :frames], size, axis=-1))
-        return (back + damping * coefficients).ravel()
+        return (back + damping_by_tap * coefficients).ravel()
 
     right_hand_side = correlate_back(scipy.fft.rfft(targets, size, axis=-1)).ravel()
     # cross[p, q, k] = sum_t g_t sum_n X_tp[n] X_tq[n + k]: the normal equations

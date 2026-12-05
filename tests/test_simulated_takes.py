@@ -369,13 +369,26 @@ def test_the_validation_and_outside_points_are_scored_without_fitting_to_either(
     held_out = next(t for t in split.validation if t.passage == "stereo" and t.position == "H1")
 
     filters = fit_linear(
-        volume, fitting.x, taps=16, lookahead=4, regularisation=1e-3, positions=fitted
+        volume,
+        fitting.x,
+        lookback_ms=11 / 8,
+        lookahead=4,
+        sample_rate_hz=SAMPLE_RATE,
+        linear_regularization=1e-3,
+        positions=fitted,
     )
     errors = held_out_error_by_position(volume, filters, held_out.x, positions=["H1", "O1"])
     on_fitted = held_out_error_by_position(volume, filters, held_out.x, positions=fitted)
     uncorrected = held_out_error_by_position(volume, no_stereo_correction(4), held_out.x)
     # the same filters fitted to every point as well would do better at H1 and O1
-    to_all = fit_linear(volume, fitting.x, taps=16, lookahead=4, regularisation=1e-3)
+    to_all = fit_linear(
+        volume,
+        fitting.x,
+        lookback_ms=11 / 8,
+        lookahead=4,
+        sample_rate_hz=SAMPLE_RATE,
+        linear_regularization=1e-3,
+    )
     if_fitted = held_out_error_by_position(volume, to_all, held_out.x, positions=["H1", "O1"])
 
     assert list(errors) == ["H1", "O1"]

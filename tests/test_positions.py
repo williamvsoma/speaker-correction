@@ -194,7 +194,12 @@ def test_conflicting_positions_share_one_fit_at_their_mean():
 
     def fitted_gain(positions) -> float:
         corrector = fit_linear(
-            volume, x, taps=8, lookahead=lookahead, regularisation=0.0, positions=positions
+            volume,
+            x,
+            lookback_ms=(7 - lookahead) / 48,
+            lookahead=lookahead,
+            linear_regularization=0.0,
+            positions=positions,
         )
         expected = numpy.zeros(8)
         expected[lookahead] = corrector.taps[lookahead]
@@ -216,8 +221,11 @@ def test_conflicting_positions_share_one_fit_at_their_mean():
 def test_the_shared_fit_does_best_on_the_mean_of_the_positions():
     volume = _two_positions()
     fitting = generate_input(seed=7, frames=600)
-    each = {p: fit_linear(volume, fitting, taps=6, lookahead=1, positions=[p]) for p in volume}
-    shared = fit_linear(volume, fitting, taps=6, lookahead=1)
+    each = {
+        p: fit_linear(volume, fitting, lookback_ms=4 / 48, lookahead=1, positions=[p])
+        for p in volume
+    }
+    shared = fit_linear(volume, fitting, lookback_ms=4 / 48, lookahead=1)
 
     for own in each.values():
         assert held_out_error(volume, shared, fitting) < held_out_error(volume, own, fitting)
@@ -233,9 +241,11 @@ def test_one_position_in_a_volume_fits_as_its_room_alone():
     x = generate_input(seed=8, frames=300)
 
     for weighting in ("none", [1.0, -0.9], erb_weighting(SAMPLE_RATE)):
-        alone = fit_linear(volume["corner"], x, taps=10, lookahead=2, weighting=weighting)
+        alone = fit_linear(
+            volume["corner"], x, lookback_ms=7 / 48, lookahead=2, weighting=weighting
+        )
         in_volume = fit_linear(
-            volume, x, taps=10, lookahead=2, weighting=weighting, positions=["corner"]
+            volume, x, lookback_ms=7 / 48, lookahead=2, weighting=weighting, positions=["corner"]
         )
         numpy.testing.assert_allclose(in_volume.taps, alone.taps, atol=1e-12)
 
@@ -248,7 +258,12 @@ def test_the_same_corrector_scores_a_position_kept_out_of_the_fit():
     fitting = generate_stereo_input(seed=9, frames=600)
     held_out = generate_stereo_input(seed=10, frames=600)
     filters = fit_linear(
-        volume, fitting, taps=8, lookahead=2, regularisation=1e-6, positions=["centre", "corner"]
+        volume,
+        fitting,
+        lookback_ms=5 / 48,
+        lookahead=2,
+        linear_regularization=1e-6,
+        positions=["centre", "corner"],
     )
 
     errors = held_out_error_by_position(volume, filters, held_out)
@@ -310,7 +325,12 @@ def test_the_volume_fit_matches_a_dense_reference_solve(weighting, regularisatio
     reference = _dense_reference_fit(volume, signal, 12, 3, regularisation, weighting)
 
     corrector = fit_linear(
-        volume, signal, taps=12, lookahead=3, regularisation=regularisation, weighting=weighting
+        volume,
+        signal,
+        lookback_ms=8 / 48,
+        lookahead=3,
+        linear_regularization=regularisation,
+        weighting=weighting,
     )
 
     numpy.testing.assert_allclose(
@@ -320,7 +340,13 @@ def test_the_volume_fit_matches_a_dense_reference_solve(weighting, regularisatio
 
 def test_the_fit_refuses_unknown_positions():
     with pytest.raises(ValueError, match="unknown position"):
-        fit_linear(_two_positions(), generate_input(1, 300), taps=6, lookahead=1, positions=["x"])
+        fit_linear(
+            _two_positions(),
+            generate_input(1, 300),
+            lookback_ms=4 / 48,
+            lookahead=1,
+            positions=["x"],
+        )
 
 
 # A generated listening volume.

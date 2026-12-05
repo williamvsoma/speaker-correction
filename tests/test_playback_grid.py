@@ -22,7 +22,7 @@ import hashlib
 import numpy as np
 import pytest
 
-from speaker_correction.audio_device import MEASUREMENT, TIMING
+from speaker_correction.audio_device import AUDIOBOX, MEASUREMENT, TIMING, UMIK_1
 from speaker_correction.log_sweep import LogSweep
 from speaker_correction.long_take import MarkerSchedule, plan_markers
 from speaker_correction.playback_clock import fit_playback_clock
@@ -279,7 +279,14 @@ def test_a_shared_clock_xlr_take_keeps_its_samples_at_the_supplied_origin(tmp_pa
 
 def test_a_shared_clock_take_without_an_origin_takes_it_from_the_caller(tmp_path):
     samples = np.arange(-50, 50, dtype=np.int32)
-    xlr = MicInput(MEASUREMENT, "XLR measurement mic", samples, RATE, {"start_frame": 0})
+    xlr = MicInput(
+        MEASUREMENT,
+        "XLR measurement mic",
+        samples,
+        RATE,
+        {"start_frame": 0},
+        settings={"clock": AUDIOBOX},
+    )
     manifest, data = write(tmp_path, [xlr], take_id="xlr0002")
 
     grid = prepare_playback_grid_take(
@@ -306,4 +313,38 @@ def test_takes_that_cannot_be_put_on_the_grid_are_refused(tmp_path, plan):
     with pytest.raises(ValueError, match="own clock"):
         prepare_playback_grid_take(
             "long0001", clock=clock, playback_starts_at=5, manifest=manifest, data_folder=data
+        )
+
+
+def test_a_caller_origin_is_refused_for_an_input_on_its_own_clock(tmp_path, plan):
+    # The capture names each input's clock: the UMIK-1's is not the playback
+    # clock, the clock of the timing input that records where playback began.
+    umik = MicInput(
+        MEASUREMENT,
+        "UMIK-1",
+        umik_recording(plan),
+        RATE,
+        {"start_frame": 0},
+        settings={"clock": UMIK_1},
+    )
+    timing = MicInput(
+        TIMING,
+        "PreSonus M7",
+        np.zeros(1000, np.int32),
+        RATE,
+        {"start_frame": 0, "playback_starts_at": ORIGIN},
+        settings={"clock": AUDIOBOX},
+    )
+    manifest, data = write(tmp_path, [umik, timing])
+    with pytest.raises(ValueError, match="own clock"):
+        prepare_playback_grid_take(
+            "long0001", playback_starts_at=8123, manifest=manifest, data_folder=data
+        )
+
+
+def test_a_caller_origin_is_refused_for_a_umik_when_no_input_names_its_clock(tmp_path, plan):
+    manifest, data = umik_take(tmp_path, plan)
+    with pytest.raises(ValueError, match="own clock"):
+        prepare_playback_grid_take(
+            "long0001", playback_starts_at=8123, manifest=manifest, data_folder=data
         )

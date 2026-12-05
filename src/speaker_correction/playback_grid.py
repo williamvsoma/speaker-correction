@@ -34,7 +34,7 @@ from pathlib import Path
 import numpy as np
 from scipy.special import i0
 
-from speaker_correction.audio_device import MEASUREMENT
+from speaker_correction.audio_device import MEASUREMENT, UMIK_1
 from speaker_correction.playback_clock import ClockFit
 from speaker_correction.takes import DATA_FOLDER, MANIFEST_PATH, MicInput, load_take
 
@@ -113,7 +113,10 @@ def prepare_playback_grid_take(
     An input on its own clock (no `playback_starts_at` in its timing) is resampled
     by `clock`, the take's fitted map. An input on the playback clock is given as
     it is, at its capture origin: `playback_starts_at`, from its timing or from the
-    caller, the index of its sample where playback began.
+    caller, the index of its sample where playback began. The caller's origin is
+    taken only for an input on the playback clock: one whose `clock` setting is
+    that of the input that records `playback_starts_at`, and never the UMIK-1 of a
+    take that names no input's clock.
 
     ValueError for an input not at 48 kHz or not one channel, a clock for another
     take or rate, a clock for an input on the playback clock, an input on its own
@@ -152,6 +155,8 @@ def prepare_playback_grid_take(
                 f"{where} is on its own clock and has no capture origin: it needs the "
                 "take's clock map"
             )
+        if captured is None:
+            _refuse_origin_off_playback_clock(take.inputs, item, where)
         if captured is not None and playback_starts_at is not None:
             if int(playback_starts_at) != captured:
                 raise ValueError(
@@ -163,6 +168,30 @@ def prepare_playback_grid_take(
         valid = (-origin, len(values) - origin)
     values.flags.writeable = False
     return _grid_take(take_id, item, values, origin, valid, samples.dtype, clock)
+
+
+def _refuse_origin_off_playback_clock(inputs, item: MicInput, where: str) -> None:
+    """ValueError when a caller's origin is for an input not on the playback clock.
+
+    A captured take names each input's clock in its settings; the playback clock
+    is the clock of an input whose timing records where playback began. An input
+    whose clock is named and is not that one is on its own clock. A take that
+    names no input's clock can still tell the UMIK-1, which always is (D-19)."""
+    own = item.settings.get("clock")
+    if own is not None:
+        playback = {
+            other.settings["clock"]
+            for other in inputs
+            if other.timing.get("playback_starts_at") is not None
+            and other.settings.get("clock") is not None
+        }
+        off = bool(playback) and own not in playback
+    else:
+        off = item.mic == UMIK_1 and all(other.settings.get("clock") is None for other in inputs)
+    if off:
+        raise ValueError(
+            f"{where} is on its own clock: it is placed by the clock map, not an origin"
+        )
 
 
 def _grid_take(take_id, item: MicInput, values, origin, valid, dtype, clock):

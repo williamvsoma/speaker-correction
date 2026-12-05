@@ -25,6 +25,10 @@ from speaker_correction.simulation import PATHS, LinearFilters, apply_linear
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# The FFT's rounding may differ by machine in the last float64 bits, which can
+# tip a float32 rounding: the expected output may differ by that, no more.
+LAST_FLOAT32_BIT = {"rtol": 2**-23, "atol": 1e-12}
+
 
 def test_the_committed_reference_is_what_the_generator_writes(tmp_path):
     write_reference(tmp_path)
@@ -37,11 +41,9 @@ def test_the_committed_reference_is_what_the_generator_writes(tmp_path):
         assert (COMMITTED / name).read_bytes() == (tmp_path / name).read_bytes(), (
             f"runtime/reference/linear/{name} {stale}"
         )
-    # The FFT's rounding may differ by machine in the last float64 bits, which
-    # can tip a float32 rounding: the expected output may differ by that, no more.
     committed, fresh = read_reference(COMMITTED).expected, read_reference(tmp_path).expected
     numpy.testing.assert_allclose(
-        committed, fresh, rtol=2**-23, atol=1e-12, err_msg=f"{EXPECTED} {stale}"
+        committed, fresh, **LAST_FLOAT32_BIT, err_msg=f"{EXPECTED} {stale}"
     )
     assert sorted(path.name for path in COMMITTED.iterdir()) == sorted([*FILES, "README.md"])
 
@@ -61,7 +63,9 @@ def test_the_expected_output_is_apply_linear_of_the_stored_input_and_filters():
 
     assert reference.input.dtype == reference.expected.dtype == numpy.float32
     assert reference.input.shape == reference.expected.shape == (2, reference.frames)
-    numpy.testing.assert_array_equal(computed.astype(numpy.float32), reference.expected)
+    numpy.testing.assert_allclose(
+        computed.astype(numpy.float32), reference.expected, **LAST_FLOAT32_BIT
+    )
 
 
 def test_only_left_to_left_is_active():

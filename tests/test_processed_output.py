@@ -154,14 +154,31 @@ def test_samples_already_in_an_integer_encoding_are_refused_as_an_error():
         check_processed_output(pcm, SAMPLE_RATE)
 
 
-def test_the_limits_and_playback_history_pass_through_to_the_pre_check():
+def test_the_limits_pass_through_to_the_pre_check():
     samples = sustained_violation()
     lenient = precheck_module.SustainedLimits(-11.0, -14.0, -10.0, -27.0)
 
+    assert not check_processed_output(samples, SAMPLE_RATE).valid
     check = check_processed_output(samples, SAMPLE_RATE, limits=lenient)
 
     assert check.valid
     assert check.verdict.projected is not None
+
+
+def test_the_playback_history_passes_through_to_the_pre_check():
+    """A version valid from a cold start is invalid straight after a loud tweeter
+    tone: the running averages it starts from are the tone's (P-24)."""
+    right = faded(held_tone(-24.5, 10000, 1), 480)
+    samples = numpy.column_stack([numpy.zeros_like(right), right])
+    after_loud_tone = precheck(sustained_violation(), SAMPLE_RATE).projected
+
+    cold = check_processed_output(samples, SAMPLE_RATE)
+    warm = check_processed_output(samples, SAMPLE_RATE, state=after_loud_tone)
+
+    assert cold.valid
+    assert not warm.valid
+    assert {failure.limit for failure in warm.failures} == {"tweeter fast average"}
+    assert {failure.speaker for failure in warm.failures} == {1}
 
 
 def test_the_gate_reaches_no_audio_device():

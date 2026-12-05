@@ -51,6 +51,30 @@ impl StereoFir {
         }
     }
 
+    /// The left-to-left path.
+    #[must_use]
+    pub fn left_to_left(&self) -> &Fir {
+        &self.left_to_left
+    }
+
+    /// The right-to-right path.
+    #[must_use]
+    pub fn right_to_right(&self) -> &Fir {
+        &self.right_to_right
+    }
+
+    /// The left-to-right path.
+    #[must_use]
+    pub fn left_to_right(&self) -> &Fir {
+        &self.left_to_right
+    }
+
+    /// The right-to-left path.
+    #[must_use]
+    pub fn right_to_left(&self) -> &Fir {
+        &self.right_to_left
+    }
+
     /// Filter the next block of the stereo input, `[left, right]`, into the
     /// two drives, `[left, right]`. Blocks may be of any length; the output
     /// is the same however the input is cut into blocks.

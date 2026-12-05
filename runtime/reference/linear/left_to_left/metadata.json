@@ -1,7 +1,7 @@
 {
   "about": "Reference for the Rust linear filters (ADR 0002): the Python system's apply_linear output for this input. Not for playback.",
   "fixture": "left_to_left",
-  "fixture_note": "left_to_left alone; the right input is noise, so a leak from a zero path would show",
+  "fixture_note": "only left_to_left active; the right input is live noise, so a leak into the right output would show",
   "regenerate": "uv run speaker-correction runtime-reference",
   "generator": "speaker_correction.runtime_reference",
   "sample_format": "float32 little-endian",
@@ -37,39 +37,54 @@
       "input": "right",
       "speaker": "right",
       "taps": 48,
-      "active": false
+      "active": false,
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     },
     "left_to_right": {
       "file": "left_to_right.f32",
       "input": "left",
       "speaker": "right",
       "taps": 48,
-      "active": false
+      "active": false,
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     },
     "right_to_left": {
       "file": "right_to_left.f32",
       "input": "right",
       "speaker": "left",
       "taps": 48,
-      "active": false
+      "active": false,
+      "seed": null,
+      "peak_tap": null,
+      "peak": null
     }
   },
-  "impulse": {
-    "channel": "left",
-    "frame": 0,
-    "amplitude": 0.5
-  },
-  "seeded": {
+  "input_channels": {
     "left": {
-      "start": 64,
-      "frames": 2048
+      "impulse": {
+        "frame": 0,
+        "amplitude": 0.5
+      },
+      "seeded": {
+        "start": 64,
+        "frames": 2048
+      },
+      "seed": 334,
+      "rms": 0.1
     },
     "right": {
-      "start": 0,
-      "frames": 2112
-    },
-    "rms": 0.1,
-    "seed": 334
+      "impulse": null,
+      "seeded": {
+        "start": 0,
+        "frames": 2112
+      },
+      "seed": 334,
+      "rms": 0.1
+    }
   },
   "tolerance": 1e-06,
   "tolerance_note": "largest absolute difference allowed between a Rust output sample and the expected one"

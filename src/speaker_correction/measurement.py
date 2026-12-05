@@ -6,7 +6,7 @@ before it plays (P-27) is the playback function's, a later issue: here the
 samples go to the device as given.
 
 Playback stops as soon as an input reports an interrupted capture, since a
-missing recording is a reason to stop (D-29), and it stops whatever else ends
+missing recording is a reason to stop (P-35, D-29), and it stops whatever else ends
 the take, an error included.
 """
 

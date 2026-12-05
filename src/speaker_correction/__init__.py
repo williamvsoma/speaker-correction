@@ -2,15 +2,24 @@
 
 import importlib.metadata
 
+from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.linear_baseline import select_linear_baseline
-from speaker_correction.loss import effort_penalty, erb_weighting, waveform_error
+from speaker_correction.loss import (
+    effort_penalty,
+    erb_weighting,
+    waveform_error,
+    waveform_error_by_position,
+)
+from speaker_correction.simulated_takes import generate_simulated_takes
 from speaker_correction.simulation import (
     LinearFilters,
     SpeakerDistortion,
     apply_linear,
     fit_linear,
+    generate_listening_volume,
     generate_room,
     held_out_error,
+    held_out_error_by_position,
     simulate_room,
     simulated_distortion,
 )
@@ -22,14 +31,20 @@ __all__ = [
     "apply_linear",
     "effort_penalty",
     "erb_weighting",
+    "fit_forward_model",
     "fit_linear",
+    "generate_listening_volume",
+    "generate_simulated_takes",
     "generate_room",
     "held_out_error",
+    "held_out_error_by_position",
     "iso226_weighting",
+    "predict_mics",
     "select_linear_baseline",
     "simulate_room",
     "simulated_distortion",
     "waveform_error",
+    "waveform_error_by_position",
 ]
 
 __version__ = importlib.metadata.version("speaker-correction")

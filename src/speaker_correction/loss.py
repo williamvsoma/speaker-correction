@@ -25,11 +25,18 @@ counts outside them. Every error filter is causal and starts from rest: before
 the first sample both signals are taken as silence, which they are, since
 nothing is sent before it. The filters' tails past the last sample are dropped.
 The fit (`simulation.fit_linear`) solves for exactly this error.
+
+Mic positions (D-06) are kept apart by ID: signals and targets given as
+mappings from position ID to signal are scored at each position on its own
+(`waveform_error_by_position`), and their error is the mean of those position
+errors, so each position counts equally whatever its length or level. A band
+weighting is relative to each position's own target. Positions on leading axes
+of one array are pooled instead, as above.
 """
 
 import math
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -235,9 +242,15 @@ def waveform_error(y: Any, d: Any, weighting: Weighting = "none") -> Any:
     the mean of the squared error-filtered residual, or for a band weighting the
     mean over active bands of each band's error relative to the target there.
 
+    Given mappings from mic position ID to signal, it is the mean over positions
+    of each position's error (`waveform_error_by_position`).
+
     NumPy arrays give a float. Torch tensors give a scalar tensor through which
     the error backpropagates to `y` (and `d`).
     """
+    if isinstance(y, Mapping) or isinstance(d, Mapping):
+        errors = list(waveform_error_by_position(y, d, weighting).values())
+        return sum(errors[1:], errors[0]) / len(errors)
     if not isinstance(weighting, BandWeighting):
         error_filter(weighting)
     _check_signals(y, d)
@@ -251,6 +264,21 @@ def waveform_error(y: Any, d: Any, weighting: Weighting = "none") -> Any:
         return float(numpy.nanmean(band_errors(y, d, weighting)))
     residual = numpy.asarray(y, dtype=numpy.float64) - numpy.asarray(d, dtype=numpy.float64)
     return float(numpy.mean(weight(residual, weighting) ** 2))
+
+
+def waveform_error_by_position(y: Any, d: Any, weighting: Weighting = "none") -> dict[str, Any]:
+    """The `waveform_error` at each mic position: `y` and `d` map the same
+    position IDs to the mic signal and the target there. Gives the errors by
+    position ID, in the order of `y`, each the mean over that position's own
+    samples (and relative to its own target's bands, for a band weighting).
+    """
+    if not (isinstance(y, Mapping) and isinstance(d, Mapping)):
+        raise ValueError("give the signals and the targets by position: mappings from position IDs")
+    if set(y) != set(d):
+        raise ValueError(f"the signals' positions {sorted(y)} and the targets' {sorted(d)} differ")
+    if not y:
+        raise ValueError("there is no position to score")
+    return {position: waveform_error(y[position], d[position], weighting) for position in y}
 
 
 def effort_penalty(u: Any, effort_lambda: float, effort_filter: Weighting = "none") -> Any:

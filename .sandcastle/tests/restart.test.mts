@@ -34,6 +34,11 @@ test("the run's code is Sandcastle's modules and what main.mts reads once", () =
   expect(isRunCode(".sandcastle/vitest.config.mts")).toBe(false);
   expect(isRunCode(".sandcastle/tsconfig.json")).toBe(false);
   expect(isRunCode(".sandcastle/.env.example")).toBe(false);
+  // The pause the run reads is its code; the command that sets it is not.
+  expect(isRunCode(".sandcastle/pausing.mts")).toBe(true);
+  expect(isRunCode(".sandcastle/control.mts")).toBe(false);
+  expect(isRunCode(".sandcastle/collection-control.sh")).toBe(false);
+  expect(isRunCode(".sandcastle/at-home.sh")).toBe(false);
   expect(isRunCode("src/corrector.py")).toBe(false);
   expect(isRunCode("README.md")).toBe(false);
 });

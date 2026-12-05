@@ -6,7 +6,7 @@
 (`training`, `validation` or `locked_test`, D-31) and capture references, and for
 each input its role, mic, settings, timing metadata, data-folder-relative file path
 and SHA-256 checksum. Only the manifest is tracked; the recordings are copied between
-the machines with rsync.
+the machines with rsync (`rig/sync-takes.sh`).
 
 A take recorded by the measurement program also keeps its drive: the exact speaker
 channels that passed the pre-check and played, as 24-bit FLAC beside the mic

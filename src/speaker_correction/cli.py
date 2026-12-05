@@ -43,6 +43,8 @@ speaker-correction runtime-reference [--output-dir <folder>]
     right_delayed): the same files, with the lookahead and the time alignment
     applied. streaming/ holds one input with its four unequal paths and
     the whole-file output of it and its tail, for the core fed in blocks.
+    bypass/ holds one volume-adjusted input with its corrected and
+    uncorrected output, and a stream switched off and on again.
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -67,6 +69,7 @@ from speaker_correction.queue import INVALID, REFUSED, declared_jobs, required_t
 from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
 from speaker_correction.readiness import resolve_data_root
 from speaker_correction.runner import RunnerBusy, runner_status
+from speaker_correction.runtime_bypass import write_bypass_reference
 from speaker_correction.runtime_export import (
     GENERATED_LOOKAHEAD_MS,
     GENERATED_LOOKBACK_MS,
@@ -234,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_reference(folder / "linear"),
             *write_timing_reference(folder / "timing"),
             *write_streaming_reference(folder / "streaming"),
+            *write_bypass_reference(folder / "bypass"),
         ]:
             print(f"written: {path}")
         return 0

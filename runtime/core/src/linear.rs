@@ -162,25 +162,25 @@ impl LinearFilters {
 
 /// A delay of a whole number of samples, in place, keeping the samples still
 /// to come between blocks. Silence before the first block.
-struct DelayLine {
+pub(crate) struct DelayLine {
     held: Vec<f32>,
     next: usize,
 }
 
 impl DelayLine {
-    fn new(delay: usize) -> Self {
+    pub(crate) fn new(delay: usize) -> Self {
         Self {
             held: vec![0.0; delay],
             next: 0,
         }
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.held.fill(0.0);
         self.next = 0;
     }
 
-    fn process(&mut self, samples: &mut [f32]) {
+    pub(crate) fn process(&mut self, samples: &mut [f32]) {
         if self.held.is_empty() {
             return;
         }

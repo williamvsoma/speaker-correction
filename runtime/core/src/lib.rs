@@ -10,10 +10,12 @@
 
 extern crate alloc;
 
+mod corrector;
 mod fir;
 mod linear;
 mod stereo;
 
+pub use corrector::Corrector;
 pub use fir::Fir;
 pub use linear::LinearFilters;
 pub use stereo::{LinearPaths, StereoFir};

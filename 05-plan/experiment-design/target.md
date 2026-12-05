@@ -8,7 +8,7 @@ Last updated 2026-12-05
 
 ## The target
 
-The target is the agreed stereo target, defined in [training.md § Target](../../03-architecture/training.md#target) (P-33). This document does not restate it. At each mic position it is the sum of the two channels, each delayed by its own travel time to that position plus one common [lookahead](../../GLOSSARY.md#lookback-and-lookahead), scaled by one calibration constant. Above the speakers' measured bass roll-off it is flat (D-03, P-41). Listener preference stays in its own equaliser before the corrector and is not part of the target (D-03, R-03).
+The target is the agreed stereo target, defined in [training.md § Target](../../03-architecture/training.md#target) (P-33). Above the speakers' measured bass roll-off it is flat (D-03, P-41). Listener preference stays in its own equaliser before the corrector and is not part of the target (D-03, R-03).
 
 The target is built from the original music, the input to the corrector. It is never built from a method's output. So the same excerpt at the same level and position has the same target for every method.
 
@@ -45,7 +45,7 @@ Also shared, so a difference between methods cannot come from processing:
 
 - the UMIK-1 phase correction applied to every recording (P-16);
 - the clock alignment by sweep markers (P-34);
-- the same day and session for every method's takes of one excerpt. **Claude's proposal:** the methods' takes of an excerpt are interleaved in random order within a session, so drift during the session does not favour one method.
+- **Claude's proposal:** every method's takes of one excerpt are recorded in the same session, interleaved in random order, so drift between days or within the session does not favour one method. P-39 pairs by excerpt, level and position only, not by session.
 
 ## The error measure
 
@@ -71,7 +71,7 @@ What the decisions leave open. William accepts, changes or rejects each when he 
 - **Roll-off:** the mean of the two speakers' measured shapes unless they differ by more than the repeatability floor, applied as a minimum-phase high-pass filter.
 - **High end of the bandwidth:** no cut below the Nyquist frequency; the weighting decides what the top octave counts.
 - **The existing tool's delay:** shifted by whole samples to the common lookahead, and scored against the same target and weighting as the rest. Which tool it is stays open (Q-12).
-- **Interleaving:** the methods' takes of one excerpt interleaved in random order within a session.
+- **Same session and interleaving:** every method's takes of one excerpt are recorded in the same session, interleaved in random order.
 - **Which error weighting** the comparison reports: the one Q-10 chooses, frozen before the locked test, with the unweighted error reported beside it (Q-10, P-02).
 - **Relative error** in dB per recording, energy pooled over the excerpt, the effort penalty left out. With auditory bands, the equally weighted mean over active bands of each band's error energy over its target energy, with training's 60 dB floor, computed per position rather than pooled over positions as in training.
 - **Averaging over positions:** a reporting summary only, in linear power, each position weighted equally, with training, validation and locked test positions kept apart.

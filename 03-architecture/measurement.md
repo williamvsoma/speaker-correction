@@ -175,6 +175,8 @@ William notes that a small mic move gives another position. Claude notes that th
 
 Alongside ordinary stereo music, include passages with each channel alone and with both channels in [opposite polarity](../GLOSSARY.md#opposite-polarity) (D-32). One mic hears the sum. Changing the relation between the channels helps training tell a left error from a right error.
 
+A prepared file plays through `speaker_correction.stimulus_files`. `read_stimulus` reads music, film or speech, or an already processed comparison file (P-24), at 48 kHz and never resamples it. `play_passage` plays music, film or speech as one of four passages: ordinary stereo, left alone, right alone, or opposite polarity. In a solo passage, the speaker gets exactly what it gets in stereo, and the other speaker is silent (D-16). In opposite polarity, the left speaker gets the mean of the channels and the right speaker gets the same samples with the sign reversed. `play_comparison` plays a processed file as written. Both take the level as a gain in dB (0 plays the file as written) and play through the shared playback function, so the pre-check runs on the final channels before they play (P-27). A refused file sends no sample, and `PlaybackRefused` names each failed limit, its speaker and the excess in dB.
+
 Music alone is a poor stimulus for the linear part: it has little energy in some ranges, so the fit there is weak. Sweeps alone are a poor stimulus for the neural part: they play one tone at a time.
 
 Play each stimulus at several volumes. Keep every training recording at or below the chosen ceiling (D-22, D-24, Q-06).

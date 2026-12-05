@@ -76,12 +76,8 @@ def test_the_committed_reference_is_what_the_generator_writes(tmp_path):
 def test_the_command_writes_the_reference(tmp_path, capsys):
     assert main(["runtime-reference", "--output-dir", str(tmp_path)]) == 0
 
-    assert sorted(path.name for path in tmp_path.iterdir()) == [
-        "linear",
-        "speaker-gain",
-        "streaming",
-        "timing",
-    ]
+    folders = sorted(path.name for path in tmp_path.iterdir())
+    assert folders == ["bypass", "linear", "speaker-gain", "streaming", "timing"]
     linear = tmp_path / "linear"
     assert sorted(path.name for path in linear.iterdir()) == sorted(FIXTURES)
     for fixture in FIXTURES:

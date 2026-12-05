@@ -39,7 +39,8 @@ impl Residual for Recording {
 
 fn run<R: Residual>(corrector: &mut Corrector<R>, left: &[f32], right: &[f32]) -> [Vec<f32>; 2] {
     let (mut l, mut r) = (vec![f32::NAN; left.len()], vec![f32::NAN; right.len()]);
-    corrector.process([left, right], [&mut l, &mut r]);
+    let (mut pl, mut pr) = (vec![f32::NAN; left.len()], vec![f32::NAN; right.len()]);
+    corrector.process([left, right], [&mut l, &mut r], [&mut pl, &mut pr]);
     [l, r]
 }
 

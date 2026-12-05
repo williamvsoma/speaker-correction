@@ -144,7 +144,15 @@ fn corrected(
     sizes: &mut impl Iterator<Item = usize>,
 ) -> [Vec<f32>; 2] {
     let tail = corrector.latency();
-    stream(|i, o| corrector.process(i, o), tail, sizes)
+    stream(
+        |i, o| {
+            let length = i[0].len();
+            let (mut pl, mut pr) = (vec![f32::NAN; length], vec![f32::NAN; length]);
+            corrector.process(i, o, [&mut pl, &mut pr]);
+        },
+        tail,
+        sizes,
+    )
 }
 
 /// The largest difference on each speaker.

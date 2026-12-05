@@ -1,13 +1,15 @@
 //! The corrector: the linear filters, then the shared residual between each
-//! speaker's gains (D-14, D-30, P-30).
+//! speaker's gains (D-14, D-30, P-30), with its on and off control (ADR 0002,
+//! R-15).
 
-use crate::linear::LinearFilters;
+use crate::bypass;
+use crate::linear::{DelayLine, LinearFilters};
 use crate::residual::Residual;
 
-/// The stereo corrector, as the Python system's `apply_corrector`: the four
-/// linear filters with their lookahead and alignment (`LinearFilters`) give
-/// each speaker's full linear drive v, cross-feed included; then, each
-/// speaker on its own,
+/// The stereo corrector as the stream runs it, as the Python system's
+/// `apply_corrector`: the four linear filters with their lookahead and
+/// alignment (`LinearFilters`) give each speaker's full linear drive v,
+/// cross-feed included; then, each speaker on its own,
 ///
 /// ```text
 /// drive = v + residual(g·v) / g
@@ -21,36 +23,83 @@ use crate::residual::Residual;
 /// float once. A residual that gives zero leaves the linear drive unchanged,
 /// sample for sample (`runtime/reference/speaker-gain/`).
 ///
+/// A switch turns the correction off and on while the stereo stream stays
+/// open. Off means bypass, not silence (ADR 0002): the plain stereo input,
+/// the music after the digital volume (D-21), each channel to its own
+/// speaker.
+///
+/// **Bypass.** Each channel delayed by the lookahead, `bypass_delay()`, and
+/// nothing more: no path across and no alignment, the Python system's
+/// `no_stereo_correction(lookahead)`. Speaker s's drive frame n is then input
+/// frame n − lookahead, bit for bit (`runtime/reference/bypass/`).
+///
+/// **The switch** takes effect at the block boundary: `switch` between two
+/// calls to `process` applies to the whole of the next block, from drive
+/// frame `position()`. A block is never half corrected, and the stream goes
+/// on through a switch with no block omitted or repeated.
+///
+/// **The filters and the residuals keep running in bypass,** so switching
+/// back on gives the whole-file corrected output at once, with no new
+/// startup. As bypass has the lookahead's delay and corrected speaker s the
+/// lookahead plus its alignment, switching off leaves out that alignment's
+/// moments of the input on speaker s, and switching on plays them again.
+///
+/// **Every block gives the uncorrected signal** for its drive frames beside
+/// the output, on or off: what the output check (P-22) compares the output
+/// with and falls back to.
+///
 /// Blocks may be of any length, as for the linear filters; nothing is
 /// allocated while it runs.
 pub struct Corrector<R> {
-    linear: LinearFilters,
+    filters: LinearFilters,
     residuals: [R; 2],
     gains: [f64; 2],
+    plain: [DelayLine; 2],
+    on: bool,
 }
 
 impl<R: Residual + Clone> Corrector<R> {
     /// The corrector of these linear filters, this residual, and the left
-    /// then the right speaker's gain.
+    /// then the right speaker's gain, switched on, at rest.
     ///
     /// # Panics
     ///
     /// When a gain is not a finite number above 0.
     #[must_use]
-    pub fn new(linear: LinearFilters, residual: R, speaker_gains: [f64; 2]) -> Self {
+    pub fn new(filters: LinearFilters, residual: R, speaker_gains: [f64; 2]) -> Self {
         assert!(
             speaker_gains.iter().all(|g| g.is_finite() && *g > 0.0),
             "each speaker's gain must be a finite number above 0, not {speaker_gains:?}"
         );
+        let delay = filters.lookahead();
         Self {
-            linear,
+            filters,
             residuals: [residual.clone(), residual],
             gains: speaker_gains,
+            plain: [DelayLine::new(delay), DelayLine::new(delay)],
+            on: true,
         }
     }
 }
 
 impl<R: Residual> Corrector<R> {
+    /// Whether the next block is corrected.
+    #[must_use]
+    pub fn is_on(&self) -> bool {
+        self.on
+    }
+
+    /// Switch the correction on or off from the next block on.
+    pub fn switch(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    /// Bypass's delay on both speakers, in samples: the lookahead.
+    #[must_use]
+    pub fn bypass_delay(&self) -> usize {
+        self.filters.lookahead()
+    }
+
     /// The left then the right speaker's gain.
     #[must_use]
     pub fn speaker_gains(&self) -> [f64; 2] {
@@ -59,8 +108,8 @@ impl<R: Residual> Corrector<R> {
 
     /// The linear filters, with their lookahead and alignment.
     #[must_use]
-    pub fn linear(&self) -> &LinearFilters {
-        &self.linear
+    pub fn filters(&self) -> &LinearFilters {
+        &self.filters
     }
 
     /// The left then the right speaker's copy of the residual.
@@ -73,42 +122,70 @@ impl<R: Residual> Corrector<R> {
     /// residual adds no delay).
     #[must_use]
     pub fn latency(&self) -> usize {
-        self.linear.latency()
+        self.filters.latency()
     }
 
     /// The drive frame the next output sample is, counted from rest.
     #[must_use]
     pub fn position(&self) -> usize {
-        self.linear.position()
+        self.filters.position()
     }
 
-    /// Put the corrector back to rest, as built: the linear filters and both
-    /// speakers' residuals. Allocates nothing.
+    /// Put the corrector back to rest, at drive frame 0: the linear filters,
+    /// both speakers' residuals and bypass's held samples. The switch stays
+    /// where it is. Allocates nothing.
     pub fn reset(&mut self) {
-        self.linear.reset();
+        self.filters.reset();
         for residual in &mut self.residuals {
             residual.reset();
         }
+        for line in &mut self.plain {
+            line.reset();
+        }
     }
 
-    /// Correct the next block of the stereo input, `[left, right]`, into the
-    /// two drives, `[left, right]`.
+    /// The next block of the stereo input, `[left, right]`, into the two
+    /// drives, `[left, right]`, corrected or bypassed as the switch stands,
+    /// and the uncorrected signal for the same drive frames into
+    /// `uncorrected`, `[left, right]`, either way. Allocates nothing.
     ///
     /// # Panics
     ///
-    /// When the four slices differ in length.
-    pub fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
-        let [left, right] = output;
-        self.linear.process(input, [&mut *left, &mut *right]);
-        for ((drive, residual), gain) in [left, right]
-            .into_iter()
+    /// When the six slices differ in length.
+    pub fn process(
+        &mut self,
+        input: [&[f32]; 2],
+        output: [&mut [f32]; 2],
+        uncorrected: [&mut [f32]; 2],
+    ) {
+        let length = input[0].len();
+        assert!(
+            input[1].len() == length
+                && output.iter().all(|channel| channel.len() == length)
+                && uncorrected.iter().all(|channel| channel.len() == length),
+            "a corrector needs inputs, outputs and uncorrected buffers of one length"
+        );
+        let [left_out, right_out] = output;
+        self.filters
+            .process(input, [&mut *left_out, &mut *right_out]);
+        for (((((line, channel), plain), out), residual), gain) in self
+            .plain
+            .iter_mut()
+            .zip(input)
+            .zip(uncorrected)
+            .zip([left_out, right_out])
             .zip(&mut self.residuals)
             .zip(self.gains)
         {
-            for sample in drive.iter_mut() {
+            for sample in out.iter_mut() {
                 let linear = f64::from(*sample);
                 let correction = residual.step(gain * linear) / gain;
                 *sample = (linear + correction) as f32;
+            }
+            plain.copy_from_slice(channel);
+            line.process(plain);
+            if !self.on {
+                bypass(plain, out);
             }
         }
     }

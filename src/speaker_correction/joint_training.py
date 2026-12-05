@@ -556,9 +556,12 @@ class TrainingRun:
     update, then one after each) and, with a cross-feed cap, the
     `cross_feed_excess` of the linear filters after each update's projection
     (at most 0: within the cap), and the trained residual's `profile`
-    (`candidate_profile.CandidateProfile`, D-13) on the run's own workload:
-    its effective context on the training input and the compute measured
-    during the run. The profile is a record; nothing is refused on it."""
+    (`candidate_profile.CandidateProfile`, D-13) on the run's workload: its
+    effective context measured on noise as long as the run's input, at the
+    corrector's sample rate, on a copy with random weights (the training input
+    itself is not read, so a context longer than the input reaches
+    `frames - 1`), and the compute measured during the run. The profile is a
+    record; nothing is refused on it."""
 
     corrector: Corrector
     losses: tuple[float, ...]

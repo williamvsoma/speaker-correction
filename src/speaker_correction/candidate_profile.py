@@ -16,9 +16,11 @@ and polynomial now and later candidates on the same contract:
   training run (`joint_training.train_corrector`), `seconds_per_training_step`:
   the median time of that run's updates on the same workload.
 
-A run's profile is read on the run's own input, so its effective context is
-the receptive field the candidate had on that workload: a context longer than
-the input reaches only as far as the input does.
+A run's profile is measured on the run's workload: noise as long as the run's
+input, at the corrector's sample rate, on a copy with random weights; the
+training input itself is not read. Its effective context is the receptive
+field the candidate has on that workload, so a context longer than the input
+reaches `frames - 1`.
 
 The compute is wall-clock time and depends on the machine, so the record
 carries the device's description with it; it is a record, not a check.

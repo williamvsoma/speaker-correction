@@ -32,6 +32,12 @@ speaker-correction simulate [--effort-lambda <λ>]
     Fit a linear corrector to a simulated room and print its held-out error.
     --effort-lambda charges the fit for the drive it sends to the simulated
     speaker (the effort penalty, P-01); the default 0 charges nothing.
+
+speaker-correction runtime-reference [--output-dir <folder>]
+    Write the reference files the Rust corrector is tested against (ADR 0002)
+    into runtime/reference/linear/ of this checkout, or into --output-dir: a
+    fixed generated stereo input, its four-path filter fixture with only
+    left_to_left active, the Python system's output and their metadata.
 """
 
 import argparse
@@ -46,6 +52,7 @@ from speaker_correction.queue import INVALID, REFUSED, declared_jobs, required_t
 from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
 from speaker_correction.readiness import resolve_data_root
 from speaker_correction.runner import RunnerBusy, runner_status
+from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.simulation import (
     SAMPLE_RATE,
     fit_linear,
@@ -145,7 +152,21 @@ def main(argv: list[str] | None = None) -> int:
         help="weight of the effort penalty on drive; caps boost at 1 / (2 sqrt(λ)) (default 0)",
     )
 
+    reference_parser = commands.add_parser(
+        "runtime-reference",
+        help="write the reference files the Rust corrector is tested against",
+    )
+    reference_parser.add_argument(
+        "--output-dir", type=Path, help=f"default {FOLDER}/ of this checkout"
+    )
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "runtime-reference":
+        folder = arguments.output_dir or _root() / FOLDER
+        for path in write_reference(folder):
+            print(f"written: {path}")
+        return 0
 
     if arguments.command == "simulate":
         if not 0 < arguments.seconds < float("inf"):

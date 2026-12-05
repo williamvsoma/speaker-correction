@@ -34,7 +34,6 @@ import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from os import PathLike
 
 import numpy
 
@@ -153,14 +152,13 @@ class PlaybackSession:
     limits: SustainedLimits | None = None
     history: PlaybackHistory | None = None
     clock: Callable[[], float] = time.monotonic
-    measured: str | PathLike[str] | None = None
     _playing: CheckedPlay | None = field(default=None, init=False, repr=False)
     _started_at: float = field(default=0.0, init=False, repr=False)
     _quiet_since: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         if self.limits is None:
-            self.limits = load_sustained_limits(self.measured)
+            self.limits = load_sustained_limits()
         if self.history is None:
             self.history = cold_state(self.device.sample_rate, self.device.output_channels)
         self.history = tuple(self.history)

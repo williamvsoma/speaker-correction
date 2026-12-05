@@ -119,6 +119,7 @@ VIOLATIONS = {
     "sample peak": sample_peak,
     "true peak": true_peak_burst,
     "woofer fast average": lambda: tone(-9, 6, 100),
+    "woofer slow average": lambda: tone(-12.5, 60, 100),
     "tweeter fast average": lambda: tone(-20, 4, 10000),
     "tweeter slow average": lambda: tone(-25.5, 60, 15000),
 }

@@ -47,6 +47,8 @@ speaker-correction runtime-reference [--output-dir <folder>]
     corrector with unequal speaker gains around a stand-in residual.
     bypass/ holds one volume-adjusted input with its corrected and
     uncorrected output, and a stream switched off and on again.
+    export-linear/ holds a generated linear fit in the runtime export format
+    (export/), a held-out input and the Python system's output of it.
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -92,6 +94,7 @@ from speaker_correction.runtime_export import (
     fit_generated,
     read_runtime_export,
 )
+from speaker_correction.runtime_export_reference import write_export_reference
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
@@ -274,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_streaming_reference(folder / "streaming"),
             *write_speaker_gain_reference(folder / "speaker-gain"),
             *write_bypass_reference(folder / "bypass"),
+            *write_export_reference(folder / "export-linear"),
         ]:
             print(f"written: {path}")
         return 0

@@ -109,7 +109,9 @@ Both speakers use the same learned numbers in one network. Each speaker's signal
 
 ## Residual
 
-The neural stage of the corrector. It takes a speaker's signal after the linear filters, cross-feed included, and gives a small correction that is added to that signal (D-14). One residual with [shared weights](#shared-weights) serves both speakers. Training starts it at zero correction, so the corrector starts exactly at the linear fit (P-05). See [training.md](03-architecture/training.md#training-procedure-for-route-a-p-05).
+Here, the name of the corrector's neural stage: the [neural driver correction](03-architecture/corrector.md#structure) stage, built from the `Residual` candidates of `joint_training`. It takes a speaker's signal after the linear filters, cross-feed included, and gives a small correction that is added to that signal (D-14). One residual with [shared weights](#shared-weights) serves both speakers. Training starts it at zero correction, so the corrector starts exactly at the linear fit (P-05). See [training.md](03-architecture/training.md#training-procedure-for-route-a-p-05).
+
+Elsewhere, in the loss and the analysis notes, "residual" means the error left over: `y - d` in the loss, or what is left after the aligned linear response. That error is not the neural stage, and the two meanings are not the same thing.
 
 ## Held-out data
 

@@ -268,6 +268,29 @@ def test_a_drive_beyond_the_24_bit_grid_is_refused_before_anything_opens(folders
     assert_nothing_listed(folders)
 
 
+@pytest.mark.parametrize(
+    "signal, block_frames",
+    [
+        (drive()[:, 0], 1000),  # 1-D: no speaker channels
+        (np.zeros((FRAMES, 3)), 1000),  # a channel more than the device plays
+        (np.zeros((0, 2)), 1000),  # no frames
+        (drive(), 0),  # no block size
+    ],
+    ids=["1-D", "3 channels", "no frames", "no block"],
+)
+def test_a_drive_not_shaped_for_the_device_is_refused_before_anything_opens(
+    folders, signal, block_frames
+):
+    device = rig()
+
+    with pytest.raises(TakeFailed) as failed:
+        record(folders, device, signal, block_frames=block_frames)
+
+    assert failed.value.stage == "drive"
+    assert device.log == []
+    assert_nothing_listed(folders)
+
+
 def test_an_interrupted_capture_stops_playback_and_lists_nothing(folders):
     device = rig(interrupt_at=2500)
 

@@ -352,7 +352,8 @@ Stage = Literal["drive", "refused", "setup", "capture", "interrupted", "save"]
 class TakeFailed(RuntimeError):
     """A take did not complete, and the manifest lists nothing for it.
 
-    `stage` says where it failed: `drive` (the drive does not fit the 24-bit grid;
+    `stage` says where it failed: `drive` (the drive is not shaped for the device,
+    the block size is not positive, or the drive does not fit the 24-bit grid;
     nothing was opened), `refused` (the pre-check refused it; nothing played),
     `setup` (the inputs could not be opened as asked), `capture` (the device failed
     while capturing), `interrupted` (an input reported an interrupted capture) or
@@ -412,20 +413,23 @@ def record_take(
     clock and the level it was checked at. `position`, `level`, `day`, `stimulus`
     and `portion` go to the manifest as `write_take` takes them.
 
-    A take ID already listed, a portion not spelled as the manifest spells it, or
-    a drive off the 24-bit grid is refused before anything opens. Every other
+    A take ID already listed, a portion not spelled as the manifest spells it, a
+    drive that is not (frames, channels) with at least one frame and exactly the
+    device's output channels (no more than `SPEAKERS`), a block size that is not
+    positive, or a drive off the 24-bit grid is refused before anything opens. Every other
     failure raises `TakeFailed` after playback is stopped and the inputs released.
     """
     portion = Portion(portion)
     if take_listed(take_id, manifest=manifest):
         raise TakeFailed("save", f"{manifest} already lists take {take_id!r}")
+    device = session.device
+    _check_drive_shape(drive, device.output_channels, block_frames, take_id)
     try:
         grid = quantize_drive(drive)
     except ValueError as error:
         raise TakeFailed("drive", f"take {take_id!r}: {error}") from error
     played = grid / DRIVE_FULL_SCALE
 
-    device = session.device
     try:
         try:
             capture = play_and_capture(
@@ -479,6 +483,31 @@ def record_take(
         finally:
             device.close_inputs()
     return take_id
+
+
+def _check_drive_shape(
+    drive: np.ndarray, output_channels: int, block_frames: int, take_id: str
+) -> None:
+    """Refuse, as `TakeFailed('drive', ...)`, a drive the device cannot play as one
+    channel per speaker, or a block size that is not positive."""
+    shape = np.shape(drive)
+    channels = output_channels
+    if channels > len(SPEAKERS):
+        raise TakeFailed(
+            "drive",
+            f"take {take_id!r}: the device plays {output_channels} channels, more than "
+            f"the {len(SPEAKERS)} speakers {SPEAKERS}",
+        )
+    if len(shape) != 2 or shape[1] != channels or shape[0] < 1:
+        raise TakeFailed(
+            "drive",
+            f"take {take_id!r}: the drive must be (frames, {channels}) samples with at "
+            f"least one frame, one channel per speaker, not shape {shape}",
+        )
+    if block_frames < 1:
+        raise TakeFailed(
+            "drive", f"take {take_id!r}: block_frames must be positive, not {block_frames}"
+        )
 
 
 def _mic_inputs(capture: Capture) -> list[MicInput]:

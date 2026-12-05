@@ -21,6 +21,8 @@ A sandbox has no audio interface: nothing an agent runs can play or record, and 
 - An issue that can only be shown to work on the rig ends with the verdict `human`: the pull request is labelled `ready-for-human`, with the steps to try it under `Needs your input` at its top.
 - An approved pull request that lists anything under `Not tried` is held the same way.
 
+Training and simulation runs on the GPU are not done in a sandbox: the [job runner](job-runner.md) runs them in a checkout of its own on the desktop and commits each result.
+
 A held pull request is released by removing `ready-for-human` from it; a running Sandcastle merges it within a few minutes. To send it back for more work an agent can do, say in a comment on its issue what the second try is to do, and label the pull request `retry`. Meanwhile other issues are built on top of it and merged after it.
 
 ```sh

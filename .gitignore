@@ -6,6 +6,7 @@ __pycache__/
 *.tsbuildinfo
 .DS_Store
 .env
+.runs/
 
 # Recordings stay in ~/data/speaker-correction/; only rig/takes.toml is tracked (ADR 0004).
 *.flac

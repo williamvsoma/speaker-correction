@@ -1,8 +1,23 @@
-"""The `speaker-correction` command."""
+"""The `speaker-correction` command.
+
+speaker-correction experiment <name> --device <device>
+    Run experiments/<name>/run.py from this checkout and collect its result
+    into results/<name>/. The same command on the desktop and the MacBook.
+
+speaker-correction jobs run-one <name> --device <device>
+    The job runner: run the pending experiment <name> with the command above
+    and commit its result (ADR 0004, docs/agents/job-runner.md).
+
+speaker-correction simulate
+    Fit a linear corrector to a simulated room and print its held-out error.
+"""
 
 import argparse
 import sys
+from pathlib import Path
 
+from speaker_correction.experiment import ExperimentFailed, run_experiment
+from speaker_correction.jobs import JobFailed, checkout_root, run_one
 from speaker_correction.simulation import (
     SAMPLE_RATE,
     fit_linear,
@@ -24,6 +39,23 @@ def simulate(seed: int, seconds: float, sample_rate: int) -> float:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="speaker-correction")
     commands = parser.add_subparsers(dest="command", required=True)
+
+    experiment = commands.add_parser(
+        "experiment", help="run one experiment and collect its result into results/<name>/"
+    )
+    experiment.add_argument("name")
+    experiment.add_argument("--device", required=True, help="cpu, cuda or mps")
+    experiment.add_argument("--config", type=Path, help="default experiments/<name>/config.toml")
+    experiment.add_argument("--output-dir", type=Path, help="default .runs/<name>")
+
+    jobs = commands.add_parser("jobs", help="the job runner")
+    job_commands = jobs.add_subparsers(dest="job_command", required=True)
+    run = job_commands.add_parser(
+        "run-one", help="run one pending experiment and commit its result"
+    )
+    run.add_argument("name")
+    run.add_argument("--device", required=True, help="cpu, cuda or mps")
+
     simulate_parser = commands.add_parser(
         "simulate",
         help="fit a linear corrector to a simulated room and print its held-out error",
@@ -33,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         "--seconds", type=float, default=2.0, help="length of the fitting and held-out inputs"
     )
     simulate_parser.add_argument("--sample-rate", type=int, default=SAMPLE_RATE)
+
     arguments = parser.parse_args(argv)
 
     if arguments.command == "simulate":
@@ -45,6 +78,24 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as problem:
             simulate_parser.error(str(problem))
         print(f"held_out_mse {error:.6e}")
+        return 0
+
+    try:
+        if arguments.command == "experiment":
+            result = run_experiment(
+                arguments.name,
+                arguments.device,
+                root=Path.cwd(),
+                config=arguments.config,
+                output_dir=arguments.output_dir,
+            )
+            print(f"result collected: {result}")
+        else:
+            commit = run_one(arguments.name, arguments.device, root=checkout_root(Path.cwd()))
+            print(f"result of {arguments.name} committed: {commit}")
+    except (ExperimentFailed, JobFailed) as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
     return 0
 
 

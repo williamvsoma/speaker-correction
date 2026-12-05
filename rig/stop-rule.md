@@ -13,6 +13,7 @@ Read with [measurement.md § Stop rule](../03-architecture/measurement.md#stop-r
 | Ceiling measure | The sample peak of the UMIK-1's calibrated capture, in dB SPL peak, checked on every sample as each block arrives. Compared with `playback.ceiling_db_spl_peak`. |
 | Range measure | The [playback gain](../GLOSSARY.md#playback-gain) over a 1 s window: the UMIK-1's unweighted RMS level in dB SPL minus the drive's RMS level in dBFS over the same second. Evaluated at the end of every 50 ms block. |
 | Expected range | Per kind of stimulus, choice of speakers and set of positions: the lowest and highest playback gain seen in the commissioning takes, widened by 3 dB each side. In `stop.expected_ranges`. |
+| Wrong playback level | Each 50 ms block of the drive, before it is played, against the same block of the drive the take plan gives for that segment: more than 0.5 dB apart stops. A wrong level in the plan itself is not caught; see [departures](#departures-from-d-29-for-william-to-accept-or-reject). |
 | Missing capture | Either input reports an interruption, skips frames, is 0.1 s overdue, or holds one sample value for 10 ms. |
 | Clipped capture | Any sample of either input at its largest or smallest code. |
 | Reaction | At most 0.25 s from the moment a fault is detectable in the capture to silence at the speakers. |
@@ -46,7 +47,19 @@ The window is rectangular, 1.0 s long, and slides by one capture block, 50 ms (2
 
 The latency is the device's play-to-capture latency as the adapters report it. It need not be exact: an error of 100 ms moves the range by at most 0.7 dB (evidence, item 2).
 
-**Why the playback gain and not the mic level itself.** The level of music swings with the music. Over 1 s windows the generated music's level spreads over 5.1 dB, its playback gain over 2.6 dB. Real music swings far more, by 20 dB and more between a quiet intro and a chorus, and the playback gain removes that. The playback gain also does not depend on the playback level (item 2: 30 dB quieter moves the music's range by less than 1 dB). So ranges read off quiet commissioning takes hold for the louder unattended takes. A change of the gain is exactly what the mic is there to catch (D-29): a knob moved, a speaker muted, limiting or changed, a mic that fell over. A wrong requested level is not: the playback function knows what it sends, and compares that with the take plan before it plays.
+**Why the playback gain and not the mic level itself.** The level of music swings with the music. Over 1 s windows the generated music's level spreads over 5.1 dB, its playback gain over 2.6 dB. Real music swings far more, by 20 dB and more between a quiet intro and a chorus, and the playback gain removes that. The playback gain also does not depend on the playback level (item 2: 30 dB quieter moves the music's range by less than 1 dB). So ranges read off quiet commissioning takes hold for the louder unattended takes. A change of the gain is exactly what the mic is there to catch (D-29): a knob moved, a speaker muted, limiting or changed, a mic that fell over.
+
+The other side of the same property: a wrong playback level does not change the playback gain, so the range never sees it. In the evidence, the drive 10 dB above the planned −20 dBFS from 6.0 s keeps the playback gain at 90.7 to 93.0 dB, inside the range of 87.7 to 96.3, and peaks at 97.9 dB SPL, under the case's 100 dB ceiling (item 8). D-29 counts a wrong playback level among the faults the stop catches, and R-18 was dropped on the grounds that the stop rule catches wrong levels. So the guard checks the drive itself, below.
+
+### Wrong playback level: the drive against the plan
+
+The take plan gives each segment its stimulus (a file and its checksum, or a generator and its seed) and its level as a gain in dB on it, and the take's manifest entry records both. From them the guard builds the planned drive, the samples the plan says go to each speaker. As each 50 ms block of the drive is handed to the device, before it is played, the guard compares its level, `10 log10(mean(x²))` over the block with the speakers' squared samples added, with the planned drive's level over the same frames. A difference of more than **0.5 dB** either way stops the take as "wrong playback level", with both levels, the segment and the time. Where the planned block is below −90 dBFS (silence, the wait after the wake), the sent block must be below −90 dBFS too.
+
+The comparison is digital, so it needs no window and no margin for the room: rounding the drive to 24-bit codes changes no block by as much as 0.0001 dB (item 8). The 0.5 dB leaves room for a dither or a sample-rate converter that the plan does not model. In the evidence, the drive 10 dB high from 6.0 s is caught at the block ending 6.05 s, before that block sounds (item 8). The check catches the playback function sending something other than its plan: a gain applied twice or not at all, the wrong file, the wrong channel.
+
+It does not catch a plan that asks for the wrong level: then the drive matches the plan and the plan is wrong. What bounds that is the admission check (`L + G_high + C` under the ceiling, [below](#the-ceiling-in-compatible-units)), the ceiling check on the mic and the pre-check (P-27). A level too low, or too high but under the ceiling, plays. This narrows D-29; see [departures](#departures-from-d-29-for-william-to-accept-or-reject).
+
+The manifest's `level` is today a label (`listening`). The guard (#146) needs the plan to carry the numeric gain per segment, and records it in the manifest entry.
 
 **Why 1 s.** A shorter window reacts sooner and spreads more on music (generated, centre):
 
@@ -58,9 +71,9 @@ The latency is the device's play-to-capture latency as the adapters report it. I
 | Knob −10 dB: detected after | 0.25 s | 0.35 s | 0.55 s | 0.95 s | 1.55 s |
 | Both speakers muted: detected after | 0.25 s | 0.35 s | 0.55 s | 0.90 s | 1.40 s |
 | Left speaker muted in stereo: detected after | 1.35 s | 1.50 s | 1.70 s | not | not |
-| A stray sound, 0.5 s at 90 dB SPL: detected after | 0.05 s | 0.05 s | 0.10 s | 0.10 s | 0.10 s |
+| A stray sound, 0.5 s at 80 dB SPL RMS (92.7 dB SPL peak with the music): detected after | 0.10 s | 0.15 s | 0.25 s | 0.50 s | not |
 
-Detection uses the range read off the clean take, widened by 3 dB each side. Real music changes its spectrum, and so its playback gain, more than the generated music. A false stop costs a take and a message to William; a later stop costs under a second of sound below the ceiling, which the ceiling check guards separately. One second halves the spread of 0.25 s and still reacts within about a second to the faults that matter. A muted speaker in stereo, 3 dB down, is too small for it. The solo passages (D-32), the solo sweeps (D-16) and the wake check catch that speaker within the take.
+Detection uses the range read off the clean take, widened by 3 dB each side. Real music changes its spectrum, and so its playback gain, more than the generated music. A false stop costs a take and a message to William; a later stop costs under a second of sound below the ceiling, which the ceiling check guards separately. The stray stays under the case's 100 dB SPL peak ceiling, so only the range can catch it; at 90 dB SPL RMS the same stray peaks at 101.8 and the ceiling check stops it first (item 4). One second halves the spread of 0.25 s and still reacts within about a second to the faults that matter. A muted speaker in stereo, 3 dB down, is too small for it. The solo passages (D-32), the solo sweeps (D-16) and the wake check catch that speaker within the take.
 
 ## Expected silence, the wake and the edges
 
@@ -94,7 +107,7 @@ The ceiling is a peak: `playback.ceiling_db_spl_peak` is the highest instantaneo
 
 ## Reaction time
 
-**The budget: at most 0.25 s from a detectable fault to silence at the speakers.** A fault is detectable at the first captured sample that shows it: a sample over the ceiling or on a rail, the end of the first block whose window is out of range, the block that reports an interruption, skips frames or completes 10 ms of one value, or the moment a block is 0.1 s overdue. Silence is when the direct sound from the speakers ends at the mic.
+**The budget: at most 0.25 s from a detectable fault to silence at the speakers.** A fault is detectable at the first captured sample that shows it: a sample over the ceiling or on a rail, the end of the first block whose window is out of range, the block that reports an interruption, skips frames or completes 10 ms of one value, the moment a block is 0.1 s overdue, or a drive block more than 0.5 dB off its plan. Silence is when the direct sound from the speakers ends at the mic.
 
 The budget is made of:
 
@@ -108,7 +121,7 @@ The budget is made of:
 
 The guard checks each block as it arrives and stops before reading the next one. In the fake device's log, `Stopped` comes right after the block that showed the fault, with no further block captured.
 
-From the fault's start to its detection takes longer for a range fault, because the 1 s window has to fill. With the 3 dB margin, in the generated music: a stray sound at 90 dB SPL 0.1 s, a knob +10 dB 0.5 s, +6 dB 0.7 s, both speakers muted 0.9 s, −10 dB 0.95 s, −6 dB 1.05 s. So the speakers are silent at most about 1.3 s after such a fault starts. Above the ceiling, at most 0.25 s plus one sample.
+From the fault's start to its detection takes longer for a range fault, because the 1 s window has to fill. With the 3 dB margin, in the generated music: a stray sound at 80 dB SPL RMS 0.5 s, a knob +10 dB 0.5 s, +6 dB 0.7 s, both speakers muted 0.9 s, −10 dB 0.95 s, −6 dB 1.05 s. So the speakers are silent at most about 1.3 s after such a fault starts. Above the ceiling, at most 0.25 s plus one sample. A wrong playback level is caught before the block that carries it is played.
 
 ## How the expected ranges are measured
 
@@ -162,8 +175,9 @@ At the commissioning sitting, after approving this file, at a quiet level with a
 | Trial | How | Expect |
 |---|---|---|
 | Above the ceiling | Set the pilot ceiling 6 dB below a quiet noise take's peak. | Stop, "above the ceiling", the reading and the bound. |
-| Too high | During a quiet noise take, clap twice near the mic. | Stop, "above the expected range". |
-| Too low | During a left-only noise take, switch the left Rokit off at its back. | Stop, "below the expected range". |
+| Too high | Mark the left Rokit's rear knob with tape. During a quiet left-only noise take, turn the knob up by about 10 dB (a quarter turn or so; the take's report gives the actual step). Before the trial, check the room for it: the take's commissioning peak plus 10 dB must sit 6 dB or more under the pilot ceiling, so pick the take's level for that. | Stop, "above the expected range". |
+| Too low | During a left-only noise take, turn the left Rokit's rear knob down by about 10 dB. Not the power switch: switching a Rokit off can thump. | Stop, "below the expected range". |
+| Wrong playback level | Ask for a quiet take whose plan says −40 dBFS while the playback function is given the file at −34 dBFS (#146's supervised mode). | Stop, "wrong playback level", before the first block plays: nothing sounds. |
 | Missing | During a quiet take, pull the UMIK-1's USB cable. | Stop, "missing", naming the `measurement` input. |
 | Clipped | Turn the M7's preamp up until a quiet sweep clips it. | Stop, "clipped", naming the `timing` input. The UMIK-1 cannot be clipped safely; the generated cases cover it. |
 
@@ -171,7 +185,11 @@ For each trial, on the UMIK-1's capture, which keeps one clock for both moments:
 
 - the detectable moment is the frame the guard reports;
 - silence is the first frame after which the level over 10 ms windows stays 20 dB below its level over the 100 ms before the stop (the direct sound is gone; the room's decay is quieter);
-- the time between them must be at most 0.25 s. Run each trial three times. The missing trial has no capture after the cable is pulled; its time is read off the M7's recording instead.
+- the time between them must be at most 0.25 s. Run each trial three times.
+
+**The two knob trials must stay below the ceiling and the mic's full scale**, or they test the wrong check. Afterwards, on the trial's UMIK-1 capture, William reads the largest sample in dB SPL peak (the guard reports it with the stop; the capture shows it again) and checks that it is 6 dB or more under the pilot ceiling and that no sample sits on a rail. If the too-high trial reports "above the ceiling" or "clipped", the step was larger than planned: return the knob to its mark, lower the take's level by 10 dB and repeat. If the too-low trial reports "above the expected range" or "above the ceiling", something other than the knob made a sound (a thump, a knob that crackles): note it, return the knob to its mark and repeat, turning more slowly. After both, the knob goes back to its tape mark (P-18), and the `commission-repeat` take, which must agree with the first within 1 dB (step 3 [above](#how-the-expected-ranges-are-measured)), shows it is back.
+
+**The missing trial** has no UMIK-1 capture after the cable is pulled, and the guard detects the fault on the computer's clock (0.1 s overdue), or at the UMIK-1's last frame. So its silence is read off the M7's `timing` recording, and the two are put on one timeline through the guard's log. The guard logs, on the computer's monotonic clock, the arrival of each block of each input with the block's first frame and its frame count, the moment it detects a fault, and the moment it calls stop. A frame `n` of the `timing` input then has the computer time `t(n) = a_k − (e_k − n) / 48 000`, where block `k` is the block holding `n`, `a_k` its arrival time and `e_k` its last frame plus one. That is when the frame reached the computer; it left the mic earlier by the capture path's latency, which the log does not see. So the time from the logged detection to `t(silence frame)` reads long by that latency, never short: at most the 60 ms the budget allows for it, plus the arrival's jitter of a few ms. A trial that reads 0.25 s or less passes. One that reads between 0.25 and 0.32 s is not settled: William repeats it, and if it stays there, treats it as a miss (below). Over a few seconds the two clocks drift by microseconds, so the blocks before the fault map the frames well enough.
 
 **Hold and reset**, after each trial: ask for the next take without clearing (it is refused and nothing plays); restart the measurement program and ask again (still refused); clear the stop with a reason (the next take plays). The results go into `results/rig-commissioning/result.json` (#187). If a trial misses the budget, William changes the budget or the block size here and commits that, or holds the unattended run.
 
@@ -193,7 +211,9 @@ Each case below is built as `rig/stop-rule-evidence.py` builds its capture: `gen
 | In range | Another excerpt, music seed 2, same level | No stop over the whole take. |
 | Above the ceiling | A 10 ms 1 kHz tone at the mic peaking at 101 dB SPL added at 6.0 s | Stop at the block holding its first sample over 100. A capture whose largest sample reads exactly 100.0 dB SPL peak does not stop; one reading 100.1 does. |
 | Unexpectedly high | The drive's sound 10 dB louder from 6.0 s (a knob) | Stop above the range within 0.55 s of 6.0 s. +2 dB does not stop. |
-| Unexpectedly high, stray | 0.5 s of noise at 90 dB SPL at the mic from 6.0 s | Stop within 0.15 s of 6.0 s. |
+| Unexpectedly high, stray | 0.5 s of white noise at 80 dB SPL RMS at the mic from 6.0 s (seed 11); with the music it peaks at 92.7 dB SPL | Stop, "above the expected range", within 0.55 s of 6.0 s. Not "above the ceiling". |
+| Stray over the ceiling | The same noise at 90 dB SPL RMS; with the music it peaks at 101.8 dB SPL | Stop, "above the ceiling", at the block holding its first sample over 100. |
+| Wrong playback level | The plan's music at −20 dBFS; the drive handed to the device 10 dB louder from 6.0 s | Stop, "wrong playback level", at the block starting at 6.0 s, before it reaches `FakeAudioDevice.played`. The drive 0.4 dB off the plan does not stop; 0.6 dB does. The mic checks alone do not stop it (item 8). |
 | Unexpectedly low | Both speakers silent from 6.0 s | Stop below the range within 1.0 s of 6.0 s. −2 dB does not stop. |
 | Expected silence | 3 s of silence between two music segments, at the 35 dB SPL floor; silence bound 50 dB SPL | No stop. The same silence with 0.5 s at 70 dB SPL from 1.5 s into it stops. |
 | Wake | A wake segment with both speakers silent for `wake.wait_s` = 2 s, then music | No stop during the wake and the wait. Speakers still silent after it: stop below the range within 1.0 s. A 101 dB SPL peak burst during the wait: stop above the ceiling. |
@@ -206,6 +226,10 @@ Each case below is built as `rig/stop-rule-evidence.py` builds its capture: `gen
 | Reaction | Any stop above, on a fake clock | `Stopped` follows the block that showed the fault, with no further block captured. |
 | Hold | After the +10 dB stop: the level back in range; a second take asked for; a new guard from the same saved state | Each refused; `FakeAudioDevice.played` gains nothing. |
 | Reset | Clear with a reason, then the in-range take | It plays without a stop; the cleared take's samples are not in its windows. The reason is recorded. |
+
+## Departures from D-29 for William to accept or reject
+
+- **A wrong level in the plan itself is not caught.** D-29 lists "a wrong playback level" among the faults the stop catches, and R-18 was dropped because "the stop rule (D-29) catches wrong levels". This proposal catches a drive that differs from its plan by more than 0.5 dB, but not a plan that asks for the wrong level: the playback gain does not change with the level, and the drive matches the plan. Such a take plays unless it fails the admission check, the ceiling check or the pre-check (P-27). William either accepts that, so R-18's reason holds only for drives that stray from their plan, or asks for more: for example, the highest and lowest drive level per kind of stimulus, set by William in `rig/measured.toml`, which the guard holds each plan to and the agent may not change (Q-22).
 
 ## Limits of the evidence
 

@@ -183,6 +183,20 @@ def across_positions(volume) -> None:
         print(f"   {name}: up to {below:+.1f} dB below, {above:+.1f} dB above the centre's range")
 
 
+STRAY_DB_SPL = (80.0, 85.0, 90.0)
+"""RMS levels at the mic of the stray sound tried in item 4."""
+
+
+def stray(frames: int, onset: int, level_db_spl: float) -> np.ndarray:
+    """0.5 s of white noise at `level_db_spl` RMS at the mic from `onset`, in
+    pascals (seed 11)."""
+    burst = np.zeros(frames)
+    rng = np.random.default_rng(11)
+    amplitude = REFERENCE_PA * 10 ** (level_db_spl / 20)
+    burst[onset : onset + FS // 2] = amplitude * rng.normal(size=FS // 2)
+    return burst
+
+
 def detection(volume) -> None:
     section(
         f"4. Time from fault onset (6.0 s) to the first block outside the range, music, centre;"
@@ -200,10 +214,9 @@ def detection(volume) -> None:
     faults["left speaker muted"] = (np.ones(drive.shape[1]), None, True)
     silenced = np.where(np.arange(drive.shape[1]) < onset, 1.0, 0.0)
     faults["both speakers muted"] = (silenced, None, False)
-    burst = np.zeros(drive.shape[1])
-    rng = np.random.default_rng(11)
-    burst[onset : onset + FS // 2] = REFERENCE_PA * 10 ** (90 / 20) * rng.normal(size=FS // 2)
-    faults["stray 0.5 s at 90 dB SPL"] = (np.ones(drive.shape[1]), burst, False)
+    for level in STRAY_DB_SPL:
+        burst = stray(drive.shape[1], onset, level)
+        faults[f"stray 0.5 s at {level:.0f} dB SPL"] = (np.ones(drive.shape[1]), burst, False)
     print("   " + " " * 26 + "".join(f"{w:>8.2f}s" for w in WINDOWS_S))
     for label, (acoustic_gain, extra, left_muted) in faults.items():
         heard = drive * acoustic_gain
@@ -224,6 +237,16 @@ def detection(volume) -> None:
             out = np.flatnonzero((gain < low) | (gain > high))
             cells.append(f"{(ends[out[0]] - onset) / FS:8.2f}s" if out.size else "        -")
         print(f"   {label:26s}" + "".join(cells))
+    for level in STRAY_DB_SPL:
+        burst = stray(drive.shape[1], onset, level)
+        alone = 20 * np.log10(np.max(np.abs(burst)) / REFERENCE_PA)
+        heard = PA_PER_UNIT * simulate_room(drive, room)[: drive.shape[1]] + burst
+        together = calibrated(capture(np.zeros_like(drive), room, 7, extra=heard))
+        peak = 20 * np.log10(np.max(np.abs(together)) / REFERENCE_PA)
+        print(
+            f"   stray at {level:.0f} dB SPL RMS: its own sample peak {alone:.1f},"
+            f" with the music {peak:.1f} dB SPL peak"
+        )
 
 
 def crest(volume) -> None:
@@ -266,6 +289,53 @@ def clipped_and_missing(volume) -> None:
     )
 
 
+TOLERANCE_DB = 0.5
+"""The proposed tolerance between the drive sent and the drive planned, per block."""
+
+
+def block_level(drive: np.ndarray) -> np.ndarray:
+    """Level in dBFS of each 50 ms block of the drive, summed over the speakers."""
+    blocks = drive.shape[1] // BLOCK
+    power = np.sum(drive[:, : blocks * BLOCK] ** 2, axis=0).reshape(blocks, BLOCK)
+    return db(power.mean(axis=1))
+
+
+def wrong_level(volume) -> None:
+    section("8. A wrong playback level: the drive 10 dB above the planned -20 dBFS from 6.0 s")
+    planned = stimuli(SECONDS, seed=1)["music, both, -20 dBFS"]
+    room = volume["centre"]
+    onset = 6 * FS
+    sent = planned.copy()
+    sent[:, onset:] *= 10 ** (10 / 20)
+
+    def codes(drive):
+        return np.rint(drive * 2**23) / 2**23
+
+    clean = block_level(codes(planned)) - block_level(planned)
+    print(
+        f"   drive as planned, as 24-bit codes: largest difference per 50 ms block"
+        f" {np.max(np.abs(clean)):.4f} dB"
+    )
+    difference = block_level(codes(sent)) - block_level(planned)
+    out = np.flatnonzero(np.abs(difference) > TOLERANCE_DB)
+    print(
+        f"   drive 10 dB high: first block more than {TOLERANCE_DB} dB off the plan"
+        f" ends at {(out[0] + 1) * BLOCK / FS:.2f} s, before it is played"
+    )
+    pa = calibrated(capture(sent, room, 7))
+    low, high = commissioned_range(planned, room)
+    scored = window_ends(pa.size, WINDOW_S, ACTIVE[0], onset + 4 * FS)
+    scored = scored[scored > onset]
+    gain = playback_gain(sent, pa, WINDOW_S, scored)
+    outside = int(np.sum((gain < low - MARGIN_DB) | (gain > high + MARGIN_DB)))
+    peak = 20 * np.log10(np.max(np.abs(pa)) / REFERENCE_PA)
+    print(
+        f"   the mic checks: playback gain {gain.min():.1f} to {gain.max():.1f} dB after 6.0 s,"
+        f" range {low - MARGIN_DB:.1f} to {high + MARGIN_DB:.1f}, {outside} windows outside;"
+        f" sample peak {peak:.1f} dB SPL peak"
+    )
+
+
 def main() -> None:
     volume = generate_listening_volume(seed=0, speakers=2, length_s=0.3)
     print(
@@ -280,6 +350,7 @@ def main() -> None:
     crest(volume)
     silence_and_edges(volume)
     clipped_and_missing(volume)
+    wrong_level(volume)
 
 
 if __name__ == "__main__":

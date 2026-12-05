@@ -24,7 +24,7 @@ Things to do and check when building the corrector and measuring the rig. Nothin
 
 - [ ] **Mic stop rule.** Check both cases: the mic reads above the ceiling or the level is clearly different from what the agent expects. In either case playback stops and the agent is told. See [stop rule](../03-architecture/measurement.md#stop-rule-d-29) (D-29).
 
-- [ ] **Stop faults and reset.** Set the level measure, window, expected range and reaction time. Test missing and clipped capture as well as wrong levels. Before unattended collection, trigger a stop on purpose and check that it holds until William or the agent clears it (P-35).
+- [ ] **Stop faults and reset.** Set the level measure, window, expected range and reaction time. Test missing and clipped capture as well as wrong levels. Before unattended collection, trigger a stop on purpose and check that it holds until William or the agent clears it (P-35). The proposed values and trials, pending William's approval: [rig/stop-rule.md](../rig/stop-rule.md).
 
 ## Unattended collection
 

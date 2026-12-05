@@ -15,10 +15,13 @@ per-speaker samples:
 channel is, sample for sample, the channel its speaker gets in the both-together
 version, and the samples routed are the samples checked, played and saved. Every
 routed version then goes through the pre-check (P-27, P-28, P-35) from the
-playback history the caller gives; if any one is refused, the whole set is, so a
-set never starts that cannot finish. `record_sum_test_take` plays one routed
-version through `measurement.record_take`, which runs the pre-check again on the
-final channels from the session's own history before anything plays.
+playback history the caller gives, and all three go through it again one after
+another in the order they are to play (each from the previous verdict's
+`projected`, back to back, with no cooling between them); if any check is refused,
+the whole set is, so a set never starts that the pre-check would stop partway.
+`record_sum_test_take` plays one routed version through `measurement.record_take`,
+which runs the pre-check again on the final channels from the session's own
+history before anything plays.
 
 Each take keeps, beside its stimulus, a `sum_test` table in the take manifest: the
 plan's set and repeat identifiers, the routing, and for each speaker that plays the
@@ -111,6 +114,7 @@ def matched_set(
     sample_rate: float,
     limits: SustainedLimits,
     history: Sequence[SustainedState],
+    order: Sequence[str] = ROUTINGS,
 ) -> dict[str, RoutedDrive]:
     """The left-alone, right-alone and both-together versions of one stimulus, made
     from the same per-speaker samples and each passed by the pre-check.
@@ -121,13 +125,21 @@ def matched_set(
     `both` version and the other channel is silent. `set_id` and `repeat` are the
     plan's identifiers of the set and of this repeat of it.
 
-    Each version is pre-checked from `history` against `limits`; a refusal raises
-    `RoutedSignalRefused` and nothing is returned. Speaker samples that are not one
+    Each version is pre-checked from `history` against `limits`, and then the three
+    are pre-checked one after another in `order`, the order they are to play (each
+    from the previous verdict's `projected`, back to back), so a set that passes is
+    not refused partway by the pre-check. A refusal raises `RoutedSignalRefused`
+    naming the version refused, and nothing is returned. The versions are given in
+    `ROUTINGS` order whatever `order` is; an `order` that is not the three
+    routings once each is a ValueError. Speaker samples that are not one
     channel, differ in length, have no frames, are silent on the grid or do not fit
     it, and a `set_id` that is not a plain name or a `repeat` that is not a whole
     number from 1, are ValueErrors.
     """
     _check_name("sum test set", set_id)
+    order = tuple(order)
+    if sorted(order) != sorted(ROUTINGS):
+        raise ValueError(f"an order lists {ROUTINGS} once each, not {order!r}")
     if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat < 1:
         raise ValueError(f"a repeat is a whole number from 1, not {repeat!r}")
     pair = [np.asarray(left), np.asarray(right)]
@@ -168,6 +180,13 @@ def matched_set(
             references=MappingProxyType({speaker: references[speaker] for speaker in plays}),
             verdict=verdict,
         )
+
+    played = list(history)
+    for routing in order:
+        verdict = precheck(routed[routing].samples, sample_rate, limits, played)
+        if not verdict.plays:
+            raise RoutedSignalRefused(routing, verdict)
+        played = list(verdict.projected)
     return routed
 
 

@@ -6,6 +6,8 @@ drive passes the pre-check before it plays (P-27, P-28, P-35).
 
 Nothing here plays or records: the device is the in-memory fake."""
 
+import re
+
 import numpy as np
 import pytest
 
@@ -82,10 +84,9 @@ def make_set(**overrides):
     return matched_set(left, right, **fields)
 
 
-def record(folders, session, routed, take_id):
+def record(folders, session, routed, take_id, **changes):
     data, manifest = folders
-    return record_sum_test_take(
-        routed,
+    fields = dict(
         take_id=take_id,
         session=session,
         setup=two_mic_setup(),
@@ -98,6 +99,8 @@ def record(folders, session, routed, take_id):
         manifest=manifest,
         data_folder=data,
     )
+    fields.update(changes)
+    return record_sum_test_take(routed, **fields)
 
 
 def test_each_solo_plays_exactly_its_speakers_samples_from_the_both_together_version():
@@ -160,6 +163,45 @@ def test_a_set_whose_speaker_signal_fails_the_pre_check_is_refused_whole():
         )
     assert {failure.speaker for failure in refused.value.failures} == {1}
     assert "tweeter" in str(refused.value)
+
+
+def sequence_signals():
+    """Each version passes the pre-check alone from cold, but the right solo and then
+    the both-together version, back to back, heat speaker 1's tweeter past its slow
+    average."""
+    t = np.arange(15 * RATE) / RATE
+    return 0.05 * np.sin(2 * np.pi * 500 * t), 0.08 * np.sin(2 * np.pi * 5000 * t)
+
+
+def test_a_set_that_would_be_refused_partway_is_refused_before_it_starts():
+    left, right = sequence_signals()
+    fields = dict(set_id="s", repeat=1, sample_rate=RATE, limits=STARTING_SUSTAINED_LIMITS)
+    # Both solos first, then both together: the set passes, each version alone and
+    # one after another.
+    passed = matched_set(left, right, order=("both", "left", "right"), **fields,
+                         history=cold_state(RATE))
+    for drive in passed.values():
+        assert precheck(drive.samples, RATE, STARTING_SUSTAINED_LIMITS, cold_state(RATE)).plays
+    # The right solo then both together, back to back, is refused.
+    after_right = precheck(
+        passed["right"].samples, RATE, STARTING_SUSTAINED_LIMITS, cold_state(RATE)
+    ).projected
+    assert not precheck(
+        passed["both"].samples, RATE, STARTING_SUSTAINED_LIMITS, after_right
+    ).plays
+
+    # In the planned order (left, right, both) the set is refused before any plays.
+    with pytest.raises(RoutedSignalRefused) as refused:
+        matched_set(left, right, **fields, history=cold_state(RATE))
+    assert refused.value.routing == "both"
+    assert {failure.speaker for failure in refused.value.failures} == {1}
+    assert "tweeter" in str(refused.value)
+
+
+@pytest.mark.parametrize("order", [("left", "right"), ("left", "left", "both"), ("x", "y", "z")])
+def test_an_order_that_is_not_the_three_routings_is_refused(order):
+    with pytest.raises(ValueError):
+        make_set(order=order)
 
 
 @pytest.mark.parametrize(
@@ -292,6 +334,50 @@ def test_the_same_routing_twice_in_a_set_and_repeat_cannot_be_paired(folders):
     record(folders, session, routed["left"], "t2")
 
     with pytest.raises(SumTestError, match="twice"):
+        sum_test_sets(manifest=manifest)
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        '{ repeat = 1, routing = "left", left_sha256 = "a" }',
+        '{ set = "s", routing = "left", left_sha256 = "a" }',
+        '{ set = "s", repeat = "1", routing = "left", left_sha256 = "a" }',
+        '{ set = "s", repeat = 1, routing = "centre", left_sha256 = "a" }',
+        '{ set = "s", repeat = 1, routing = "left", left_sha256 = "a", right_sha256 = "b" }',
+        '{ set = "s", repeat = 1, routing = "left", right_sha256 = "b" }',
+        '{ set = "s", repeat = 1, routing = "both", left_sha256 = "a" }',
+    ],
+)
+def test_a_malformed_sum_test_table_cannot_be_paired(folders, table):
+    _, manifest = folders
+    device = rig(takes=1)
+    session = PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=lambda: 0.0)
+    record(folders, session, make_set()["left"], "t1")
+    text = manifest.read_text(encoding="utf-8")
+    written = re.findall(r"^sum_test = .*$", text, flags=re.MULTILINE)
+    assert len(written) == 1
+    manifest.write_text(text.replace(written[0], f"sum_test = {table}"), encoding="utf-8")
+
+    with pytest.raises(SumTestError, match="t1"):
+        sum_test_sets(manifest=manifest)
+
+
+@pytest.mark.parametrize(
+    "what, other",
+    [("position", "T1"), ("stimulus", "sweep-20-20k-5s"), ("level", "quiet")],
+)
+def test_takes_of_one_set_and_repeat_at_different_conditions_cannot_be_paired(
+    folders, what, other
+):
+    _, manifest = folders
+    device = rig(takes=2)
+    session = PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=lambda: 0.0)
+    routed = make_set()
+    record(folders, session, routed["left"], "t1")
+    record(folders, session, routed["both"], "t2", **{what: other})
+
+    with pytest.raises(SumTestError, match=what):
         sum_test_sets(manifest=manifest)
 
 

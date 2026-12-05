@@ -39,9 +39,22 @@ export const macMounts = (checkout: string, claudeTmpdir: string) => [
   },
 ];
 
+// Several tickets are built at once, and each runs the check. Left alone,
+// every Python process starts one numeric thread per core (OpenMP in PyTorch,
+// OpenBLAS in NumPy), so three checks on eight cores ask for three times the
+// machine and the threads spend their time waiting on each other: two test
+// files that take 10 s took 22 minutes on the desktop that way. Two threads
+// per process keeps a check as fast as it is alone.
+export const numericThreads = {
+  OMP_NUM_THREADS: "2",
+  OPENBLAS_NUM_THREADS: "2",
+  MKL_NUM_THREADS: "2",
+};
+
 export const setUpSandboxes = () => {
   const sandbox = () =>
     nativeSandbox({
+      env: numericThreads,
       mounts: CLAUDE_TMPDIR ? macMounts(join(import.meta.dirname, ".."), CLAUDE_TMPDIR) : [],
     });
 

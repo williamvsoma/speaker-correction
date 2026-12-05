@@ -161,6 +161,10 @@ The moment a speaker's direct sound reaches a mic position, before any reflectio
 
 Delaying the nearer speaker so that both speakers' first arrivals meet at the reference position, done before any filter is fitted (D-05). The fit and the score use the same alignment. The stereo target still uses each speaker's own first arrival (P-33).
 
+## Room stretch
+
+How much later or sooner a room's arrivals come in one measurement than in another, in proportion to their time after playback. When the speed of sound changes with temperature, every reflection's travel time scales by the same factor, about 0.18% per degree Celsius. Unlike [clock drift](#clock-drift), it happens in the air, so it shows even when playback and recording share one clock (P-10, P-17).
+
 ## Clock drift
 
 The DAC and the ADC each count samples with their own clock. If the clocks are separate, they tick at slightly different rates, and the played and recorded signals slide apart over time.

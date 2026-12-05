@@ -19,7 +19,7 @@ from speaker_correction.precheck import (
     precheck,
     precheck_file,
 )
-from speaker_correction.sustained import SustainedLevels
+from speaker_correction.sustained import SustainedLevels, SustainedMeasurement, SustainedState
 
 SAMPLE_RATE = 48000
 
@@ -308,7 +308,6 @@ def test_a_loud_tone_at_the_crossover_fails_both_bands():
     }
 
 
-
 def intersample_burst(amplitude: float, frames: int = 120, fade: int = 24) -> numpy.ndarray:
     """A short burst at a quarter of the sample rate, its samples 45 degrees off its
     crests: every stored sample is at most amplitude / sqrt(2), while the reconstructed
@@ -444,7 +443,10 @@ AT_THE_LIMITS = SustainedLevels(
 
 
 def measuring(monkeypatch, levels: SustainedLevels) -> None:
-    monkeypatch.setattr(precheck_module, "measure_sustained_levels", lambda *_: levels)
+    def measure(samples, sample_rate, state):
+        return SustainedMeasurement(levels, SustainedState.cold(sample_rate))
+
+    monkeypatch.setattr(precheck_module, "measure_sustained", measure)
 
 
 def test_sustained_levels_exactly_at_the_four_limits_play(monkeypatch):

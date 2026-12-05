@@ -5,7 +5,7 @@ waveform reconstructed from them alike. Each speaker's signal is checked in turn
 its stored sample peak against full scale, then its true peak (P-35, `true_peak`),
 then the four sustained levels of its woofer and tweeter bands, the highest fast
 (0.8 s) and slow (20 s) average of each, against the four sustained limits (P-28,
-`sustained.measure_sustained_levels`). Every limit is checked on its own, so a
+`sustained.measure_sustained`). Every limit is checked on its own, so a
 sample above full scale fails the true peak too, the waveform passing through it.
 A level exactly at its limit passes; no margin is added. The four limits are the
 agreed starting values (P-28) until William commits the four he measured on his
@@ -19,11 +19,23 @@ a sum, mean or mix of the two. A quiet channel cannot hide a violation on the
 other, nor can opposite polarity cancel one. The signal plays only if both
 speakers' signals pass. More than the two speakers is refused as an error, so a
 stereo array with its axes swapped is never read as thousands of short signals.
+
+The averages carry on from one sound to the next and fall during silence
+(level-limits.md, The check), so ten sweeps in a row are judged as one long sound.
+The caller keeps the playback history: one `SustainedState` per speaker, starting
+cold (`cold_state`). `precheck` takes it as `state` and gives, beside the verdict,
+the state each speaker would be in after the whole candidate (`Verdict.projected`).
+It only projects: the history it was given is never changed, so inspecting or
+refusing a sound leaves it as it was. The caller carries forward the projection of
+a sound that played in full, `played` for the samples that played when playback
+stopped part way, and `rested` for a rest between sounds. A refused sound adds
+nothing. The true peak is still checked on each sound alone.
 """
 
 import argparse
 import math
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from os import PathLike
 from pathlib import Path
@@ -33,8 +45,12 @@ import numpy
 import soundfile
 
 from speaker_correction.rig import MEASURED_PATH, MissingMeasurement, read_measured
-from speaker_correction.sustained import measure_sustained_levels
+from speaker_correction.sustained import SustainedLevels, SustainedState, measure_sustained, rest
 from speaker_correction.true_peak import true_peak
+
+PlaybackState = tuple[SustainedState, ...]
+"""Where each speaker's sustained measurement stands after what it has played: one
+`SustainedState` per speaker, left (0) then right (1)."""
 
 SPEAKERS = 2
 """The rig's two speakers, left (0) and right (1). A signal holds one channel per
@@ -145,9 +161,17 @@ class Failure:
 
 @dataclass(frozen=True)
 class Verdict:
-    """Whether a signal may play. It plays only if it fails no limit."""
+    """Whether a signal may play. It plays only if it fails no limit.
+
+    `projected` is the state each speaker's sustained measurement would be in after
+    the whole signal, carrying on from the state it was checked from: the history
+    to carry forward if it plays in full. It is a projection, whether the signal
+    plays or not; a refused signal's is for inspection only. None when a sample is
+    not a finite number, as there is then nothing to project.
+    """
 
     failures: tuple[Failure, ...]
+    projected: PlaybackState | None = None
 
     @property
     def plays(self) -> bool:
@@ -159,8 +183,19 @@ class Verdict:
         return "refused: " + "; ".join(str(failure) for failure in self.failures)
 
 
+def cold_state(sample_rate: float, speakers: int = SPEAKERS) -> PlaybackState:
+    """The playback history at the start of a session: every speaker's averages
+    cold, at `sample_rate`."""
+    if not 1 <= speakers <= SPEAKERS:
+        raise ValueError(f"the rig has 1 or {SPEAKERS} speakers, not {speakers}")
+    return (SustainedState.cold(sample_rate),) * speakers
+
+
 def precheck(
-    samples: numpy.ndarray, sample_rate: float, limits: SustainedLimits | None = None
+    samples: numpy.ndarray,
+    sample_rate: float,
+    limits: SustainedLimits | None = None,
+    state: Sequence[SustainedState] | None = None,
 ) -> Verdict:
     """Check digital samples before they play.
 
@@ -171,7 +206,59 @@ def precheck(
     altered. The sample rate sets the crossover filter and the running average (P-28).
     `limits` are the sustained limits to compare with; when omitted they are
     loaded from `rig/measured.toml` by `load_sustained_limits`.
+
+    `state` is what each speaker has played so far, one `SustainedState` per channel
+    at this sample rate (`cold_state` when omitted): the sustained averages carry on
+    from it, and the verdict's `projected` gives each speaker's state after the
+    signal. `state` itself is never changed.
     """
+    signals = _speaker_signals(samples, sample_rate)
+    state = _state_for(signals, sample_rate, state)
+    if limits is None:
+        limits = load_sustained_limits()
+
+    failures: list[Failure] = []
+    projected: list[SustainedState] = []
+    for speaker in range(signals.shape[1]):
+        signal = signals[:, speaker]
+        failures.extend(_sample_peak_failures(signal, speaker))
+        failures.extend(_true_peak_failures(signal, speaker))
+        if not numpy.all(numpy.isfinite(signal)):
+            continue  # already refused as not finite; an average of NaN says nothing more
+        measurement = measure_sustained(signal, sample_rate, state[speaker])
+        failures.extend(_sustained_failures(measurement.levels, speaker, limits))
+        projected.append(measurement.state)
+    finite = len(projected) == signals.shape[1]
+    return Verdict(tuple(failures), tuple(projected) if finite else None)
+
+
+def played(
+    state: Sequence[SustainedState], samples: numpy.ndarray, sample_rate: float
+) -> PlaybackState:
+    """The playback history after `samples` played, carrying on from `state`: for a
+    sound stopped part way, the samples that did play. Nothing is checked, and
+    `state` is not changed. Samples that are not finite numbers are a ValueError:
+    they never play.
+    """
+    signals = _speaker_signals(samples, sample_rate)
+    state = _state_for(signals, sample_rate, state)
+    if not numpy.all(numpy.isfinite(signals)):
+        raise ValueError("samples that are not finite numbers never play")
+    return tuple(
+        measure_sustained(signals[:, speaker], sample_rate, state[speaker]).state
+        for speaker in range(signals.shape[1])
+    )
+
+
+def rested(state: Sequence[SustainedState], seconds: float) -> PlaybackState:
+    """The playback history after `seconds` of silence on every speaker: the
+    averages fall as a coil cools. `state` is not changed."""
+    if not seconds >= 0:
+        raise ValueError(f"a rest is 0 seconds or more, not {seconds}")
+    return tuple(rest(speaker, round(seconds * speaker.sample_rate)) for speaker in state)
+
+
+def _speaker_signals(samples: numpy.ndarray, sample_rate: float) -> numpy.ndarray:
     if not sample_rate > 0:
         raise ValueError(f"the sample rate must be positive, not {sample_rate}")
     signals = numpy.asarray(samples, dtype=numpy.float64)
@@ -184,16 +271,28 @@ def precheck(
             f"samples must hold one signal per speaker, 1 or {SPEAKERS} speakers in "
             f"(frames, speakers), not {signals.shape[1]} (shape {signals.shape})"
         )
+    return signals
 
-    if limits is None:
-        limits = load_sustained_limits()
 
-    failures: list[Failure] = []
-    for speaker in range(signals.shape[1]):
-        failures.extend(_sample_peak_failures(signals[:, speaker], speaker))
-        failures.extend(_true_peak_failures(signals[:, speaker], speaker))
-        failures.extend(_sustained_failures(signals[:, speaker], sample_rate, speaker, limits))
-    return Verdict(tuple(failures))
+def _state_for(
+    signals: numpy.ndarray, sample_rate: float, state: Sequence[SustainedState] | None
+) -> PlaybackState:
+    speakers = signals.shape[1]
+    if state is None:
+        return cold_state(sample_rate, speakers)
+    state = tuple(state)
+    if len(state) != speakers:
+        raise ValueError(
+            f"the state holds {len(state)} speaker(s) and the samples {speakers}: "
+            "one state per speaker's signal"
+        )
+    for speaker, speaker_state in enumerate(state):
+        if speaker_state.sample_rate != sample_rate:
+            raise ValueError(
+                f"speaker {speaker}'s state is at sample rate {speaker_state.sample_rate}, "
+                f"the samples at {sample_rate}"
+            )
+    return state
 
 
 def _sample_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
@@ -218,11 +317,8 @@ def _true_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
 
 
 def _sustained_failures(
-    signal: numpy.ndarray, sample_rate: float, speaker: int, limits: SustainedLimits
+    levels: SustainedLevels, speaker: int, limits: SustainedLimits
 ) -> list[Failure]:
-    if not numpy.all(numpy.isfinite(signal)):
-        return []  # already refused as not finite; an average of NaN says nothing more
-    levels = measure_sustained_levels(signal, sample_rate)
     failures: list[Failure] = []
     for name, level, limit in (
         ("woofer fast average", levels.woofer_fast, limits.woofer_fast),
@@ -235,15 +331,20 @@ def _sustained_failures(
     return failures
 
 
-def precheck_file(path: str | PathLike[str], limits: SustainedLimits | None = None) -> Verdict:
-    """Read a sound file and check it with `precheck`, against `limits` if given.
+def precheck_file(
+    path: str | PathLike[str],
+    limits: SustainedLimits | None = None,
+    state: Sequence[SustainedState] | None = None,
+) -> Verdict:
+    """Read a sound file and check it with `precheck`, against `limits` if given,
+    carrying on from `state` if given.
 
     Samples are decoded as 64-bit floating point without clipping, so a
     floating-point file that holds a sample beyond full scale is refused rather
     than cut off on reading. The file is only read.
     """
     samples, sample_rate = soundfile.read(path, dtype="float64", always_2d=True)
-    return precheck(samples, sample_rate, limits)
+    return precheck(samples, sample_rate, limits, state)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -257,18 +358,43 @@ def main(argv: list[str] | None = None) -> int:
         help="the rig's measured-values file to take the sustained limits from "
         "(default: rig/measured.toml)",
     )
+    parser.add_argument(
+        "--in-sequence",
+        action="store_true",
+        help="judge the files as played one after another, the averages carrying on "
+        "from each file that plays to the next; a refused file adds nothing "
+        "(default: each file from a cold start)",
+    )
+    parser.add_argument(
+        "--rest",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="with --in-sequence, the silence between one file and the next (default: 0)",
+    )
     parser.add_argument("files", nargs="+")
     arguments = parser.parse_args(argv)
+    if not arguments.rest >= 0:
+        parser.error(f"--rest must be 0 seconds or more, not {arguments.rest}")
 
     try:
         limits = load_sustained_limits(arguments.measured)
     except (LookupError, ValueError, OSError) as error:
         parser.error(str(error))  # exits 2: nothing is judged against limits it cannot read
     refused = False
+    history: PlaybackState | None = None
     for path in arguments.files:
-        verdict = precheck_file(path, limits)
+        try:
+            verdict = precheck_file(path, limits, history)
+        except ValueError as error:
+            parser.error(f"{path}: {error}")  # exits 2: e.g. another sample rate mid-sequence
         refused = refused or not verdict.plays
         print(f"{path}: {verdict}")
+        if arguments.in_sequence:
+            if verdict.plays:
+                history = verdict.projected
+            if history is not None:
+                history = rested(history, arguments.rest)
     return 1 if refused else 0
 
 

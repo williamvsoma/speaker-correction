@@ -207,6 +207,10 @@ How quickly something follows a change. After one time constant it has covered a
 
 An average that is updated as the signal goes by. The first-order kind used here moves a fixed fraction of the way towards the present value at each sample. Its time constant says how far back it looks. With a time constant of 0.8 s it follows power roughly as a tweeter's coil temperature does.
 
+## Playback history
+
+Where each speaker's running averages stand after everything it has played in a session, kept separately for the left and the right speaker. It starts cold, at zero. The pre-check carries on from it, so sounds played one after another are judged as one sequence, and it falls during a rest. Only what actually plays is added to it: checking a sound, or refusing one, leaves it as it was.
+
 ## Exclusive access
 
 A program opens an audio device so that the operating system refuses every other program that tries to play to it. On macOS this is Core Audio's "hog mode". Windows calls it WASAPI exclusive mode. On Linux, a raw ALSA hardware device works this way.

@@ -48,6 +48,7 @@ from speaker_correction.sweep_spacing import check_long_take_neighbours, check_s
 from speaker_correction.timing_tolerances import timing_tolerances
 from speaker_correction.umik_calibration import read_umik_90_calibration
 from speaker_correction.umik_phase import estimate_umik_phase
+from speaker_correction.umik_take import calibrate_umik_take
 from speaker_correction.weighting import iso226_weighting
 
 __all__ = [
@@ -59,6 +60,7 @@ __all__ = [
     "align_speakers",
     "apply_linear",
     "boost_response",
+    "calibrate_umik_take",
     "check_long_take_neighbours",
     "check_processed_output",
     "check_sweep_spacing",

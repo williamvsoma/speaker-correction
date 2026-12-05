@@ -17,6 +17,7 @@ from speaker_correction.loss import (
     waveform_error,
     waveform_error_by_position,
 )
+from speaker_correction.repeat_difference import measure_repeat_difference
 from speaker_correction.shared_target import (
     score_predictions,
     stereo_target,
@@ -64,6 +65,7 @@ __all__ = [
     "held_out_error",
     "held_out_error_by_position",
     "iso226_weighting",
+    "measure_repeat_difference",
     "predict_mics",
     "read_umik_90_calibration",
     "score_predictions",

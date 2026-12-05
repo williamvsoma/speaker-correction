@@ -2,6 +2,7 @@
 
 import importlib.metadata
 
+from speaker_correction.accepted_stretches import load_accepted_stretches
 from speaker_correction.alignment import align_speakers, estimate_arrival_times
 from speaker_correction.boost import BoostResponse, boost_response
 from speaker_correction.cross_feed_constraint import constrain_cross_feed
@@ -78,6 +79,7 @@ __all__ = [
     "held_out_error",
     "held_out_error_by_position",
     "iso226_weighting",
+    "load_accepted_stretches",
     "predict_mics",
     "predict_neighbour_sweeps",
     "read_umik_90_calibration",

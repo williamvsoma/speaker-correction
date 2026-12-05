@@ -52,7 +52,7 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [05-plan/risks.md](05-plan/risks.md) | What could make this fail |
 | [05-plan/at-home-checklist.md](05-plan/at-home-checklist.md) | Things to check on the rig at home |
 | [05-plan/build-checklist.md](05-plan/build-checklist.md) | Things to do and check when building |
-| [05-plan/experiment-design/](05-plan/experiment-design/) | The experiment design, fixed before any tuning: [portions](05-plan/experiment-design/portions.md) of training, validation and locked test data, and the [target and error measure](05-plan/experiment-design/target.md) every method is scored with |
+| [05-plan/experiment-design/](05-plan/experiment-design/) | The experiment design, fixed before any tuning: [portions](05-plan/experiment-design/portions.md) of training, validation and locked test data, the [target and error measure](05-plan/experiment-design/target.md) every method is scored with, and the [recording plan](05-plan/experiment-design/recording-plan.md) of mic positions, takes and days |
 | [05-plan/setup-guide.md](05-plan/setup-guide.md) | How to set up speakers, interface, mics and room for measuring |
 | [06-research/](06-research/) | Background research with sources; written by a research agent |
 

@@ -25,6 +25,7 @@ from speaker_correction.shared_target import (
     take_targets,
     with_bass_rolloff,
 )
+from speaker_correction.simulated_scoring import score_simulated_corrector
 from speaker_correction.simulated_takes import generate_simulated_takes
 from speaker_correction.simulation import (
     LinearFilters,
@@ -68,6 +69,7 @@ __all__ = [
     "predict_mics",
     "read_umik_90_calibration",
     "score_predictions",
+    "score_simulated_corrector",
     "select_linear_baseline",
     "simulate_room",
     "simulated_distortion",

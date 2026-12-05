@@ -32,9 +32,21 @@ one on another clock leaves that to the alignment step (P-34).
 Playback stops as soon as an input reports an interrupted capture, since a
 missing recording is a reason to stop (P-35, D-29), and it stops whatever else ends
 the take, an error included.
+
+`record_take` is one whole take: it puts the drive on the 24-bit grid, plays it
+through the pre-check while every input of the setup is captured, and saves the
+inputs and the exact drive through the take writer (`takes.write_take`, ADR 0004).
+It returns the take ID only for a take that played, was captured without
+interruption and was saved. Anything else raises `TakeFailed`, naming the stage it
+failed at, and lists nothing in the manifest. Playback is stopped and the inputs'
+streams released either way.
 """
 
+import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -53,8 +65,23 @@ from speaker_correction.audio_device import (
     InputIdentity,
     InputRequest,
     InputSettings,
+    PlaybackStart,
 )
-from speaker_correction.playback import PlaybackSession
+from speaker_correction.fixed_level import rms_level_dbfs
+from speaker_correction.playback import PlaybackRefused, PlaybackSession
+from speaker_correction.portions import Portion
+from speaker_correction.takes import (
+    DATA_FOLDER,
+    DRIVE_FULL_SCALE,
+    MANIFEST_PATH,
+    Drive,
+    MicInput,
+    Scalar,
+    TakeError,
+    take_listed,
+    write_take,
+)
+from speaker_correction.true_peak import true_peak
 
 UMIK_1_MIC = "UMIK-1"
 M7 = "PreSonus M7"
@@ -225,10 +252,16 @@ class Recording:
 
 @dataclass(frozen=True, eq=False)
 class Capture:
-    """What a take captured with `setup`, one recording per input role."""
+    """What a take captured with `setup`, one recording per input role.
+
+    `settings` are the inputs' settings as the device read them back and
+    `open_capture` checked them; `playback` is where playback's first frame went
+    out."""
 
     setup: CaptureSetup
     recordings: tuple[Recording, ...]
+    settings: tuple[InputSettings, ...] = ()
+    playback: PlaybackStart | None = None
 
     @property
     def interrupted(self) -> bool:
@@ -304,4 +337,263 @@ def play_and_capture(
                 ),
             )
         )
-    return Capture(setup=setup, recordings=tuple(recordings))
+    return Capture(
+        setup=setup, recordings=tuple(recordings), settings=settings, playback=playback
+    )
+
+
+SPEAKERS = ("left", "right")
+"""Output channel 0 feeds the left speaker and 1 the right, as the pre-check
+counts them."""
+
+Stage = Literal["drive", "refused", "setup", "capture", "interrupted", "save"]
+
+
+class TakeFailed(RuntimeError):
+    """A take did not complete, and the manifest lists nothing for it.
+
+    `stage` says where it failed: `drive` (the drive is not shaped for the device,
+    the block size is not positive, a capture length is given and is not positive,
+    or the drive does not fit the 24-bit grid; nothing was opened), `refused` (the
+    pre-check refused it; nothing played), `setup` (the inputs could not be opened as
+    asked), `capture` (the device failed while capturing), `interrupted` (an input
+    reported an interrupted capture) or `save` (the take writer failed, or the take
+    ID is already listed). The cause is chained."""
+
+    def __init__(self, stage: Stage, message: str):
+        super().__init__(message)
+        self.stage = stage
+
+
+def quantize_drive(samples: np.ndarray) -> np.ndarray:
+    """The drive on the 24-bit grid: each sample times 2**23, rounded to the nearest
+    integer, as int32. The 24-bit interface would round it anyway; rounding it
+    first makes what is checked, played and saved the same samples. Raises
+    `ValueError` for a sample that is not finite or lands outside 24 bits (full
+    scale itself, 1.0, is one step past the largest)."""
+    signal = np.asarray(samples)
+    if not np.issubdtype(signal.dtype, np.floating):
+        raise ValueError(f"a drive is floating point, full scale at 1.0, not {signal.dtype}")
+    if not np.all(np.isfinite(signal)):
+        raise ValueError("a drive sample is not a finite number")
+    grid = np.rint(signal.astype(np.float64) * DRIVE_FULL_SCALE)
+    if grid.size and (grid.min() < -DRIVE_FULL_SCALE or grid.max() > DRIVE_FULL_SCALE - 1):
+        raise ValueError(
+            "a drive sample lies outside the 24-bit grid (-1.0 to 1 - 2**-23 of full scale)"
+        )
+    return grid.astype(np.int32)
+
+
+def record_take(
+    drive: np.ndarray,
+    *,
+    take_id: str,
+    session: PlaybackSession,
+    setup: CaptureSetup,
+    position: str,
+    level: str,
+    day: str,
+    stimulus: str,
+    portion: str,
+    block_frames: int = 4800,
+    capture_frames: int | None = None,
+    manifest: Path = MANIFEST_PATH,
+    data_folder: Path = DATA_FOLDER,
+) -> str:
+    """Play `drive` through the pre-check on the session's device while capturing
+    every input of `setup`, save the take and return its ID.
+
+    `drive` is (frames, channels) floats, full scale at 1.0, one channel per
+    speaker (`SPEAKERS`). It is first put on the 24-bit grid (`quantize_drive`); the
+    pre-check checks those samples, the device plays them, and the take writer
+    saves them as the take's drive. Each input is saved under its role with its
+    native samples, its identity and read-back settings, and where it started on
+    its clock; an input on the playback clock also says where in its samples
+    playback began. The drive keeps its routing, where it played on the playback
+    clock and the level it was checked at. `position`, `level`, `day`, `stimulus`
+    and `portion` go to the manifest as `write_take` takes them.
+
+    A take ID already listed, a portion not spelled as the manifest spells it, a
+    drive that is not (frames, channels) with at least one frame and exactly the
+    device's output channels (no more than `SPEAKERS`), a block size that is not
+    positive, a `capture_frames` given and below 1, or a drive off the 24-bit grid
+    is refused before anything opens; the drive, block size and capture length are
+    refused as `TakeFailed('drive', ...)`. Every other failure raises `TakeFailed`
+    after playback is stopped and the inputs released.
+    """
+    portion = Portion(portion)
+    if take_listed(take_id, manifest=manifest):
+        raise TakeFailed("save", f"{manifest} already lists take {take_id!r}")
+    device = session.device
+    _check_drive_shape(drive, device.output_channels, block_frames, capture_frames, take_id)
+    try:
+        grid = quantize_drive(drive)
+    except ValueError as error:
+        raise TakeFailed("drive", f"take {take_id!r}: {error}") from error
+    played = grid / DRIVE_FULL_SCALE
+
+    try:
+        try:
+            capture = play_and_capture(
+                played,
+                session=session,
+                setup=setup,
+                block_frames=block_frames,
+                capture_frames=capture_frames,
+            )
+        except PlaybackRefused as error:
+            raise TakeFailed(
+                "refused", f"take {take_id!r}: nothing played, the drive was {error}"
+            ) from error
+        except CaptureSetupError as error:
+            raise TakeFailed("setup", f"take {take_id!r}: {error}") from error
+        except DeviceError as error:
+            raise TakeFailed("capture", f"take {take_id!r}: capture failed: {error}") from error
+        for recording in capture.recordings:
+            if recording.status.interrupted:
+                raise TakeFailed(
+                    "interrupted",
+                    f"take {take_id!r}: capture of the {recording.identity.role} input was "
+                    f"interrupted: {recording.status.reason}",
+                )
+        frames = len(played) if capture_frames is None else capture_frames
+        try:
+            write_take(
+                take_id,
+                position=position,
+                level=level,
+                day=day,
+                stimulus=stimulus,
+                portion=portion,
+                capture={
+                    "setup": setup.name,
+                    "sample_rate": SAMPLE_RATE,
+                    "block_frames": block_frames,
+                    "frames": frames,
+                },
+                inputs=_mic_inputs(capture),
+                drive=_played_drive(grid, played, capture, session, frames),
+                manifest=manifest,
+                data_folder=data_folder,
+            )
+        except (TakeError, OSError) as error:
+            raise TakeFailed("save", f"take {take_id!r} was not saved: {error}") from error
+    finally:
+        try:
+            if session.playing:
+                session.stop()
+        finally:
+            device.close_inputs()
+    return take_id
+
+
+def _check_drive_shape(
+    drive: np.ndarray,
+    output_channels: int,
+    block_frames: int,
+    capture_frames: int | None,
+    take_id: str,
+) -> None:
+    """Refuse, as `TakeFailed('drive', ...)`, a drive the device cannot play as one
+    channel per speaker, a block size that is not positive, or a capture length
+    given and not positive."""
+    shape = np.shape(drive)
+    channels = output_channels
+    if channels > len(SPEAKERS):
+        raise TakeFailed(
+            "drive",
+            f"take {take_id!r}: the device plays {output_channels} channels, more than "
+            f"the {len(SPEAKERS)} speakers {SPEAKERS}",
+        )
+    if len(shape) != 2 or shape[1] != channels or shape[0] < 1:
+        raise TakeFailed(
+            "drive",
+            f"take {take_id!r}: the drive must be (frames, {channels}) samples with at "
+            f"least one frame, one channel per speaker, not shape {shape}",
+        )
+    if block_frames < 1:
+        raise TakeFailed(
+            "drive", f"take {take_id!r}: block_frames must be positive, not {block_frames}"
+        )
+    if capture_frames is not None and capture_frames < 1:
+        raise TakeFailed(
+            "drive",
+            f"take {take_id!r}: capture_frames must be positive, not {capture_frames}",
+        )
+
+
+def _mic_inputs(capture: Capture) -> list[MicInput]:
+    settings = {item.identity.role: item for item in capture.settings}
+    inputs = []
+    for recording in capture.recordings:
+        identity = recording.identity
+        read_back = settings[identity.role]
+        timing: dict[str, Scalar] = {
+            "start_frame": recording.start_frame,
+            "end_frame": recording.start_frame + len(recording.samples),
+        }
+        if recording.playback_starts_at is not None:
+            timing["playback_starts_at"] = recording.playback_starts_at
+        inputs.append(
+            MicInput(
+                role=identity.role,
+                mic=identity.mic,
+                samples=recording.samples,
+                sample_rate=SAMPLE_RATE,
+                timing=timing,
+                settings={
+                    "device": identity.device,
+                    "channel": identity.channel,
+                    "clock": identity.clock,
+                    "sample_rate": read_back.sample_rate,
+                    "drift_correction": read_back.drift_correction,
+                    "software_monitoring": read_back.software_monitoring,
+                },
+            )
+        )
+    return inputs
+
+
+def _played_drive(
+    grid: np.ndarray,
+    played: np.ndarray,
+    capture: Capture,
+    session: PlaybackSession,
+    frames: int,
+) -> Drive:
+    start = capture.playback
+    frames_played = min(len(played), frames)
+    return Drive(
+        samples=grid,
+        sample_rate=session.device.sample_rate,
+        routing={SPEAKERS[channel]: channel for channel in range(played.shape[1])},
+        playback={
+            "clock": start.clock,
+            "start_frame": start.frame,
+            "end_frame": start.frame + frames_played,
+            "frames": len(played),
+            "frames_played": frames_played,
+        },
+        level=_checked_level(played, session),
+    )
+
+
+def _checked_level(played: np.ndarray, session: PlaybackSession) -> Mapping[str, Scalar]:
+    """The level the drive was checked at: each speaker's RMS level, sample peak and
+    true peak in dBFS (left out for a silent speaker), and the four sustained
+    limits it passed."""
+    level: dict[str, Scalar] = {"precheck": "plays"}
+    for channel in range(played.shape[1]):
+        name = SPEAKERS[channel]
+        signal = played[:, channel]
+        peak = float(np.max(np.abs(signal)))
+        if peak == 0:
+            level[f"{name}_silent"] = True
+            continue
+        level[f"{name}_rms_dbfs"] = rms_level_dbfs(signal)
+        level[f"{name}_peak_dbfs"] = 20 * math.log10(peak)
+        level[f"{name}_true_peak_dbfs"] = 20 * math.log10(true_peak(signal))
+    limits = session.limits
+    for limit in ("woofer_fast", "woofer_slow", "tweeter_fast", "tweeter_slow"):
+        level[f"{limit}_limit_dbfs"] = float(getattr(limits, limit))
+    return level

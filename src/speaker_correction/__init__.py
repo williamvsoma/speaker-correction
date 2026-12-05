@@ -37,6 +37,7 @@ from speaker_correction.simulation import (
     simulate_room,
     simulated_distortion,
 )
+from speaker_correction.timing_tolerances import timing_tolerances
 from speaker_correction.umik_calibration import read_umik_90_calibration
 from speaker_correction.umik_phase import estimate_umik_phase
 from speaker_correction.weighting import iso226_weighting
@@ -71,6 +72,7 @@ __all__ = [
     "stereo_target",
     "synthetic_bass_rolloff",
     "take_targets",
+    "timing_tolerances",
     "tune_linear_baseline",
     "waveform_error",
     "waveform_error_by_position",

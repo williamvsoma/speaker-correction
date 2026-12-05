@@ -132,7 +132,7 @@ During supervised commissioning (#187), at a quiet level, with William in the ro
 3. **Compute the playback gain** over every scored 1 s window of both takes. The two takes should agree within 1 dB at each end; if not, something changed, and the take is repeated.
 4. **Positions.** Play the same takes at two opposite corners of the cube if the sitting allows. Across the nine generated positions, the range moved by up to 2.0 dB below and 0.9 dB above the centre's (item 3). Until the corners are measured, the centre's range holds for the nine training positions with its low end 2 dB lower. A held-out point outside the cube needs its own takes.
 5. **The range** is the lowest and highest playback gain over those takes, less 3 dB and plus 3 dB. Another excerpt of the same generated kind stayed within 1.1 dB of the first's range (item 2), so 3 dB leaves room for real music's larger swings and for a little drift over a day.
-6. **Expected silence.** Record 30 s of silence with the room as it will be, the speakers on. The high bound is the loudest 1 s window plus 10 dB.
+6. **Expected silence.** Record 30 s of silence with the room as it will be, the speakers on, on both inputs. The high bound is the UMIK-1's loudest 1 s window plus 10 dB. The **expected-silence level**, which the reaction trials [below](#how-william-verifies-the-reaction-time) use, is the loudest 50 ms window of the same recording: in dB SPL on the UMIK-1, in dBFS on the M7's `timing` input.
 7. **The wake.** From the wake trial (#185), the wake signal's high bound is its highest playback gain plus 3 dB.
 8. **Check the ceiling** for each kind at the highest level planned for it: `L + G_high + C ≤ playback.ceiling_db_spl_peak`.
 
@@ -149,16 +149,27 @@ Two keys in `rig/measured.toml` (ADR 0003). Neither is set until William commits
 # full scale, 20 log10(calibration.k_pa_per_fs / 20 uPa).
 ceiling_db_spl_peak = 0.0
 
-# One entry per kind of stimulus, choice of speakers and set of positions.
+# One entry per kind of segment, choice of speakers and set of positions.
+# A stimulus kind (sweep, noise, multitone, music):
 [[stop.expected_ranges]]
-stimulus = "music"           # sweep, noise, multitone, music or wake
-speakers = "both"            # left, right or both
+stimulus = "music"           # sweep, noise, multitone, music, wake or silence
+speakers = "both"            # left, right or both; not on a silence entry
 positions = ["T0"]           # the mic positions the range holds for
 gain_low_db = 0.0            # playback gain, dB SPL at 0 dBFS RMS, over 1 s
 gain_high_db = 0.0
 crest_db = 0.0               # peak over the loudest 1 s window, at the mic
 takes = ["<take ID>", "<take ID>"]  # the commissioning takes it was read from
 
+# The wake: a high bound only.
+[[stop.expected_ranges]]
+stimulus = "wake"
+speakers = "both"
+positions = ["T0"]
+gain_high_db = 0.0
+crest_db = 0.0
+takes = ["<take ID>"]
+
+# Expected silence: no speakers, a high bound on the mic level only.
 [[stop.expected_ranges]]
 stimulus = "silence"
 positions = ["T0"]
@@ -166,7 +177,15 @@ level_high_db_spl = 0.0      # mic level over 1 s, dB SPL; no low bound
 takes = ["<take ID>"]
 ```
 
-The guard (#146) uses the entry whose `stimulus` and `speakers` match the segment and whose `positions` hold the take's position. With no such entry it refuses the take. The agent may not widen a range or raise the ceiling (Q-22); William changes them by committing new values.
+Each kind of entry has its own fields, and no others:
+
+| `stimulus` | `speakers` | Bounds |
+|---|---|---|
+| `sweep`, `noise`, `multitone`, `music` | `left`, `right` or `both` | `gain_low_db`, `gain_high_db`, `crest_db` |
+| `wake` | `left`, `right` or `both` | `gain_high_db`, `crest_db`; no low bound |
+| `silence` | none | `level_high_db_spl`; no low bound |
+
+Every entry has `positions` and `takes`. For a stimulus or wake segment, the guard (#146) uses the entry whose `stimulus` and `speakers` match the segment and whose `positions` hold the take's position. For a silence segment it uses the `silence` entry whose `positions` hold the take's position, whatever the take's choice of speakers. With no such entry, or with an entry that lacks a field its kind needs or has one its kind does not take, it refuses the take. The agent may not widen a range or raise the ceiling (Q-22); William changes them by committing new values.
 
 ## How William verifies the reaction time
 
@@ -176,7 +195,7 @@ At the commissioning sitting, after approving this file, at a quiet level with a
 |---|---|---|
 | Above the ceiling | Set the pilot ceiling 6 dB below a quiet noise take's peak. | Stop, "above the ceiling", the reading and the bound. |
 | Too high | Mark the left Rokit's rear knob with tape. During a quiet left-only noise take, turn the knob up by about 10 dB (a quarter turn or so; the take's report gives the actual step). Before the trial, check the room for it: the take's commissioning peak plus 10 dB must sit 6 dB or more under the pilot ceiling, so pick the take's level for that. | Stop, "above the expected range". |
-| Too low | During a left-only noise take, turn the left Rokit's rear knob down by about 10 dB. Not the power switch: switching a Rokit off can thump. | Stop, "below the expected range". |
+| Too low | During a left-only noise take, turn the left Rokit's rear knob down by about 10 dB. Not the power switch: switching a Rokit off can thump. Pick the take's level so that it sits 30 dB or more above the expected-silence level (step 6 [above](#how-the-expected-ranges-are-measured)) before the knob moves, so about 20 dB or more after; the playback gain does not change with the level, so the range still holds. | Stop, "below the expected range". |
 | Wrong playback level | Ask for a quiet take whose plan says −40 dBFS while the playback function is given the file at −34 dBFS (#146's supervised mode). | Stop, "wrong playback level", before the first block plays: nothing sounds. |
 | Missing | During a quiet take, pull the UMIK-1's USB cable. | Stop, "missing", naming the `measurement` input. |
 | Clipped | Turn the M7's preamp up until a quiet sweep clips it. | Stop, "clipped", naming the `timing` input. The UMIK-1 cannot be clipped safely; the generated cases cover it. |
@@ -184,12 +203,13 @@ At the commissioning sitting, after approving this file, at a quiet level with a
 For each trial, on the UMIK-1's capture, which keeps one clock for both moments:
 
 - the detectable moment is the frame the guard reports;
-- silence is the first frame after which the level over 10 ms windows stays 20 dB below its level over the 100 ms before the stop (the direct sound is gone; the room's decay is quieter);
+- silence is the first frame from which every 50 ms window that starts there or later, to the end of the capture, is either 20 dB or more below the level over the 100 ms before the stop (the direct sound is gone; the room's decay is quieter), or no more than 3 dB above the expected-silence level from step 6 [above](#how-the-expected-ranges-are-measured) (the room is back to its floor), whichever comes first. The first test keeps a loud trial from waiting on the room's decay; the second lets a quiet one reach silence at all;
+- a trial shows the budget only if its take sits well clear of the floor: the level over the 100 ms before the stop must be 20 dB or more above the expected-silence level, or the stop itself would already count as silence. The too-low trial asks for its level for that. For the others, pick the take's level for it within the pilot ceiling. A trial whose take falls short is repeated louder, not scored. The wrong-playback-level trial has nothing to time: its capture must stay within 3 dB of the expected-silence level throughout;
 - the time between them must be at most 0.25 s. Run each trial three times.
 
 **The two knob trials must stay below the ceiling and the mic's full scale**, or they test the wrong check. Afterwards, on the trial's UMIK-1 capture, William reads the largest sample in dB SPL peak (the guard reports it with the stop; the capture shows it again) and checks that it is 6 dB or more under the pilot ceiling and that no sample sits on a rail. If the too-high trial reports "above the ceiling" or "clipped", the step was larger than planned: return the knob to its mark, lower the take's level by 10 dB and repeat. If the too-low trial reports "above the expected range" or "above the ceiling", something other than the knob made a sound (a thump, a knob that crackles): note it, return the knob to its mark and repeat, turning more slowly. After both, the knob goes back to its tape mark (P-18), and the `commission-repeat` take, which must agree with the first within 1 dB (step 3 [above](#how-the-expected-ranges-are-measured)), shows it is back.
 
-**The missing trial** has no UMIK-1 capture after the cable is pulled, and the guard detects the fault on the computer's clock (0.1 s overdue), or at the UMIK-1's last frame. So its silence is read off the M7's `timing` recording, and the two are put on one timeline through the guard's log. The guard logs, on the computer's monotonic clock, the arrival of each block of each input with the block's first frame and its frame count, the moment it detects a fault, and the moment it calls stop. A frame `n` of the `timing` input then has the computer time `t(n) = a_k − (e_k − n) / 48 000`, where block `k` is the block holding `n`, `a_k` its arrival time and `e_k` its last frame plus one. That is when the frame reached the computer; it left the mic earlier by the capture path's latency, which the log does not see. So the time from the logged detection to `t(silence frame)` reads long by that latency, never short: at most the 60 ms the budget allows for it, plus the arrival's jitter of a few ms. A trial that reads 0.25 s or less passes. One that reads between 0.25 and 0.32 s is not settled: William repeats it, and if it stays there, treats it as a miss (below). Over a few seconds the two clocks drift by microseconds, so the blocks before the fault map the frames well enough.
+**The missing trial** has no UMIK-1 capture after the cable is pulled, and the guard detects the fault on the computer's clock (0.1 s overdue), or at the UMIK-1's last frame. So its silence is read off the M7's `timing` recording, by the same rule in dBFS against the M7's expected-silence level from step 6, and the two are put on one timeline through the guard's log. The guard logs, on the computer's monotonic clock, the arrival of each block of each input with the block's first frame and its frame count, the moment it detects a fault, and the moment it calls stop. A frame `n` of the `timing` input then has the computer time `t(n) = a_k − (e_k − n) / 48 000`, where block `k` is the block holding `n`, `a_k` its arrival time and `e_k` its last frame plus one. That is when the frame reached the computer; it left the mic earlier by the capture path's latency, which the log does not see. So the time from the logged detection to `t(silence frame)` reads long by that latency, never short: at most the 60 ms the budget allows for it, plus the arrival's jitter of a few ms. A trial that reads 0.25 s or less passes. One that reads between 0.25 and 0.32 s is not settled: William repeats it, and if it stays there, treats it as a miss (below). Over a few seconds the two clocks drift by microseconds, so the blocks before the fault map the frames well enough.
 
 **Hold and reset**, after each trial: ask for the next take without clearing (it is refused and nothing plays); restart the measurement program and ask again (still refused); clear the stop with a reason (the next take plays). The results go into `results/rig-commissioning/result.json` (#187). If a trial misses the budget, William changes the budget or the block size here and commits that, or holds the unattended run.
 

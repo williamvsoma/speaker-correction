@@ -7,8 +7,8 @@ crossover, square each band's samples, pass that power through a first-order
 running average, and note the highest value the average reaches, as an RMS level
 in dBFS. A steady tone whose peaks touch full scale reads -3 dBFS.
 
-So far the woofer band and the fast (0.8 s) average are here. The tweeter band,
-the slow (20 s) average and the averages carrying on from one sound to the next
+So far the woofer and tweeter bands and the fast (0.8 s) average are here. The
+slow (20 s) average and the averages carrying on from one sound to the next
 come later. Nothing here plays or records.
 """
 
@@ -34,10 +34,25 @@ def woofer_band(samples: numpy.ndarray, sample_rate: float) -> numpy.ndarray:
     tone just below the crossover is counted partly into the tweeter band too. The
     filter starts from rest, as if silence came before the signal.
     """
+    return _crossover_band(samples, sample_rate, "lowpass")
+
+
+def tweeter_band(samples: numpy.ndarray, sample_rate: float) -> numpy.ndarray:
+    """The part of one speaker's signal above the crossover.
+
+    A second-order Butterworth high-pass at 2.6 kHz (12 dB per octave), the partner
+    of `woofer_band`. Its gentle slope counts a tone just below the crossover partly
+    into this band, as the real tweeter receives part of it (level-limits.md, Why
+    these bands). The filter starts from rest, as if silence came before the signal.
+    """
+    return _crossover_band(samples, sample_rate, "highpass")
+
+
+def _crossover_band(samples: numpy.ndarray, sample_rate: float, kind: str) -> numpy.ndarray:
     samples = numpy.asarray(samples, dtype=numpy.float64)
     if samples.size == 0:
         return samples.copy()
-    sections = scipy_signal.butter(2, CROSSOVER_HZ, btype="lowpass", fs=sample_rate, output="sos")
+    sections = scipy_signal.butter(2, CROSSOVER_HZ, btype=kind, fs=sample_rate, output="sos")
     return scipy_signal.sosfilt(sections, samples)
 
 

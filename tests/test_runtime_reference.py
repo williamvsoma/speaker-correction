@@ -1,9 +1,9 @@
 """The reference files the Rust corrector is tested against (ADR 0002): fixed
 generated stereo inputs, their four-path filter fixtures and the Python
 system's output for them, under runtime/reference/linear/<fixture>/. The
-left_to_left, right_to_right and left_to_right fixtures each have one active
-path and an input that shows it; the combined fixture has every path supported
-so far active at once. Nothing here plays: the pre-check is run on the files
+left_to_left, right_to_right, left_to_right and right_to_left fixtures each
+have one active path and an input that shows it; the combined fixture has every
+path active at once. Nothing here plays: the pre-check is run on the files
 only to show they would pass it."""
 
 import json
@@ -37,12 +37,19 @@ SINGLE_PATH = {
     "left_to_left": (LEFT, LEFT),
     "right_to_right": (RIGHT, RIGHT),
     "left_to_right": (LEFT, RIGHT),
+    "right_to_left": (RIGHT, LEFT),
 }
 """The one-path fixtures and the channels each path reads and drives."""
 
 
-def test_the_fixtures_are_each_path_so_far_and_their_combination():
-    assert FIXTURES == ("left_to_left", "right_to_right", "left_to_right", "combined")
+def test_the_fixtures_are_each_path_and_their_combination():
+    assert FIXTURES == (
+        "left_to_left",
+        "right_to_right",
+        "left_to_right",
+        "right_to_left",
+        "combined",
+    )
 
 
 def test_the_committed_reference_is_what_the_generator_writes(tmp_path):
@@ -181,23 +188,62 @@ def test_the_left_to_right_filter_is_distinguishable_from_the_direct_ones():
     assert numpy.sign(cross[numpy.argmax(numpy.abs(cross))]) == -1
 
 
+def test_the_right_to_left_fixture_has_right_only_input_and_left_only_output():
+    reference = read_reference(COMMITTED, "right_to_left")
+    right = read_reference(COMMITTED, "right_to_right")
+
+    assert not numpy.any(reference.input[LEFT]), "right-only input"
+    numpy.testing.assert_array_equal(reference.input[RIGHT], right.input[RIGHT])
+    assert not numpy.any(reference.expected[RIGHT]), "nothing reaches the right output"
+    assert numpy.any(reference.expected[LEFT, reference.seeded_start :] != 0)
+
+
+def test_the_right_to_left_filter_is_distinguishable_from_every_other_path():
+    cross = read_reference(COMMITTED, "right_to_left").filters["right_to_left"]
+    others = {
+        name: read_reference(COMMITTED, name).filters[name]
+        for name in ("left_to_left", "right_to_right", "left_to_right")
+    }
+
+    for name, other in others.items():
+        assert cross.size == other.size, name
+        assert not set(cross.tolist()) & set(other.tolist()), f"no tap shared with {name}"
+        assert not numpy.allclose(cross, other[::-1]), f"not {name} reversed"
+        assert numpy.argmax(numpy.abs(cross)) != numpy.argmax(numpy.abs(other)), name
+    assert numpy.sign(cross[numpy.argmax(numpy.abs(cross))]) == 1
+
+
 def test_the_combined_fixture_is_every_single_path_fixture_at_once():
     combined = read_reference(COMMITTED, "combined")
     left = read_reference(COMMITTED, "left_to_left")
     right = read_reference(COMMITTED, "right_to_right")
     cross = read_reference(COMMITTED, "left_to_right")
+    back = read_reference(COMMITTED, "right_to_left")
 
-    assert combined.active == ("left_to_left", "right_to_right", "left_to_right")
-    numpy.testing.assert_array_equal(combined.filters["left_to_left"], left.filters["left_to_left"])
-    numpy.testing.assert_array_equal(
-        combined.filters["right_to_right"], right.filters["right_to_right"]
-    )
-    numpy.testing.assert_array_equal(
-        combined.filters["left_to_right"], cross.filters["left_to_right"]
-    )
+    assert combined.active == ("left_to_left", "right_to_right", "left_to_right", "right_to_left")
+    for name, single in (
+        ("left_to_left", left),
+        ("right_to_right", right),
+        ("left_to_right", cross),
+        ("right_to_left", back),
+    ):
+        numpy.testing.assert_array_equal(combined.filters[name], single.filters[name], name)
     numpy.testing.assert_array_equal(combined.input[LEFT], left.input[LEFT])
     numpy.testing.assert_array_equal(combined.input[RIGHT], right.input[RIGHT])
-    numpy.testing.assert_allclose(combined.expected[LEFT], left.expected[LEFT], **LAST_FLOAT32_BIT)
+    numpy.testing.assert_allclose(
+        combined.expected[LEFT],
+        left.expected[LEFT] + back.expected[LEFT],
+        rtol=0,
+        atol=TOLERANCE,
+    )
+    left_taps = combined.filters["left_to_left"] + combined.filters["right_to_left"]
+    numpy.testing.assert_allclose(
+        combined.expected[LEFT, : left_taps.size],
+        IMPULSE_AMPLITUDE * left_taps,
+        rtol=0,
+        atol=TOLERANCE,
+        err_msg="both impulses' taps add on the left",
+    )
     numpy.testing.assert_allclose(
         combined.expected[RIGHT],
         right.expected[RIGHT] + cross.expected[RIGHT],

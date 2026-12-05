@@ -3,9 +3,9 @@
 //! `uv run speaker-correction runtime-reference`. Inputs are stereo,
 //! interleaved left then right, 32-bit little-endian floats. The
 //! `left_to_left` and `right_to_right` fixtures each have one direct path
-//! active; `left_to_right` has the cross path alone, on left-only input,
-//! through a filter of its own; `combined` has every path supported so far at
-//! once. Every output sample of both channels must be within the stated
+//! active; `left_to_right` and `right_to_left` each have a cross path alone,
+//! on input from that path's channel only, through a filter of its own;
+//! `combined` has every path at once. Every output sample of both channels must be within the stated
 //! tolerance of the expected one. Generated samples only: nothing plays.
 
 use speaker_correction_core::{LinearPaths, StereoFir};
@@ -56,8 +56,15 @@ macro_rules! fixture {
 const LEFT_TO_LEFT: Fixture = fixture!("left_to_left");
 const RIGHT_TO_RIGHT: Fixture = fixture!("right_to_right");
 const LEFT_TO_RIGHT: Fixture = fixture!("left_to_right");
+const RIGHT_TO_LEFT: Fixture = fixture!("right_to_left");
 const COMBINED: Fixture = fixture!("combined");
-const FIXTURES: [&Fixture; 4] = [&LEFT_TO_LEFT, &RIGHT_TO_RIGHT, &LEFT_TO_RIGHT, &COMBINED];
+const FIXTURES: [&Fixture; 5] = [
+    &LEFT_TO_LEFT,
+    &RIGHT_TO_RIGHT,
+    &LEFT_TO_RIGHT,
+    &RIGHT_TO_LEFT,
+    &COMBINED,
+];
 
 /// The tolerance `metadata.json` states, in full scale.
 const TOLERANCE: f32 = 1e-6;
@@ -235,7 +242,8 @@ fn the_fixtures_exercise_each_path_alone_and_together() {
     assert_eq!(active(&LEFT_TO_LEFT), [true, false, false, false]);
     assert_eq!(active(&RIGHT_TO_RIGHT), [false, true, false, false]);
     assert_eq!(active(&LEFT_TO_RIGHT), [false, false, true, false]);
-    assert_eq!(active(&COMBINED), [true, true, true, false]);
+    assert_eq!(active(&RIGHT_TO_LEFT), [false, false, false, true]);
+    assert_eq!(active(&COMBINED), [true, true, true, true]);
     for fixture in FIXTURES {
         for (path, taps) in [
             ("left_to_left", fixture.left_to_left),
@@ -318,6 +326,11 @@ fn the_left_impulse_gives_back_every_left_to_right_tap_on_the_right() {
 }
 
 #[test]
+fn the_right_impulse_gives_back_every_right_to_left_tap_on_the_left() {
+    assert_impulse_gives_back_the_taps(&RIGHT_TO_LEFT, RIGHT, LEFT, RIGHT_TO_LEFT.right_to_left);
+}
+
+#[test]
 fn right_only_input_reaches_the_right_output_only() {
     let input = RIGHT_TO_RIGHT.input();
     assert!(input[LEFT].iter().all(|&s| s == 0.0), "right-only input");
@@ -343,6 +356,43 @@ fn the_left_to_right_response_reaches_the_right_output_and_nothing_the_left() {
         "the left output is silent"
     );
     assert!(output[RIGHT][SEEDED_START..].iter().any(|&s| s != 0.0));
+}
+
+#[test]
+fn the_right_to_left_response_reaches_the_left_output_and_nothing_the_right() {
+    let input = RIGHT_TO_LEFT.input();
+    assert!(input[LEFT].iter().all(|&s| s == 0.0), "right-only input");
+
+    let output = corrected(RIGHT_TO_LEFT.stereo_fir(), &input, &[7, 64, 333, 2]);
+
+    assert!(
+        output[RIGHT].iter().all(|&s| s == 0.0),
+        "the right output is silent"
+    );
+    assert!(output[LEFT][SEEDED_START..].iter().any(|&s| s != 0.0));
+}
+
+#[test]
+fn the_right_to_left_taps_are_not_any_other_path() {
+    let cross = samples(RIGHT_TO_LEFT.right_to_left);
+    let peak = |taps: &[f32]| {
+        (0..taps.len())
+            .max_by(|&a, &b| taps[a].abs().total_cmp(&taps[b].abs()))
+            .unwrap()
+    };
+    for other in [
+        samples(LEFT_TO_LEFT.left_to_left),
+        samples(RIGHT_TO_RIGHT.right_to_right),
+        samples(LEFT_TO_RIGHT.left_to_right),
+    ] {
+        assert_eq!(other.len(), cross.len());
+        assert!(
+            cross.iter().all(|tap| !other.contains(tap)),
+            "no tap shared"
+        );
+        assert_ne!(peak(&other), peak(&cross), "a peak of its own");
+    }
+    assert_eq!(samples(COMBINED.right_to_left), cross);
 }
 
 #[test]
@@ -392,11 +442,44 @@ fn the_cross_contribution_sent_to_the_wrong_output_is_caught() {
 }
 
 #[test]
-fn the_combined_left_output_is_the_left_to_left_output() {
-    let combined = corrected(COMBINED.stereo_fir(), &COMBINED.input(), &[7, 64, 333, 2]);
-    let left = corrected(LEFT_TO_LEFT.stereo_fir(), &LEFT_TO_LEFT.input(), &[4096]);
+fn the_right_to_left_contribution_sent_to_the_wrong_output_is_caught() {
+    let input = RIGHT_TO_LEFT.input();
+    let expected = RIGHT_TO_LEFT.expected();
+    let to_the_right = direct(vec![0.0], samples(RIGHT_TO_LEFT.right_to_left));
 
-    assert_eq!(combined[LEFT], left[LEFT]);
+    let actual = corrected(to_the_right, &input, &[4096]);
+
+    assert_eq!(
+        first_mismatch(&actual, &expected)
+            .unwrap()
+            .split(':')
+            .next(),
+        Some("left channel, sample 0")
+    );
+}
+
+#[test]
+fn the_combined_left_output_adds_the_left_to_left_and_right_to_left_outputs() {
+    let combined = corrected(COMBINED.stereo_fir(), &COMBINED.input(), &[7, 64, 333, 2]);
+    let direct = corrected(LEFT_TO_LEFT.stereo_fir(), &LEFT_TO_LEFT.input(), &[4096]);
+    let cross = corrected(RIGHT_TO_LEFT.stereo_fir(), &RIGHT_TO_LEFT.input(), &[4096]);
+
+    assert_eq!(COMBINED.input()[RIGHT], RIGHT_TO_LEFT.input()[RIGHT]);
+    for (k, &sample) in combined[LEFT].iter().enumerate() {
+        let sum = direct[LEFT][k] + cross[LEFT][k];
+        assert!((sample - sum).abs() <= TOLERANCE, "left sample {k}");
+    }
+    let (l2l, r2l) = (
+        samples(COMBINED.left_to_left),
+        samples(COMBINED.right_to_left),
+    );
+    for k in 0..l2l.len() {
+        assert_eq!(
+            combined[LEFT][k],
+            IMPULSE_AMPLITUDE * (l2l[k] + r2l[k]),
+            "both impulses' taps on the left, tap {k}"
+        );
+    }
 }
 
 #[test]
@@ -506,6 +589,40 @@ fn reversed_or_rescaled_left_to_right_taps_are_caught() {
             );
         }
     }
+}
+
+#[test]
+fn reversed_or_rescaled_right_to_left_taps_are_caught() {
+    for fixture in [&RIGHT_TO_LEFT, &COMBINED] {
+        let input = fixture.input();
+        let expected = fixture.expected();
+        for wrong in [
+            reversed(fixture.right_to_left),
+            rescaled(fixture.right_to_left),
+        ] {
+            let paths = LinearPaths {
+                right_to_left: wrong,
+                ..fixture.paths()
+            };
+            let actual = corrected(StereoFir::new(paths), &input, &[4096]);
+            assert!(
+                first_mismatch(&actual, &expected).is_some(),
+                "{}",
+                fixture.name
+            );
+        }
+    }
+}
+
+#[test]
+fn swapping_the_cross_paths_in_the_combined_fixture_is_caught() {
+    let paths = LinearPaths {
+        left_to_right: samples(COMBINED.right_to_left),
+        right_to_left: samples(COMBINED.left_to_right),
+        ..COMBINED.paths()
+    };
+    let actual = corrected(StereoFir::new(paths), &COMBINED.input(), &[4096]);
+    assert!(first_mismatch(&actual, &COMBINED.expected()).is_some());
 }
 
 #[test]

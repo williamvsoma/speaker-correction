@@ -1,7 +1,7 @@
 {
   "about": "Reference for the Rust linear filters (ADR 0002): the Python system's apply_linear output for this input. Not for playback.",
   "fixture": "combined",
-  "fixture_note": "every path supported so far active at once, left_to_left, right_to_right and left_to_right, on the left_to_left fixture's left input and the right_to_right fixture's right input",
+  "fixture_note": "every path active at once, left_to_left, right_to_right, left_to_right and right_to_left, on the left_to_left fixture's left input and the right_to_right fixture's right input",
   "regenerate": "uv run speaker-correction runtime-reference",
   "generator": "speaker_correction.runtime_reference",
   "sample_format": "float32 little-endian",
@@ -57,10 +57,10 @@
       "input": "right",
       "speaker": "left",
       "taps": 48,
-      "active": false,
-      "seed": null,
-      "peak_tap": null,
-      "peak": null
+      "active": true,
+      "seed": 336,
+      "peak_tap": 20,
+      "peak": 0.6
     }
   },
   "input_channels": {

@@ -37,7 +37,7 @@ speaker-correction runtime-reference [--output-dir <folder>]
     Write the reference files the Rust corrector is tested against (ADR 0002)
     into runtime/reference/linear/ of this checkout, or into --output-dir: one
     folder per fixture (left_to_left, right_to_right, left_to_right,
-    combined), each with a fixed generated stereo input, its four-path filter,
+    right_to_left, combined), each with a fixed generated stereo input, its four-path filter,
     the Python system's output and their metadata.
 """
 

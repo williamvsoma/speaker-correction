@@ -337,9 +337,7 @@ def play_and_capture(
                 ),
             )
         )
-    return Capture(
-        setup=setup, recordings=tuple(recordings), settings=settings, playback=playback
-    )
+    return Capture(setup=setup, recordings=tuple(recordings), settings=settings, playback=playback)
 
 
 SPEAKERS = ("left", "right")
@@ -397,6 +395,7 @@ def record_take(
     portion: str,
     block_frames: int = 4800,
     capture_frames: int | None = None,
+    sum_test: Mapping[str, Scalar] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -411,7 +410,8 @@ def record_take(
     its clock; an input on the playback clock also says where in its samples
     playback began. The drive keeps its routing, where it played on the playback
     clock and the level it was checked at. `position`, `level`, `day`, `stimulus`
-    and `portion` go to the manifest as `write_take` takes them.
+    and `portion` go to the manifest as `write_take` takes them, and so does
+    `sum_test` for a take of a sum test set (`sum_test.record_sum_test_take`).
 
     A take ID already listed, a portion not spelled as the manifest spells it, a
     drive that is not (frames, channels) with at least one frame and exactly the
@@ -473,6 +473,7 @@ def record_take(
                 },
                 inputs=_mic_inputs(capture),
                 drive=_played_drive(grid, played, capture, session, frames),
+                sum_test=sum_test,
                 manifest=manifest,
                 data_folder=data_folder,
             )

@@ -63,6 +63,23 @@ output.mkdir(parents=True, exist_ok=True)
 (output / "result.json").write_text(json.dumps({"name": "no-metrics"}))
 """
 
+# Writes `started` in the checkout, then holds on until a test writes `go` there.
+WAITS = """\
+import argparse, json, pathlib, sys, time
+parser = argparse.ArgumentParser()
+for option in ("--config", "--output-dir", "--device"):
+    parser.add_argument(option)
+arguments = parser.parse_args()
+pathlib.Path("started").write_text("")
+deadline = time.monotonic() + 30
+while not pathlib.Path("go").exists():
+    if time.monotonic() > deadline:
+        sys.exit("never told to go")
+    time.sleep(0.01)
+output = pathlib.Path(arguments.output_dir)
+(output / "result.json").write_text(json.dumps({"name": "waits", "metrics": {}}))
+"""
+
 
 def add_experiment(root: Path, name: str, script: str, job: str | None = None) -> Path:
     """An experiment folder; with `job`, also its queue declaration `job.toml`."""
@@ -82,7 +99,7 @@ def run_git(root: Path, *arguments: str) -> str:
 
 
 def make_checkout(root: Path) -> Path:
-    """A Git repository with one commit and the four experiments above."""
+    """A Git repository with one commit and the five experiments above."""
     root.mkdir(parents=True, exist_ok=True)
     run_git(root, "init", "--quiet", "--initial-branch=main")
     run_git(root, "config", "user.name", "Job runner test")
@@ -93,6 +110,7 @@ def make_checkout(root: Path) -> Path:
     add_experiment(root, "fails", FAILS_AFTER_WRITING)
     add_experiment(root, "writes-nothing", WRITES_NOTHING)
     add_experiment(root, "no-metrics", WRITES_NO_METRICS)
+    add_experiment(root, "waits", WAITS)
     run_git(root, "add", ".")
     run_git(root, "commit", "--quiet", "-m", "Queue the experiments")
     return root
@@ -101,6 +119,12 @@ def make_checkout(root: Path) -> Path:
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
     return make_checkout(tmp_path / "checkout")
+
+
+@pytest.fixture
+def second_checkout(tmp_path: Path) -> Path:
+    """Another checkout like the first: the other machine."""
+    return make_checkout(tmp_path / "second")
 
 
 @pytest.fixture

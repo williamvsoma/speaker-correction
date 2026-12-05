@@ -37,7 +37,8 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [03-architecture/measurement.md](03-architecture/measurement.md) | Rig, mic positions, stimuli, and the repeatability floor |
 | [03-architecture/runtime.md](03-architecture/runtime.md) | Latency, compute, hardware and safety |
 | [rig/measured.toml](rig/measured.toml) | Numbers measured on the rig, each committed by the issue that measures it ([ADR 0003](docs/adr/0003-who-does-what.md)) |
-| [docs/agents/job-runner.md](docs/agents/job-runner.md) | How an experiment is queued (`experiments/<name>/job.toml`), and how the job runner on the desktop runs it and commits its result ([ADR 0004](docs/adr/0004-recordings-and-training-runs.md)) |
+| [rig/takes.toml](rig/takes.toml) | The [take manifest](GLOSSARY.md#take-manifest): every take's ID, FLAC path in `~/data/speaker-correction/`, checksum, position, level, day, stimulus and portion ([ADR 0004](docs/adr/0004-recordings-and-training-runs.md)) |
+| [docs/agents/job-runner.md](docs/agents/job-runner.md) | How an experiment is queued (`experiments/<name>/job.toml`), how the job runner on the desktop runs it and commits its result, how William runs one by hand on the MacBook, and how a collection session holds it quiet ([ADR 0004](docs/adr/0004-recordings-and-training-runs.md)) |
 | [docs/adr/decisions.md](docs/adr/decisions.md) | Agreed, on the table and rejected |
 | [docs/adr/](docs/adr/) | Numbered ADRs: decisions made from the twenty-first round on |
 | [04-decisions/open-questions.md](04-decisions/open-questions.md) | Questions that still need an answer, and how each gets one |

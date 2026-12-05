@@ -11,14 +11,16 @@ playback table names where the sweep played on the playback clock, and the mic
 heard it whole, neither missing nor clipped. The left take must have played the
 sweep through the left speaker alone and the right take through the right alone.
 
-The mic input read is `role` (the measurement mic by default), put on the playback
-grid by `playback_grid.prepare_playback_grid_take`: grid position 0 is the moment
-the drive's first frame went out. Its first arrival is found by the Stage 1
-function, `alignment.estimate_arrival_times`, between the exact drive channel that
-played and the mic's samples over the same frames of the grid, so it is the delay
-after playback on the playback clock, the same reference for both takes however
-late each recording started. `alignment.align_speakers` then gives the delay for
-each speaker's drive that makes its first arrival match the later one: the nearer
+The mic input read is `role` (the measurement mic by default), whose timing names
+where on its samples the drive's first frame went out (`playback_starts_at`). The
+recording from there on is divided by the exact sweep that played
+(`sweep_response.extract_sweep_response`), so lag 0 of the response is the moment
+the drive went out on the playback clock, the same reference for both takes however
+late each recording started. `playback_grid` is not used here: the input is already
+on the playback clock, and a short reference sweep holds no markers to place it.
+The Stage 1 function `alignment.first_arrival` reads the speaker's first arrival
+from that response, and `alignment.align_speakers` then gives the delay for each
+speaker's drive that makes its first arrival match the later one: the nearer
 speaker is delayed, the farther not at all.
 
 Only an input on the playback clock can be read here: the XLR mic of the shared-clock

@@ -242,3 +242,11 @@ A small program on the Linux desktop that serves the queue of training and simul
 ## Quiet reservation
 
 What a collection session holds on the MacBook so that nothing trains while a take is recorded. While it is held no experiment starts, and it cannot be taken while one runs. Only the session's own release ends it. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md) and [the job runner doc](docs/agents/job-runner.md#quiet-during-a-collection-session).
+
+## Playback gain
+
+How loud the mic hears what is played: the mic's calibrated level in dB [SPL](#spl) minus the level of the signal sent to the speakers in [dBFS](#dbfs), over the same stretch of time. It is the sound level the same signal would make at 0 dBFS, so it stays put when the playback level changes, as long as the speakers stay below their [limiter](#limiter). The stop rule's expected ranges are ranges of it. See [the stop rule](rig/stop-rule.md).
+
+## Expected range
+
+The lowest and highest [playback gain](#playback-gain) the stop rule accepts for one kind of stimulus, choice of speakers and set of positions, read off supervised takes during commissioning. A level outside it stops playback (D-29, P-35). See [the stop rule](rig/stop-rule.md).

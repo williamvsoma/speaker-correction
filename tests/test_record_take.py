@@ -295,13 +295,46 @@ def test_a_drive_not_shaped_for_the_device_is_refused_before_anything_opens(
     assert_nothing_listed(folders)
 
 
+@pytest.mark.parametrize(
+    "parts",
+    [
+        {"sweep": (100, 100)},  # empty
+        {"sweep": (-1, 100)},  # before the drive
+        {"sweep": (0, FRAMES + 1)},  # past its end
+        {"sweep": (0.5, 100)},  # not whole frames
+        {"sweep": (0,)},  # not a pair
+        {"sweep start": (0, 100)},  # not a plain word
+    ],
+    ids=["empty", "before", "past the end", "fraction", "not a pair", "bad name"],
+)
+def test_a_stimulus_part_outside_the_drive_is_refused_before_anything_opens(folders, parts):
+    device = rig()
+
+    with pytest.raises(TakeFailed, match="stimulus part") as failed:
+        record(folders, device, stimulus_frames=parts)
+
+    assert failed.value.stage == "drive"
+    assert device.log == []
+    assert_nothing_listed(folders)
+
+
+def test_stimulus_parts_are_kept_on_the_playback_clock(folders):
+    data, manifest = folders
+
+    take_id = record(folders, rig(playback_frame=37), stimulus_frames={"sweep": (100, 4000)})
+
+    playback = load_take(take_id, manifest=manifest, data_folder=data).drive.playback
+    assert (playback["sweep_start_frame"], playback["sweep_end_frame"]) == (137, 4037)
+
+
 def test_an_interrupted_capture_stops_playback_and_lists_nothing(folders):
     device = rig(interrupt_at=2500)
 
-    with pytest.raises(TakeFailed, match="timing input was interrupted") as failed:
+    with pytest.raises(TakeFailed, match="missing capture on the timing input") as failed:
         record(folders, device)
 
-    assert failed.value.stage == "interrupted"
+    assert failed.value.stage == "missing"
+    assert failed.value.fault.cause == "interrupted"
     assert len(device.played) == 1
     assert_nothing_listed(folders)
     assert_released(device)

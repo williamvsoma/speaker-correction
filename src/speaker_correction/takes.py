@@ -6,7 +6,7 @@
 (`training`, `validation` or `locked_test`, D-31) and capture references, and for
 each input its role, mic, timing metadata, data-folder-relative file path and
 SHA-256 checksum. Only the manifest is tracked; the recordings are copied between
-the machines with rsync.
+the machines with rsync (`rig/sync-takes.sh`).
 
 `load_take` reads a take by ID. It refuses a recording that is missing, whose
 bytes no longer match the checksum, or whose path leads out of the data folder.

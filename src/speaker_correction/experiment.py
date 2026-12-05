@@ -5,7 +5,9 @@ configuration `config.toml`. The script is called with `--config`, `--output-dir
 and `--device`, and writes into the output directory a `result.json` holding at
 least `name` (the experiment's name) and `metrics` (an object), and optionally a
 plot, `plot.png` or `plot.svg`. Anything else it writes, a checkpoint say, stays
-in the output directory.
+in the output directory. An experiment on recorded takes, one whose `job.toml`
+names `required_takes`, is also called with `--data-root`, the data folder
+holding the recordings (`~/data/speaker-correction/` unless given).
 
 By default the script writes into `.runs/<name>/`, and only a run that exits
 with status 0 and leaves a complete `result.json` is collected: the plot and then
@@ -55,6 +57,7 @@ def run_experiment(
     root: Path,
     config: Path | None = None,
     output_dir: Path | None = None,
+    data_root: Path | None = None,
     probe: Probe | None = None,
 ) -> Path:
     """Run `experiments/<name>/run.py` from the checkout at `root` and return the
@@ -66,6 +69,9 @@ def run_experiment(
     quiet reservation, and `ExperimentFailed` when the script is missing, exits
     with an error, or leaves no complete result; nothing is then written under
     `results/<name>/`.
+
+    With `data_root`, the data folder holding the recordings, the script is also
+    called with `--data-root <data_root>`, as an experiment on recorded takes is.
     """
     require_device(device, probe=probe)
     root = Path(root).resolve()
@@ -106,6 +112,7 @@ def run_experiment(
                 str(output_dir),
                 "--device",
                 device,
+                *(["--data-root", str(data_root)] if data_root is not None else []),
             ],
             cwd=root,
             # The script holds the running lock too, so the experiment counts as

@@ -1,9 +1,11 @@
 """The playback pre-check: every signal is checked before it plays (P-27).
 
-The peak limit is digital full scale (D-27). This first check compares the stored
-sample peak of each speaker's signal with full scale. True peak (P-35) and the
-sustained limits (P-28) are later checks that add their failures to the same
-verdict. The check never alters the signal, and nothing here plays or records.
+The peak limit is digital full scale (D-27). The stored sample peak of each
+speaker's signal is compared with full scale, and the highest fast (0.8 s) average
+of its woofer and tweeter bands with each band's fast sustained limit (P-28,
+`sustained`). True peak (P-35) and the slow averages are later checks that
+add their failures to the same verdict. The check never alters the signal, and
+nothing here plays or records.
 """
 
 import argparse
@@ -15,9 +17,26 @@ from os import PathLike
 import numpy
 import soundfile
 
+from speaker_correction.sustained import (
+    FAST_TIME_CONSTANT_S,
+    highest_average_dbfs,
+    tweeter_band,
+    woofer_band,
+)
+
 FULL_SCALE = 1.0
 """Full scale for floating-point samples: the largest magnitude the converter can
 output. Anything larger is cut off."""
+
+WOOFER_FAST_LIMIT_DBFS = -11.0
+"""The woofer band's fast (0.8 s) average limit, an RMS level in dBFS: the agreed
+starting value (P-28) until it is measured on William's music (Q-24). It lives
+here, not in a configuration file, so the agent cannot change it (Q-22)."""
+
+TWEETER_FAST_LIMIT_DBFS = -24.0
+"""The tweeter band's fast (0.8 s) average limit, an RMS level in dBFS: the agreed
+starting value (P-28), 13 dB below the woofer's, until it is measured on William's
+music (Q-24). Kept here for the same reason (Q-22)."""
 
 
 @dataclass(frozen=True)
@@ -53,8 +72,7 @@ def precheck(samples: numpy.ndarray, sample_rate: float) -> Verdict:
 
     `samples` is one speaker's signal, shape (frames,), or one signal per speaker,
     shape (frames, speakers), with full scale at 1.0. The samples are read, never
-    altered. The sample rate is taken now so that the sustained level check (P-28),
-    which needs it, can join the same verdict.
+    altered. The sample rate sets the crossover filter and the running average (P-28).
     """
     if not sample_rate > 0:
         raise ValueError(f"the sample rate must be positive, not {sample_rate}")
@@ -67,6 +85,7 @@ def precheck(samples: numpy.ndarray, sample_rate: float) -> Verdict:
     failures: list[Failure] = []
     for speaker in range(signals.shape[1]):
         failures.extend(_sample_peak_failures(signals[:, speaker], speaker))
+        failures.extend(_sustained_failures(signals[:, speaker], sample_rate, speaker))
     return Verdict(tuple(failures))
 
 
@@ -80,6 +99,20 @@ def _sample_peak_failures(signal: numpy.ndarray, speaker: int) -> list[Failure]:
     if peak > FULL_SCALE:
         return [Failure("sample peak", speaker, 20 * math.log10(peak / FULL_SCALE))]
     return []
+
+
+def _sustained_failures(signal: numpy.ndarray, sample_rate: float, speaker: int) -> list[Failure]:
+    if not numpy.all(numpy.isfinite(signal)):
+        return []  # already refused as not finite; an average of NaN says nothing more
+    failures: list[Failure] = []
+    for name, band, limit in (
+        ("woofer fast average", woofer_band, WOOFER_FAST_LIMIT_DBFS),
+        ("tweeter fast average", tweeter_band, TWEETER_FAST_LIMIT_DBFS),
+    ):
+        level = highest_average_dbfs(band(signal, sample_rate), sample_rate, FAST_TIME_CONSTANT_S)
+        if level > limit:
+            failures.append(Failure(name, speaker, level - limit))
+    return failures
 
 
 def precheck_file(path: str | PathLike[str]) -> Verdict:

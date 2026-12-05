@@ -50,12 +50,15 @@ export const setUpSandboxes = () => {
   // a pyproject.toml, its Python environment is built with `uv sync`, afresh
   // every time: a .venv holds absolute paths, and one from an earlier sandbox
   // points at a Python inside that sandbox's private home, which no longer
-  // exists.
+  // exists. Once the project has the Rust workspace, the Rust it names is
+  // installed into the sandbox's private home (rustup included, which the
+  // host's read-only toolchain may lack), so `npm run check` can build it.
   const installHooks = {
     sandbox: {
       onSandboxReady: [
         { command: "npm install" },
         { command: "if [ -f pyproject.toml ]; then rm -rf .venv && uv sync; fi" },
+        { command: "if [ -f runtime/install-rust.sh ]; then sh runtime/install-rust.sh; fi" },
       ],
     },
   };

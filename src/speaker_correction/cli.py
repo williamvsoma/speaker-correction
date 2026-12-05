@@ -55,6 +55,16 @@ speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--second
     one float64 file per path, into .runs/runtime-export/ of this checkout
     (not tracked) or into --output-dir. It reads the export back and checks
     that the filters and their apply_linear output are identical.
+
+speaker-correction speaker-timing --left <take> --right <take> [--role <role>]
+        [--data-root <folder>] [--output-dir <folder>]
+    Read the two reference sweeps at the reference position, the left
+    speaker's and the right's, through the take manifest: each speaker's first
+    arrival on the playback clock and the delay that aligns them (D-05). Write
+    results/real-speaker-timing/result.json of this checkout, or into
+    --output-dir, and print the [speaker_timing] table for rig/measured.toml.
+    --role names the mic input on the playback clock to read (default
+    measurement: the XLR mic; timing for the mic beside the UMIK-1).
 """
 
 import argparse
@@ -218,7 +228,29 @@ def main(argv: list[str] | None = None) -> int:
         help="length of each generated room response",
     )
 
+    timing_parser = commands.add_parser(
+        "speaker-timing",
+        help="read the two reference sweeps and the delay that aligns the speakers (D-05)",
+    )
+    timing_parser.add_argument("--left", required=True, help="the left speaker's sweep take")
+    timing_parser.add_argument("--right", required=True, help="the right speaker's sweep take")
+    timing_parser.add_argument(
+        "--role",
+        default="measurement",
+        help="the mic input on the playback clock to read (default measurement)",
+    )
+    timing_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    timing_parser.add_argument(
+        "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
+    )
+    timing_parser.add_argument(
+        "--output-dir", type=Path, help="default results/real-speaker-timing/ of this checkout"
+    )
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "speaker-timing":
+        return speaker_timing(arguments)
 
     if arguments.command == "export-runtime":
         try:
@@ -356,6 +388,42 @@ def export_runtime(fit, folder: Path) -> int:
         )
         return 1
     print("round trip: identical taps and apply_linear output")
+    return 0
+
+
+def speaker_timing(arguments: argparse.Namespace) -> int:
+    """The speaker-timing command: measure, write result.json, print the rig keys."""
+    # Imported here: reading takes pulls in the audio device module.
+    from speaker_correction.speaker_timing import (
+        RESULT_FOLDER,
+        UnusableReference,
+        measure_speaker_timing,
+        write_speaker_timing,
+    )
+
+    root = _root()
+    try:
+        timing = measure_speaker_timing(
+            arguments.left,
+            arguments.right,
+            role=arguments.role,
+            manifest=arguments.manifest or root / "rig" / "takes.toml",
+            data_folder=resolve_data_root(arguments.data_root),
+        )
+    except UnusableReference as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    path = write_speaker_timing(timing, arguments.output_dir or root / RESULT_FOLDER)
+    print(f"result written: {path}")
+    print(
+        f"nearer: {timing.nearer}; arrivals {timing.left_arrival_samples} and "
+        f"{timing.right_arrival_samples} samples after playback "
+        f"({timing.left_arrival_seconds * 1000:.3f} and "
+        f"{timing.right_arrival_seconds * 1000:.3f} ms)"
+    )
+    print("for rig/measured.toml:")
+    for line in timing.measured_lines():
+        print(line)
     return 0
 
 

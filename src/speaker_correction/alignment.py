@@ -4,10 +4,12 @@ Each speaker's first arrival at a mic position is read from its solo take: the
 signal played through that speaker alone and what the mic recorded. The
 cross-correlation of the two, over the played signal's energy, is the impulse
 response from the speaker to the mic when the played signal is white noise or a
-sweep (its autocorrelation a single peak). Its first arrival is the earliest lag
-that comes within `ARRIVAL_THRESHOLD_DB` of the strongest peak, then up to that
-lag's own peak, so a later reflection stronger than the direct sound does not
-move it.
+sweep whose spectrum is flat (its autocorrelation a single peak). A log sweep's
+spectrum falls with frequency, so its recording is divided by the sweep instead
+(`sweep_response`). In either response the first arrival (`first_arrival`) is the
+earliest lag that comes within `ARRIVAL_THRESHOLD_DB` of the strongest peak, then
+up to that lag's own peak, so a later reflection stronger than the direct sound
+does not move it.
 
 At the reference position the nearer speaker is delayed to the later arrival
 (`align_speakers`), so the four filters are fitted with the speakers' direct
@@ -51,7 +53,21 @@ def _first_arrival(played: numpy.ndarray, observed: numpy.ndarray) -> int:
         raise ValueError("a played signal is silent, so it marks no arrival")
     # Lags 0 and on: the mic cannot hear a sound before it is played.
     response = scipy.signal.correlate(observed, played, mode="full", method="fft")
-    response = numpy.abs(response[played.size - 1 :]) / energy
+    return first_arrival(response[played.size - 1 :] / energy)
+
+
+def first_arrival(impulse_response: Sequence) -> int:
+    """The first arrival in an impulse response whose index 0 is the moment the
+    sound was played: the earliest lag within `ARRIVAL_THRESHOLD_DB` of its
+    strongest peak, then up to that lag's own peak.
+
+    The response is a cross-correlation with a white played signal, or a
+    recording divided by the sweep that played (`sweep_response`)."""
+    response = numpy.abs(numpy.asarray(impulse_response, dtype=numpy.float64))
+    if response.ndim != 1 or response.size == 0:
+        raise ValueError(f"an impulse response is one channel, not shape {response.shape}")
+    if not numpy.isfinite(response).all():
+        raise ValueError("an impulse response holds a NaN or infinity")
     strongest = float(response.max())
     if not strongest > 0:
         raise ValueError("a recording is silent, so it holds no arrival")

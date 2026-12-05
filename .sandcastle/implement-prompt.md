@@ -49,6 +49,8 @@ Tests pass on small made-up signals. A branch that changes what the program comp
 
 Say so in the commit message under `Tried:`: the command you ran, what it was run on, and what you saw, with the numbers that show the change works. "Tried it, works" says neither. A branch that changes only documents needs no `Tried:`.
 
+A run here is a short one. Where the issue brings an experiment for the job runner (`experiments/<name>/` with `job.toml`), prove it with the tiny CPU run the issue asks for, or a configuration cut down until it ends within a few minutes. The full configuration is the job runner's to run, on the desktop, after the merge (`docs/agents/job-runner.md`): do not start it here, and write under `Tried:` that it was left to the runner. Never wait on a command for more than five minutes without output. An agent that prints nothing for ten minutes is stopped and its uncommitted work is lost, and a run it started in the background goes on using the machine. Stop any background run you started before you finish.
+
 A sandbox has no audio interface. Nothing here can play or record, and nothing may try to: playback is the owner's to start, within `03-architecture/level-limits.md`. Where the issue can only be shown to work on the rig (the speakers, the audio interface, the mics and the room at home), do everything that can be done without it, and write `Tried: not tried, needs the rig`, followed by the exact steps that would try it and what each should show. Where something else stood in the way (a tool the sandbox lacks, a recording that is not in the repository), say which and what the command answered.
 
 # FEEDBACK LOOPS

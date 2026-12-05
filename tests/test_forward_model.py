@@ -4,6 +4,8 @@ position, fitted to training takes only. The simulator supplies the takes and
 the truth that checks the prediction; the fitted model is what a corrector
 trains through, and it predicts only at the positions it was fitted at (D-31)."""
 
+import dataclasses
+
 import numpy
 import pytest
 import torch
@@ -15,7 +17,7 @@ from speaker_correction.forward_model import (
     fit_forward_model,
     predict_mics,
 )
-from speaker_correction.portions import split_takes
+from speaker_correction.portions import Portion, split_takes
 from speaker_correction.simulated_takes import (
     PositionGroups,
     generate_simulated_takes,
@@ -62,8 +64,8 @@ GROUPS = PositionGroups(
 )
 
 
-def _split():
-    takes = generate_simulated_takes(
+def _takes():
+    return generate_simulated_takes(
         _volume(),
         DISTORTION,
         sample_rate=SAMPLE_RATE,
@@ -73,7 +75,10 @@ def _split():
         long_samples=4_000,
         short_samples=1_000,
     )
-    return split_takes(takes, portions=GROUPS.reservations())
+
+
+def _split():
+    return split_takes(_takes(), portions=GROUPS.reservations())
 
 
 @pytest.fixture(scope="module")
@@ -83,9 +88,12 @@ def split():
 
 @pytest.fixture(scope="module")
 def fitted(split):
-    return fit_forward_model(
-        split.training, room_taps=ROOM_TAPS, driver_options=DriverOptions(order=3)
-    )
+    return fit_forward_model(split, room_taps=ROOM_TAPS, driver_options=DriverOptions(order=3))
+
+
+def _declared_training(split) -> list:
+    """The split's training takes, each declaring its portion as a manifest does."""
+    return [dataclasses.replace(take, portion=Portion.TRAINING) for take in split.training]
 
 
 def _separate_drive(rms: float = 0.2) -> numpy.ndarray:
@@ -211,9 +219,7 @@ def test_the_fitted_model_predicts_the_simulator_on_a_separate_drive(fitted):
 
 
 def test_a_linear_driver_fit_misses_the_distortion(split):
-    linear = fit_forward_model(
-        split.training, room_taps=ROOM_TAPS, driver_options=DriverOptions(order=1)
-    )
+    linear = fit_forward_model(split, room_taps=ROOM_TAPS, driver_options=DriverOptions(order=1))
     assert all(driver.coefficients == () for driver in linear.drivers)
     u = _separate_drive()
     truth = simulate_room(u, _volume(), DISTORTION, positions=["T0"])["T0"]
@@ -230,13 +236,33 @@ def test_the_fit_refuses_takes_held_out_of_training(split):
         fit_forward_model([*split.training, *split.validation], room_taps=ROOM_TAPS)
 
 
-def test_the_fit_takes_a_split_and_reads_its_training_portion_alone(split, fitted):
-    from_split = fit_forward_model(split, room_taps=ROOM_TAPS, driver_options=DriverOptions(3))
-    assert from_split.positions == fitted.positions
+def test_the_fit_takes_declared_training_takes_as_it_takes_the_split(split, fitted):
+    declared = fit_forward_model(
+        _declared_training(split), room_taps=ROOM_TAPS, driver_options=DriverOptions(3)
+    )
+    assert declared.positions == fitted.positions
     for position in fitted.positions:
         numpy.testing.assert_array_equal(
-            from_split.room_responses[position], fitted.room_responses[position]
+            declared.room_responses[position], fitted.room_responses[position]
         )
+
+
+def test_the_fit_refuses_a_take_that_does_not_declare_its_portion(split):
+    with pytest.raises(ValueError, match="D-31.*Split"):
+        fit_forward_model(list(split.training), room_taps=ROOM_TAPS)
+
+
+def test_the_fit_refuses_takes_a_kind_reservation_holds_out_at_training_positions():
+    reservations = dataclasses.replace(GROUPS.reservations(), kinds={"sweep": "validation"})
+    split = split_takes(_takes(), portions=reservations)
+    held_out = [take for take in split.validation if take.position.startswith("T")]
+    assert held_out and {take.kind for take in held_out} == {"sweep"}
+    assert not any(take.kind == "sweep" for take in split.training)
+    with pytest.raises(ValueError, match="D-31"):
+        fit_forward_model(held_out, room_taps=ROOM_TAPS)
+    declared = [dataclasses.replace(take, portion=Portion.VALIDATION) for take in held_out]
+    with pytest.raises(ValueError, match="D-31"):
+        fit_forward_model(declared, room_taps=ROOM_TAPS)
 
 
 def test_the_simulator_scores_withheld_positions_the_model_has_no_room_for(fitted):
@@ -251,7 +277,7 @@ def test_the_simulator_scores_withheld_positions_the_model_has_no_room_for(fitte
 
 
 def test_the_fit_refuses_what_it_cannot_fit(split):
-    training = list(split.training)
+    training = _declared_training(split)
     with pytest.raises(ValueError, match="no take"):
         fit_forward_model([], room_taps=ROOM_TAPS)
     with pytest.raises(ValueError, match="room_taps"):

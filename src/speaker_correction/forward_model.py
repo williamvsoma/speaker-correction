@@ -15,7 +15,8 @@ fitted at and nowhere else (training.md, What the model does and does not learn)
 This is the fitted model, kept apart from the simulator that supplies the
 observations (`simulation.simulate_room`). `fit_forward_model` reads only the
 takes' source `x` and mic samples `y`, never a simulated room or distortion, and
-accepts training takes only (D-31). A corrector is scored at a withheld position
+accepts training takes only (D-31): a `Split`'s training portion, or takes that
+each declare the training portion. A corrector is scored at a withheld position
 (a validation point, a point outside the volume) by the simulator, which holds
 every position; `predict_mics` refuses a position with no fitted room response.
 
@@ -188,11 +189,13 @@ def fit_forward_model(
     """Fit the forward model to training takes (P-03).
 
     `training_takes` is a `Split`, of which only the training portion is read,
-    or the training takes themselves: each with its source `x` (speakers,
-    frames), its mic samples `y` (frames,) at its `position`, and its
-    `sample_rate`, as `simulated_takes.SimulatedTake` holds them. A take at a
-    position that is not a training position (T0 to T8), or declared outside the
-    training portion, is refused (D-31).
+    or takes that each declare `portion` as training. Each take holds its source
+    `x` (speakers, frames), its mic samples `y` (frames,) at its `position`, and
+    its `sample_rate`, as `simulated_takes.SimulatedTake` holds them. Outside a
+    `Split`, a take that declares no portion is refused, since a split can hold
+    takes at training positions out by kind, source track or day; so is a take
+    at a position that is not a training position (T0 to T8), or declared
+    outside the training portion (D-31).
 
     It gives one driver model per speaker, polynomial up to
     `driver_options.order` and shared by every position, and one causal room
@@ -204,13 +207,18 @@ def fit_forward_model(
     is left at zero. The alternating least squares stops when an iteration lowers
     the error by less than `tolerance` of it, or after `iterations`.
     """
-    if isinstance(training_takes, Split):
-        training_takes = training_takes.training
-    takes = list(training_takes)
+    from_split = isinstance(training_takes, Split)
+    takes = list(training_takes.training if from_split else training_takes)
     if not takes:
         raise ValueError("no take to fit: give the training takes")
     for take in takes:
         portion = getattr(take, "portion", None)
+        if not from_split and portion is None:
+            raise ValueError(
+                f"take {take.take_id!r} at {take.position} does not declare its portion, so "
+                "it cannot be shown to be training data: the forward model is fitted on "
+                "training takes only (D-31). Pass the Split, whose training portion is read"
+            )
         if not TRAINING_POSITION.fullmatch(take.position) or (
             portion is not None and Portion(portion) is not Portion.TRAINING
         ):

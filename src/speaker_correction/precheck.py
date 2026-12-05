@@ -231,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         limits = load_sustained_limits(arguments.measured)
-    except (LookupError, ValueError) as error:
+    except (LookupError, ValueError, OSError) as error:
         parser.error(str(error))  # exits 2: nothing is judged against limits it cannot read
     refused = False
     for path in arguments.files:

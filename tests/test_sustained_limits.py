@@ -270,3 +270,14 @@ def test_the_command_refuses_to_judge_against_an_incomplete_table(tmp_path, caps
 
     assert exited.value.code == 2
     assert "sustained_limits.tweeter_slow_dbfs" in capsys.readouterr().err
+
+
+def test_the_command_refuses_to_judge_without_the_measured_file(tmp_path, capsys):
+    wav = write_wav(tmp_path, BASS)
+    missing = tmp_path / "missing.toml"
+
+    with pytest.raises(SystemExit) as exited:
+        main(["--measured", str(missing), str(wav)])
+
+    assert exited.value.code == 2
+    assert str(missing) in capsys.readouterr().err

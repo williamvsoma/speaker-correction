@@ -371,7 +371,9 @@ impl LinearExport {
         let alignment = match timing.get("alignment") {
             Some(Value::Object(members)) if members.len() == 2 => {
                 let speaker = |c: &str| {
-                    whole(members.iter().find(|(n, _)| n == c).map(|(_, v)| v), 0).and_then(samples)
+                    whole(members.iter().find(|(n, _)| n == c).map(|(_, v)| v), 0)
+                        .and_then(samples)
+                        .filter(|&a| a <= lookahead)
                 };
                 match (speaker("left"), speaker("right")) {
                     (Some(left), Some(right)) => Some([left, right]),
@@ -383,7 +385,12 @@ impl LinearExport {
         .ok_or_else(|| {
             refuse(
                 Timing,
-                "the alignment must give left and right in whole samples from 0",
+                format!(
+                    "the alignment must give left and right in whole samples from 0 up to the lookahead {lookahead}, not {}",
+                    timing
+                        .get("alignment")
+                        .map_or_else(|| "missing".to_string(), Value::canonical)
+                ),
             )
         })?;
 

@@ -654,6 +654,26 @@ fn invalid_timing_is_refused() {
         ("\"right\": 27", "\"right\": -27", "a negative alignment"),
         (
             "\"right\": 27",
+            "\"right\": 241",
+            "an alignment past the lookahead",
+        ),
+        (
+            "\"left\": 0",
+            "\"left\": 241",
+            "a left alignment past the lookahead",
+        ),
+        (
+            "\"right\": 27",
+            "\"right\": 1000000000000000",
+            "an alignment far past the lookahead",
+        ),
+        (
+            "\"right\": 27",
+            "\"right\": 18446744073709551615",
+            "an alignment at the largest whole number",
+        ),
+        (
+            "\"right\": 27",
             "\"centre\": 27",
             "an alignment without the right",
         ),

@@ -11,8 +11,10 @@
 extern crate alloc;
 
 mod fir;
+mod linear;
 
 pub use fir::Fir;
+pub use linear::{LinearFilters, Paths};
 
 /// Bypass: the corrector switched out. The output is the input, sample for
 /// sample: off means bypass, not silence (ADR 0002).

@@ -54,6 +54,8 @@ Use the fixed sweeps as timing markers and interpolate between them (P-34). Foll
 
 Use the two mics on hand first (D-19). Stage 2 checks alignment throughout a long recording (Q-14). If the test fails, use an XLR measurement mic through the interface.
 
+One take is `speaker_correction.measurement.record_take`. It rounds the drive to the interface's 24 bits, checks it with the pre-check (P-27), and captures both mics while it plays. It saves each mic's native samples, with its device, channel, clock and read-back settings and where it started on its clock. The AudioBox input also says at which of its samples playback began, so the alignment step can place it. The drive itself is saved as 24-bit FLAC beside the mic recordings, with its checksum, routing, the frames it played on the playback clock and the level it was checked at. Any take can then be played again exactly from the [take manifest](../GLOSSARY.md#take-manifest) and the data folder. A refused drive, an interrupted capture or a failed save lists nothing in the manifest, and the streams are released either way.
+
 ## Level calibration (P-12)
 
 Use one calibration constant for all recordings at fixed gain (P-12). It relates digital level to sound pressure at the reference position. Use the same fixed analog gain when measuring and listening (D-21). Keep the relative levels of the recordings so that any level-dependent shortfall remains visible.

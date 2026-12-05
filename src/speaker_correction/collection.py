@@ -1,0 +1,596 @@
+"""The collection program: run a take plan in sequence (P-25, P-27, D-29, ADR 0004).
+
+A take plan is a TOML file the collection agent is given. It names the plan and
+the capture setup, and lists the takes in the order they are recorded, each with
+its ID, stimulus, level, mic position, day and portion: what the take manifest
+will hold for it (05-plan/experiment-design/recording-plan.md § Sessions):
+
+    name = "day1-T0"
+    setup = "two-mic"            # or "umik-only"; two-mic by default
+
+    [[take]]
+    id = "s0001"
+    stimulus = "log-sweep start_hz=20 stop_hz=20000 duration_s=10 level_dbfs=-24 ..."
+    level = "sweep-24"
+    position = "T0"
+    day = "2026-12-05"
+    portion = "training"
+
+(the stimulus written out in full: also fade_s, speakers, lead_s, tail_s and
+sample_rate). A stimulus is a sweep reference (`sweep_stimulus.sweep_from_reference`), the one
+kind of stimulus a line of text makes again sample for sample. `read_plan` reads
+and checks the whole plan before anything plays, and puts each reference in the
+form the manifest keeps it in.
+
+`collect` runs the plan's unfinished takes, in order, at the mic position the
+caller says the mics are at now (P-25). Each take goes through the one-take path,
+`measurement.record_take`: its drive is made from its reference and checked from
+the session's playback history, then checked once more by the session before any
+frame plays (P-27), guarded by the level guard the caller's guard factory arms for
+it (D-29, P-35; `unattended_guard`), captured, and saved and listed in the
+manifest. The guard factory is required, so no run plays unguarded by accident.
+The run ends:
+
+- `complete`: every planned take is recorded;
+- `move`: the next unfinished take is at another position. Nothing more plays;
+  the agent asks William to move the mics, and the run goes on with `resume`;
+- `stopped`: a take failed. A refused pre-check, a refused level guard (stage
+  `guard`, nothing opened), a failed save, a latched stop
+  (`stop_latch`) or any other `TakeFailed` ends the run at that take, and the
+  report names the take and the stage it failed at. A stop the level or capture
+  guard made is latched by `record_take` and refuses every take until William or
+  the agent clears it.
+
+Each completed take is reported by its manifest ID as it completes. The last
+status of every planned take (`recorded`, `failed` with its stage and message,
+`interrupted`, or `planned`) is kept in `collections/<plan name>.json` in the data
+folder, written after every take, so the collection agent can read where a run
+got to, also after a crash or Ctrl-C (`plan_status`, `collect --status`).
+
+Recorded takes are never recorded again or changed: the manifest and
+`takes.write_take` refuse a take ID twice. A plan that has been started (a take
+listed, or a status kept) is run again only with `resume=True`, and then from its
+first unfinished take; without it `collect` refuses before anything opens. A
+recorded take whose plan entry no longer matches its manifest entry refuses the
+resume as well.
+
+Nothing here opens a device: the session (and its device) comes from the caller.
+The command (`speaker-correction collect`) gets its guard factory from
+`command_guard` and its session from `open_session`. It has no verified UMIK-1
+calibration or device latency to arm the guard with yet, and no device until the
+macOS adapter is built, so on any machine today it refuses before a session opens
+and plays nothing.
+"""
+
+import json
+import os
+import tomllib
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from speaker_correction.fixed_level import SignalRefused
+from speaker_correction.level_guard import POLICY_PATH, GuardRefused, LevelGuard, arm_unattended
+from speaker_correction.measurement import (
+    CaptureSetup,
+    TakeFailed,
+    record_take,
+    two_mic_setup,
+    umik_only_setup,
+)
+from speaker_correction.playback import PlaybackSession
+from speaker_correction.portions import Portion
+from speaker_correction.rig import MEASURED_PATH
+from speaker_correction.stop_latch import StopLatch
+from speaker_correction.sweep_stimulus import (
+    SWEEP,
+    sweep_from_reference,
+    sweep_reference,
+    sweep_stimulus,
+)
+from speaker_correction.takes import (
+    DATA_FOLDER,
+    MANIFEST_PATH,
+    TakeError,
+    _check_name,
+    manifest_entry,
+    take_listed,
+)
+from speaker_correction.umik_calibration import UmikCalibration
+
+SETUPS: dict[str, Callable[[], CaptureSetup]] = {
+    "two-mic": two_mic_setup,
+    "umik-only": umik_only_setup,
+}
+"""The capture setups a plan may name, by `CaptureSetup.name`."""
+
+FIELDS = ("stimulus", "level", "position", "day", "portion")
+"""What a plan gives each take besides its ID, as the manifest keeps it."""
+
+COLLECTIONS_DIR = "collections"
+"""Each plan's status is `collections/<plan name>.json` in the data folder."""
+
+RECORDED = "recorded"
+FAILED = "failed"
+INTERRUPTED = "interrupted"
+PLANNED = "planned"
+State = Literal["recorded", "failed", "interrupted", "planned"]
+
+COMPLETE = "complete"
+MOVE = "move"
+STOPPED = "stopped"
+Outcome = Literal["complete", "move", "stopped"]
+
+
+class PlanError(ValueError):
+    """The plan cannot be run as written; nothing was played."""
+
+
+class CollectionRefused(RuntimeError):
+    """The run was refused before anything opened: the plan has been started and
+    resuming was not asked for, or a recorded take no longer matches the plan."""
+
+
+class NoAudioDevice(RuntimeError):
+    """This machine has no audio device adapter to collect with."""
+
+
+class NoLevelGuard(RuntimeError):
+    """The command cannot arm the level guard for an unattended take (D-29), so it
+    refuses the run before a session opens."""
+
+
+GuardFactory = Callable[["PlannedTake"], LevelGuard | None]
+"""Arms the level guard for one planned take; raises `GuardRefused` when it cannot."""
+
+
+@dataclass(frozen=True)
+class PlannedTake:
+    """One take of a plan, as the manifest will list it."""
+
+    take_id: str
+    stimulus: str
+    level: str
+    position: str
+    day: str
+    portion: str
+
+
+@dataclass(frozen=True)
+class TakePlan:
+    """A plan's takes, in the order they are recorded."""
+
+    name: str
+    setup: str
+    takes: tuple[PlannedTake, ...]
+
+
+@dataclass(frozen=True)
+class TakeStatus:
+    """The last status of one planned take. `stage` and `message` say why a take
+    failed (`TakeFailed.stage`, or `refused` / `drive` for a drive that could not be
+    made) or how it was interrupted."""
+
+    take_id: str
+    position: str
+    state: State
+    stage: str = ""
+    message: str = ""
+    at: str = ""
+
+
+@dataclass(frozen=True)
+class CollectionReport:
+    """What one run did: the takes it recorded (by manifest ID, in order), how it
+    ended, the take it stopped at, the position the next take needs, and every
+    planned take's status after it."""
+
+    plan: str
+    position: str
+    recorded: tuple[str, ...]
+    outcome: Outcome
+    statuses: tuple[TakeStatus, ...]
+    stopped: TakeStatus | None = None
+    next_position: str | None = None
+
+    def summary(self) -> str:
+        done = sum(status.state == RECORDED for status in self.statuses)
+        recorded = ", ".join(self.recorded) or "none"
+        head = (
+            f"plan {self.plan} at {self.position}: recorded this run: {recorded}; "
+            f"{done} of {len(self.statuses)} planned takes recorded"
+        )
+        if self.outcome == STOPPED and self.stopped is not None:
+            return (
+                f"{head}. Stopped at {self.stopped.take_id} ({self.stopped.stage}): "
+                f"{self.stopped.message}"
+            )
+        if self.outcome == MOVE:
+            return f"{head}. Playback has stopped: move the mics to {self.next_position}"
+        return f"{head}. The plan is complete"
+
+
+def read_plan(path: Path) -> TakePlan:
+    """Read and check the take plan at `path`. Raises `PlanError` for a plan that
+    cannot be run as written: no name, an unknown setup, no take, a take ID twice
+    or not a plain name, a field missing or empty, a portion not spelled as the
+    manifest spells it, or a stimulus that is not a sweep reference."""
+    path = Path(path)
+    try:
+        plan = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise PlanError(f"plan {path} cannot be read: {error}") from error
+    name = plan.get("name")
+    try:
+        _check_name("plan name", name)
+    except TakeError as error:
+        raise PlanError(f"plan {path}: {error}") from error
+    setup = plan.get("setup", "two-mic")
+    if setup not in SETUPS:
+        raise PlanError(f"plan {name}: setup {setup!r} is not one of {', '.join(SETUPS)}")
+    unknown = set(plan) - {"name", "setup", "take"}
+    if unknown:
+        raise PlanError(f"plan {name}: unknown keys {', '.join(sorted(unknown))}")
+    entries = plan.get("take", [])
+    if not entries:
+        raise PlanError(f"plan {name} has no take")
+    takes = []
+    for number, entry in enumerate(entries, 1):
+        takes.append(_planned(name, number, entry))
+    ids = [take.take_id for take in takes]
+    for take_id in ids:
+        if ids.count(take_id) > 1:
+            raise PlanError(f"plan {name} names take {take_id!r} twice")
+    return TakePlan(name=name, setup=setup, takes=tuple(takes))
+
+
+def _planned(plan: str, number: int, entry: Any) -> PlannedTake:
+    where = f"plan {plan}, take {number}"
+    if not isinstance(entry, dict):
+        raise PlanError(f"{where} is not a table")
+    take_id = entry.get("id")
+    try:
+        _check_name("take ID", take_id)
+    except TakeError as error:
+        raise PlanError(f"{where}: {error}") from error
+    where = f"plan {plan}, take {take_id}"
+    unknown = set(entry) - {"id", *FIELDS}
+    if unknown:
+        raise PlanError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
+    for field in FIELDS:
+        value = entry.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise PlanError(f"{where} needs a {field} (text)")
+    try:
+        portion = Portion(entry["portion"])
+    except ValueError as error:
+        raise PlanError(
+            f"{where}: portion {entry['portion']!r} is not one of "
+            f"{', '.join(p.value for p in Portion)}"
+        ) from error
+    try:
+        sweep, options = sweep_from_reference(entry["stimulus"])
+        stimulus = sweep_reference(sweep, **options)
+    except ValueError as error:
+        raise PlanError(f"{where}: the stimulus is not a sweep reference: {error}") from error
+    return PlannedTake(
+        take_id=take_id,
+        stimulus=stimulus,
+        level=entry["level"],
+        position=entry["position"],
+        day=entry["day"],
+        portion=portion.value,
+    )
+
+
+def status_path(plan: TakePlan, data_folder: Path = DATA_FOLDER) -> Path:
+    """Where the status of `plan`'s takes is kept."""
+    return Path(data_folder) / COLLECTIONS_DIR / f"{plan.name}.json"
+
+
+def plan_status(
+    plan: TakePlan, *, manifest: Path = MANIFEST_PATH, data_folder: Path = DATA_FOLDER
+) -> tuple[TakeStatus, ...]:
+    """Each planned take's last status, in plan order: `recorded` if the manifest
+    lists it, else what the plan's status file last said of it, else `planned`."""
+    kept = _read_status(plan, data_folder)
+    statuses = []
+    for take in plan.takes:
+        if take_listed(take.take_id, manifest=manifest):
+            statuses.append(TakeStatus(take.take_id, take.position, RECORDED))
+        elif take.take_id in kept and kept[take.take_id].state != RECORDED:
+            statuses.append(kept[take.take_id])
+        else:
+            statuses.append(TakeStatus(take.take_id, take.position, PLANNED))
+    return tuple(statuses)
+
+
+def _read_status(plan: TakePlan, data_folder: Path) -> dict[str, TakeStatus]:
+    path = status_path(plan, data_folder)
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            item["id"]: TakeStatus(
+                take_id=item["id"],
+                position=item["position"],
+                state=item["state"],
+                stage=item.get("stage", ""),
+                message=item.get("message", ""),
+                at=item.get("at", ""),
+            )
+            for item in kept["takes"]
+        }
+    except FileNotFoundError:
+        return {}
+    except (ValueError, KeyError, TypeError) as error:
+        raise CollectionRefused(
+            f"the status of plan {plan.name} in {path} cannot be read ({error}); nothing "
+            f"played. Look at it before running the plan"
+        ) from error
+
+
+def _write_status(
+    plan: TakePlan,
+    statuses: Sequence[TakeStatus],
+    data_folder: Path,
+    stopped_at: str | None,
+    next_position: str | None,
+) -> None:
+    path = status_path(plan, data_folder)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = {
+        "plan": plan.name,
+        "takes": [
+            {
+                "id": status.take_id,
+                "position": status.position,
+                "state": status.state,
+                **({"stage": status.stage} if status.stage else {}),
+                **({"message": status.message} if status.message else {}),
+                **({"at": status.at} if status.at else {}),
+            }
+            for status in statuses
+        ],
+        "stopped_at": stopped_at,
+        "next_position": next_position,
+    }
+    temporary = path.with_name(path.name + ".tmp")
+    with open(temporary, "w", encoding="utf-8") as file:
+        json.dump(state, file, indent=2)
+        file.write("\n")
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, path)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def collect(
+    plan: TakePlan,
+    *,
+    position: str,
+    session: PlaybackSession,
+    guard: GuardFactory,
+    resume: bool = False,
+    stop_latch: StopLatch | None = None,
+    block_frames: int | None = None,
+    manifest: Path = MANIFEST_PATH,
+    data_folder: Path = DATA_FOLDER,
+    progress: Callable[[str], None] | None = None,
+    now: Callable[[], str] = _now,
+) -> CollectionReport:
+    """Run `plan`'s unfinished takes in order while they are at `position`, the
+    mic position the mics are at now, on the session's device.
+
+    Each take is recorded by `measurement.record_take` with the level guard
+    `guard(take)` and `stop_latch`. The guard factory is required: an unattended
+    run without the D-29 stop rule cannot happen by leaving it out
+    (`unattended_guard`). A factory that raises `GuardRefused` fails that take at
+    stage `guard`, before anything opens. `progress` is told of each take as it
+    starts, completes or fails. Returns the `CollectionReport`; a failed take ends
+    the run as `stopped` rather than raising. Raises `CollectionRefused`, with
+    nothing opened, for a plan already started without `resume`, or a recorded take
+    whose manifest entry no longer matches the plan. Ctrl-C (`KeyboardInterrupt`)
+    marks the take it interrupted `interrupted` and is raised again; playback is
+    stopped and the inputs released by `record_take` first.
+    """
+    tell = progress or (lambda line: None)
+    statuses = list(plan_status(plan, manifest=manifest, data_folder=data_folder))
+    started = [status for status in statuses if status.state != PLANNED]
+    if started and not resume:
+        unfinished = next((s.take_id for s in statuses if s.state != RECORDED), None)
+        raise CollectionRefused(
+            f"plan {plan.name} has been started ({_count(statuses)}); nothing played. "
+            + (
+                f"Ask to resume to go on from {unfinished}"
+                if unfinished
+                else "Every planned take is recorded"
+            )
+        )
+    for take, status in zip(plan.takes, statuses, strict=True):
+        if status.state == RECORDED:
+            _check_recorded(take, manifest)
+
+    setup = SETUPS[plan.setup]()
+    options = {} if block_frames is None else {"block_frames": block_frames}
+    recorded: list[str] = []
+    total = len(plan.takes)
+    outcome: Outcome = COMPLETE
+    stopped: TakeStatus | None = None
+    next_position: str | None = None
+    for index, take in enumerate(plan.takes):
+        if statuses[index].state == RECORDED:
+            continue
+        if take.position != position:
+            outcome, next_position = MOVE, take.position
+            tell(f"{take.take_id} is at {take.position}: move the mics to {take.position}")
+            break
+        tell(f"starting {take.take_id} ({index + 1} of {total})")
+        failure: TakeStatus | None = None
+        try:
+            failure = _record(
+                take, session, setup, guard, stop_latch, manifest, data_folder, options, now
+            )
+        except KeyboardInterrupt:
+            statuses[index] = TakeStatus(
+                take.take_id,
+                take.position,
+                INTERRUPTED,
+                "interrupted",
+                f"take {take.take_id!r} was interrupted (Ctrl-C) and not saved",
+                now(),
+            )
+            _write_status(plan, statuses, data_folder, take.take_id, None)
+            raise
+        if failure is not None:
+            statuses[index] = failure
+            outcome, stopped = STOPPED, failure
+            tell(f"stopped at {take.take_id} ({failure.stage}): {failure.message}")
+            break
+        statuses[index] = TakeStatus(take.take_id, take.position, RECORDED, at=now())
+        recorded.append(take.take_id)
+        tell(f"recorded {take.take_id} ({index + 1} of {total})")
+        _write_status(plan, statuses, data_folder, None, None)
+    _write_status(plan, statuses, data_folder, stopped.take_id if stopped else None, next_position)
+    return CollectionReport(
+        plan=plan.name,
+        position=position,
+        recorded=tuple(recorded),
+        outcome=outcome,
+        statuses=tuple(statuses),
+        stopped=stopped,
+        next_position=next_position,
+    )
+
+
+def _record(
+    take: PlannedTake,
+    session: PlaybackSession,
+    setup: CaptureSetup,
+    guard: GuardFactory,
+    stop_latch: StopLatch | None,
+    manifest: Path,
+    data_folder: Path,
+    options: dict[str, int],
+    now: Callable[[], str],
+) -> TakeStatus | None:
+    """Record `take`; `None` when it is saved, else its failed status."""
+
+    def failed(stage: str, message: str) -> TakeStatus:
+        return TakeStatus(take.take_id, take.position, FAILED, stage, message, now())
+
+    sweep, settings = sweep_from_reference(take.stimulus)
+    rate = settings.pop("sample_rate")
+    if rate != session.device.sample_rate:
+        return failed(
+            "drive",
+            f"take {take.take_id!r}: the stimulus is at {rate} Hz and the device plays at "
+            f"{session.device.sample_rate} Hz; nothing played",
+        )
+    try:
+        made = sweep_stimulus(
+            sweep, rate, limits=session.limits, history=session.history, **settings
+        )
+    except SignalRefused as error:
+        return failed("refused", f"take {take.take_id!r}: nothing played, the drive was {error}")
+    except ValueError as error:
+        return failed("drive", f"take {take.take_id!r}: nothing played: {error}")
+    try:
+        armed = guard(take)
+    except (GuardRefused, TakeFailed) as error:
+        return failed(
+            "guard", f"take {take.take_id!r}: nothing played, the level guard refused: {error}"
+        )
+    try:
+        record_take(
+            made.drive,
+            take_id=take.take_id,
+            session=session,
+            setup=setup,
+            position=take.position,
+            level=take.level,
+            day=take.day,
+            stimulus=made.reference,
+            portion=take.portion,
+            guard=armed,
+            stimulus_frames={SWEEP: made.sweep_frames},
+            stop_latch=stop_latch,
+            manifest=manifest,
+            data_folder=data_folder,
+            **options,
+        )
+    except TakeFailed as error:
+        return failed(error.stage, str(error))
+    return None
+
+
+def _check_recorded(take: PlannedTake, manifest: Path) -> None:
+    entry = manifest_entry(take.take_id, manifest=manifest)
+    for field in FIELDS:
+        if entry.get(field) != getattr(take, field):
+            raise CollectionRefused(
+                f"take {take.take_id} is recorded with {field} {entry.get(field)!r}, and the "
+                f"plan now gives {getattr(take, field)!r}; nothing played. A recorded take "
+                f"is not recorded again: give the planned take a new ID"
+            )
+
+
+def _count(statuses: Sequence[TakeStatus]) -> str:
+    counts = {
+        state: sum(s.state == state for s in statuses)
+        for state in (RECORDED, FAILED, INTERRUPTED, PLANNED)
+    }
+    return ", ".join(f"{n} {state}" for state, n in counts.items() if n)
+
+
+def unattended_guard(
+    *,
+    calibration: UmikCalibration,
+    latency_frames: int,
+    measured: Path = MEASURED_PATH,
+    policy: Path = POLICY_PATH,
+) -> GuardFactory:
+    """The guard factory for an unattended run: `level_guard.arm_unattended` for each
+    take's stimulus kind (a sweep), its reference's speakers and its position. It
+    refuses every take while `rig/stop-rule.md` is pending or a committed key is
+    missing (`GuardRefused`)."""
+
+    def arm(take: PlannedTake) -> LevelGuard:
+        _, settings = sweep_from_reference(take.stimulus)
+        speakers = settings["speakers"]
+        return arm_unattended(
+            stimulus=SWEEP,
+            speakers=speakers[0] if len(speakers) == 1 else "both",
+            position=take.position,
+            calibration=calibration,
+            latency_frames=latency_frames,
+            measured=measured,
+            policy=policy,
+        )
+
+    return arm
+
+
+def command_guard() -> GuardFactory:
+    """The guard factory for the command. `unattended_guard` needs the verified UMIK-1
+    calibration and the device's latency, and the command has no way to get either
+    yet, so this refuses: the run stops before a session opens."""
+    raise NoLevelGuard(
+        "the level guard cannot be armed: the command has no verified UMIK-1 calibration "
+        "or device latency to arm it with, and no unattended take plays without the D-29 "
+        "stop rule (rig/stop-rule.md); nothing played"
+    )
+
+
+def open_session() -> PlaybackSession:
+    """The playback session on this machine's audio interface, for the command.
+    No adapter is built yet (the macOS adapter, with exclusive access, is a later
+    issue), so this refuses: nothing plays."""
+    raise NoAudioDevice(
+        "no audio device adapter on this machine (the macOS adapter is not built yet); "
+        "nothing played"
+    )

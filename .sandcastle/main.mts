@@ -45,9 +45,11 @@
 // Run it from the branch the work should land on:
 //   npm run sandcastle
 
+import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { z } from "zod";
+import { CLAIM_PREFIX, claims, runnerName, type ClaimEvent } from "./claims.mts";
 import { withAsk } from "./description.mts";
 import { takeRunLock } from "./lock.mts";
 import { withSecondTries } from "./order.mts";
@@ -187,6 +189,60 @@ const openPullRequests = async (): Promise<PullRequest[]> => {
       sentBack: pr.labels.some((label) => label.name === RETRY_LABEL),
     }))
     .sort((a, b) => a.number - b.number);
+};
+
+// Claims on issues, so that runs on other machines leave alone what this one
+// builds or lands (claims.mts). The run's name is in its label; set
+// SANDCASTLE_RUNNER to choose it, or it is the machine's host name.
+const claimsOnGitHub = {
+  createLabel: async (label: string) => {
+    await must("gh", [
+      "label",
+      "create",
+      label,
+      "--force",
+      "--color",
+      "fbca04",
+      "--description",
+      "A Sandcastle run is building this issue or landing its pull request",
+    ]);
+  },
+  addLabel: async (issue: string, label: string) => {
+    await must("gh", ["issue", "edit", issue, "--add-label", label]);
+  },
+  removeLabel: async (issue: string, label: string) => {
+    await host("gh", ["issue", "edit", issue, "--remove-label", label]);
+  },
+  claimEvents: async (issue: string): Promise<ClaimEvent[]> => {
+    const lines = await must("gh", [
+      "api",
+      "--paginate",
+      `repos/{owner}/{repo}/issues/${issue}/events`,
+      "--jq",
+      `.[] | select(.event == "labeled" or .event == "unlabeled") | select(.label.name | startswith("${CLAIM_PREFIX}")) | {event, label: .label.name} | @json`,
+    ]);
+    return lines
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as ClaimEvent);
+  },
+  issuesWith: async (label: string): Promise<string[]> => {
+    const listed = await must("gh", [
+      "issue",
+      "list",
+      "--state",
+      "open",
+      "--label",
+      label,
+      "--limit",
+      "1000",
+      "--json",
+      "number",
+      "--jq",
+      ".[].number",
+    ]);
+    return listed.split("\n").filter((line) => line.trim() !== "");
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -579,6 +635,11 @@ const github: GitHub = {
 // knows its base branch.
 let lastWord = async () => {};
 takeRunLock(RUN_LOCK, () => lastWord());
+const claim = claims({
+  runner: runnerName(process.env.SANDCASTLE_RUNNER, hostname()),
+  github: claimsOnGitHub,
+  pause: (ms) => sleep(ms),
+});
 keepRunLog(RUN_LOG, new Date());
 // How each ticket's sandbox is set up (sandboxes.mts).
 const { sandbox, installHooks, copyToWorktree } = setUpSandboxes();
@@ -618,6 +679,15 @@ const syncBase = async () => {
   if (installed) console.log(installed);
 };
 
+// Labels this run left on issues when it was last stopped are taken off:
+// nothing is being built by it yet.
+{
+  const left = await claim.start();
+  console.log(
+    `Claiming issues as ${claim.label}${left.length > 0 ? `; took it off ${left.map((id) => `#${id}`).join(", ")}, left from an earlier run` : ""}.`,
+  );
+}
+
 const { parentOf, land, deliver } = landing({
   base,
   branchPrefix: BRANCH_PREFIX,
@@ -626,6 +696,7 @@ const { parentOf, land, deliver } = landing({
   maxUpdateAttempts: MAX_UPDATE_ATTEMPTS,
   fixCheck,
   maxCheckRounds: MAX_REVIEW_ROUNDS,
+  claim,
 });
 
 // Phase 3 and 4: build the planned issues side by side, then deliver them.
@@ -649,17 +720,20 @@ const work = async (issues: Issue[]) => {
     issues.map((issue, i) => build(issue, parents[i]!)),
   );
 
-  // Deliver one at a time, so each merge sees the ones before it.
+  // Deliver one at a time, so each merge sees the ones before it. The claim
+  // on an issue is held until it is merged or waits for a person.
   for (const [i, outcome] of settled.entries()) {
     const issue = issues[i]!;
-    if (outcome.status === "rejected") {
-      console.error(`  ✗ ${issue.id} (${issue.branch}) failed: ${outcome.reason}`);
-      continue;
-    }
     try {
+      if (outcome.status === "rejected") {
+        console.error(`  ✗ ${issue.id} (${issue.branch}) failed: ${outcome.reason}`);
+        continue;
+      }
       await deliver(outcome.value);
     } catch (error) {
       console.error(`  ✗ ${issue.id} could not be delivered: ${String(error)}`);
+    } finally {
+      await claim.release(issue.id);
     }
   }
 };
@@ -707,7 +781,13 @@ const report = async () => {
   if (restart) lines.push(restart);
   console.log(`\n${lines.join("\n")}\n`);
 };
-lastWord = report;
+lastWord = async () => {
+  try {
+    await claim.releaseAll();
+  } finally {
+    await report();
+  }
+};
 
 // Runs until it is stopped (Ctrl+C), which prints the summary and releases
 // the run lock.
@@ -748,15 +828,35 @@ await keepGoing({
       branchPrefix: BRANCH_PREFIX,
     });
     const again = new Set(issues.filter((issue) => issue.secondTry).map((issue) => issue.id));
+    // Each issue is claimed before it is built; one another run holds is
+    // left to it.
+    const claimed: Issue[] = [];
+    const elsewhere: LeftOut[] = [];
+    let at = 0;
+    try {
+      for (; at < issues.length && claimed.length < MAX_PARALLEL_TICKETS; at++) {
+        const issue = issues[at]!;
+        const taken = await claim.take(issue.id);
+        if (taken.ok) claimed.push(issue);
+        else elsewhere.push({ id: issue.id, title: issue.title, reason: `being built by the run on ${taken.by}.` });
+      }
+    } catch (error) {
+      // Nothing is built this cycle, so nothing claimed is kept.
+      for (const issue of claimed) await claim.release(issue.id);
+      throw error;
+    }
+    const later = issues.slice(at);
     left = [
       ...blocked.filter((issue) => !again.has(issue.id)),
-      ...issues.slice(MAX_PARALLEL_TICKETS).map((issue) => ({
+      ...elsewhere,
+      ...later.map((issue) => ({
         id: issue.id,
         title: issue.title,
         reason: `unblocked; waits for one of the ${MAX_PARALLEL_TICKETS} tickets of this cycle to finish.`,
       })),
     ];
-    return issues;
+    for (const issue of elsewhere) console.log(`  ${issue.id}: ${issue.reason}`);
+    return [...claimed, ...later];
   },
   work,
   pause: (ms) => sleep(ms),

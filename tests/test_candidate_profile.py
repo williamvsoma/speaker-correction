@@ -93,7 +93,7 @@ def test_the_tcn_reaches_the_context_its_settings_give():
     profile = profile_candidate(tcn, sample_rate=48_000, frames=256, repeats=1)
     assert profile.configured_context == profile.effective_context == 2 + 4 + 8
     assert profile.parameters == 4 * 2 * 3 + 4 * 4 * 3 + 4 * 4 * 3 + 4
-    assert profile.architecture == "tcn channels=4 layers=3 kernel=3"
+    assert profile.architecture == "tcn channels=4 context=14 kernels=3,3,3 dilations=1,2,4"
     assert torch.all(tcn.output.weight == 0)
     with torch.no_grad():  # the context is measured even with the gradient off
         quiet = profile_candidate(tcn, sample_rate=48_000, frames=256, repeats=1)

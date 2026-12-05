@@ -91,6 +91,10 @@ A simulation of the speakers and room. Given the signal sent to the DAC, it pred
 
 Temporal convolutional network: a stack of 1-D convolution layers with nonlinear activations between them. Dilated kernels let a few layers cover thousands of samples.
 
+## Receptive field
+
+How many input samples one output sample of a network depends on: the present sample and its context, the past samples it can see. A [TCN](#tcn)'s is set by its kernels and dilations. Each candidate's is measured on its run's workload, noise as long as the run's input at its sample rate on a copy with random weights, and recorded with its compute (D-13). A context longer than the input then reaches the input's length less one.
+
 ## GRU
 
 Gated recurrent unit: a recurrent network that carries a small state vector from sample to sample.

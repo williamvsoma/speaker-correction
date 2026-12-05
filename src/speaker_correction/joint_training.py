@@ -48,8 +48,11 @@ Nothing here plays or records.
 """
 
 import copy
+import dataclasses
 import math
-from collections.abc import Mapping
+import statistics
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -74,6 +77,7 @@ from speaker_correction.loss import (
 from speaker_correction.simulation import PATHS, LinearFilters, apply_linear
 
 if TYPE_CHECKING:
+    from speaker_correction.candidate_profile import CandidateProfile
     from speaker_correction.cross_feed_cap import CrossFeedCap
     from speaker_correction.shared_target import Target
 
@@ -147,28 +151,58 @@ class Residual(torch.nn.Module):
 
 
 class TCNResidual(Residual):
-    """A small TCN: causal dilated convolutions with `tanh` between them, the
-    dilation doubling each layer, then a 1x1 output layer. Its first layer
-    takes two channels, the drive and its power history. No layer has a bias,
-    so silence gets no correction. Its correction is zero when the output
-    layer is."""
+    """A TCN: causal dilated convolutions with `tanh` between them, then a 1x1
+    output layer. Its first layer takes two channels, the drive and its power
+    history. No layer has a bias, so silence gets no correction. Its
+    correction is zero when the output layer is.
 
-    def __init__(self, channels: int = 8, layers: int = 3, kernel: int = 3):
+    Given `context_samples`, its layers are planned to reach exactly that many
+    past samples (`tcn_layers`): kernel `kernel`, the dilation doubling each
+    layer from 1 while the context allows, and a last layer of kernel 2 for
+    what remains. Otherwise it has `layers` layers of kernel `kernel`, the
+    dilation doubling from 1. `layers` (as `(kernel, dilation)` pairs) and
+    `context` say which it got."""
+
+    def __init__(
+        self,
+        channels: int = 8,
+        layers: int | None = None,
+        kernel: int = 3,
+        context_samples: int | None = None,
+    ):
         super().__init__()
-        for name, value in (("channels", channels), ("layers", layers), ("kernel", kernel)):
-            if not (isinstance(value, int) and value >= 1):
+        for name, value in (("channels", channels), ("kernel", kernel)):
+            if not _whole(value, 1):
                 raise ValueError(f"the TCN's {name} must be a whole number from 1, not {value}")
-        self.architecture = f"tcn channels={channels} layers={layers} kernel={kernel}"
-        self.paddings = [(kernel - 1) * 2**layer for layer in range(layers)]
+        if context_samples is not None:
+            if layers is not None:
+                raise ValueError(
+                    "give the TCN its context_samples or its layers, not both: "
+                    "the context sets the layers"
+                )
+            plan = tcn_layers(context_samples, kernel)
+        else:
+            if layers is None:
+                layers = 3
+            if not _whole(layers, 1):
+                raise ValueError(f"the TCN's layers must be a whole number from 1, not {layers}")
+            plan = tuple((kernel, 2**layer) for layer in range(layers))
+        self.layers = plan
+        self.paddings = [(k - 1) * d for k, d in plan]
+        self.architecture = (
+            f"tcn channels={channels} context={self.context} "
+            f"kernels={','.join(str(k) for k, _ in plan)} "
+            f"dilations={','.join(str(d) for _, d in plan)}"
+        )
         self.hidden = torch.nn.ModuleList(
             torch.nn.Conv1d(
                 2 if layer == 0 else channels,
                 channels,
-                kernel,
-                dilation=2**layer,
+                k,
+                dilation=d,
                 bias=False,
             )
-            for layer in range(layers)
+            for layer, (k, d) in enumerate(plan)
         )
         self.output = torch.nn.Conv1d(channels, 1, 1, bias=False)
         self.zero_correction_()
@@ -189,6 +223,35 @@ class TCNResidual(Residual):
             self.output.weight.zero_()
 
 
+def tcn_layers(context_samples: int, kernel: int = 3) -> tuple[tuple[int, int], ...]:
+    """The `(kernel, dilation)` of each layer of a TCN that sees exactly
+    `context_samples` past samples: layers of `kernel` with the dilation
+    doubling from 1 for as long as their reach, `(kernel - 1) x dilation`
+    each, fits within the context, then one layer of kernel 2 dilated by
+    what remains. A context of 0 is one layer of kernel 1."""
+    if not _whole(context_samples, 0):
+        raise ValueError(
+            f"the context must be a whole number of samples from 0, not {context_samples!r}"
+        )
+    if not _whole(kernel, 2):
+        raise ValueError(f"a TCN planned from its context needs a kernel from 2, not {kernel!r}")
+    if context_samples == 0:
+        return ((1, 1),)
+    plan = []
+    reach, dilation = 0, 1
+    while reach + (kernel - 1) * dilation <= context_samples:
+        plan.append((kernel, dilation))
+        reach += (kernel - 1) * dilation
+        dilation *= 2
+    if reach < context_samples:
+        plan.append((2, context_samples - reach))
+    return tuple(plan)
+
+
+def _whole(value: Any, least: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+
 class PolynomialResidual(Residual):
     """The simple polynomial stage of P-32: each speaker's correction is
     `a2·u² + a3·u³ + …` of its own drive, up to `order`, with no memory; it
@@ -196,8 +259,12 @@ class PolynomialResidual(Residual):
 
     context = 0
 
-    def __init__(self, order: int = 3):
+    def __init__(self, order: int = 3, context_samples: int = 0):
         super().__init__()
+        if context_samples != 0 or isinstance(context_samples, bool):
+            raise ValueError(
+                f"the polynomial has no memory: its context is 0 samples, not {context_samples!r}"
+            )
         if not (isinstance(order, int) and order >= 2):
             raise ValueError(f"the polynomial's order must be a whole number from 2, not {order}")
         self.architecture = f"polynomial order={order}"
@@ -222,15 +289,38 @@ RESIDUALS: dict[str, type[Residual]] = {
 a transformer, a physical driver model, D-13) is a `Residual` added here."""
 
 
-def build_residual(kind: str = "tcn", *, seed: int = 0, **options: Any) -> Residual:
-    """A new residual candidate of `kind` (`RESIDUALS`), its weights drawn from
-    `seed` and in float64, with `options` passed to its constructor. It starts
-    with a zero correction (P-05); `initialize_corrector` makes sure of it."""
-    if kind not in RESIDUALS:
-        raise ValueError(f"no residual candidate {kind!r}; the candidates are {sorted(RESIDUALS)}")
+def build_residual(
+    model: str = "tcn",
+    *,
+    seed: int = 0,
+    context_samples: int | None = None,
+    model_options: Mapping[str, Any] | None = None,
+    **options: Any,
+) -> Residual:
+    """A new residual candidate of kind `model` (`RESIDUALS`), its weights
+    drawn from `seed` and in float64. `context_samples` is how many past
+    samples, besides the present one, its correction is to see (the TCN plans
+    its layers for it; the polynomial's is 0). `model_options` (and any
+    further keyword `options`) go to its constructor, such as the TCN's
+    `channels` and `kernel`. It starts with a zero correction (P-05);
+    `initialize_corrector` makes sure of it."""
+    if model not in RESIDUALS:
+        raise ValueError(f"no residual candidate {model!r}; the candidates are {sorted(RESIDUALS)}")
+    if model_options is None:
+        model_options = {}
+    if not isinstance(model_options, Mapping):
+        raise ValueError(
+            f"model_options must map option names to values, not {type(model_options).__name__}"
+        )
+    twice = sorted(set(model_options) & set(options))
+    if twice:
+        raise ValueError(f"the options {twice} are given twice: in model_options and by keyword")
+    settings = {**model_options, **options}
+    if context_samples is not None:
+        settings["context_samples"] = context_samples
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
-        residual = RESIDUALS[kind](**options)
+        residual = RESIDUALS[model](**settings)
     return residual.double()
 
 
@@ -465,11 +555,18 @@ class TrainingRun:
     starting one is unchanged), the training `losses` (the first before any
     update, then one after each) and, with a cross-feed cap, the
     `cross_feed_excess` of the linear filters after each update's projection
-    (at most 0: within the cap)."""
+    (at most 0: within the cap), and the trained residual's `profile`
+    (`candidate_profile.CandidateProfile`, D-13) on the run's workload: its
+    effective context measured on noise as long as the run's input, at the
+    corrector's sample rate, on a copy with random weights (the training input
+    itself is not read, so a context longer than the input reaches
+    `frames - 1`), and the compute measured during the run. The profile is a
+    record; nothing is refused on it."""
 
     corrector: Corrector
     losses: tuple[float, ...]
     cross_feed_excess: tuple[float, ...]
+    profile: "CandidateProfile"
 
 
 def train_corrector(
@@ -486,6 +583,8 @@ def train_corrector(
     gain_learning_rate: float = 1e-3,
     cross_feed_cap: "CrossFeedCap | None" = None,
     cross_feed_tolerance: float = CROSS_FEED_TOLERANCE,
+    profile_repeats: int | None = None,
+    clock: Callable[[], float] = time.perf_counter,
 ) -> TrainingRun:
     """Train a copy of `corrector`, its linear filters, speaker gains and
     residual together (D-04), for `steps` updates through the frozen `forward_model` on the
@@ -509,9 +608,19 @@ def train_corrector(
     projection brings the cross paths back within it, the direct paths
     untouched, before the next update reads them.
 
+    The run is profiled on its own workload (`candidate_profile`, D-13): each
+    update is timed by `clock` and the median kept as
+    `seconds_per_training_step`, and the trained residual is profiled on the
+    training input's length at the corrector's sample rate, with
+    `profile_repeats` timed passes (`PROFILE_REPEATS` unless given). Compute
+    is recorded, not checked: no run is refused or cut short for it.
+
     Training scores only the training input; validation and the locked test
     are scored by their own entry points (D-31).
     """
+    # Imported here: candidate_profile imports this module.
+    from speaker_correction.candidate_profile import PROFILE_REPEATS, profile_candidate
+
     if not isinstance(corrector, Corrector):
         raise ValueError("give a Corrector from initialize_corrector")
     if not (isinstance(steps, int) and steps >= 0):
@@ -551,6 +660,7 @@ def train_corrector(
 
     losses: list[float] = []
     excesses: list[float] = []
+    step_seconds: list[float] = []
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
         optimiser = torch.optim.Adam(
@@ -561,6 +671,7 @@ def train_corrector(
             ]
         )
         for _ in range(steps):
+            started = clock()
             optimiser.zero_grad()
             value = loss()
             losses.append(float(value.detach()))
@@ -568,9 +679,26 @@ def train_corrector(
             optimiser.step()
             if cross_feed_cap is not None:
                 excesses.append(_project(trained, cross_feed_cap, cross_feed_tolerance))
+            step_seconds.append(clock() - started)
         with torch.no_grad():
             losses.append(float(loss()))
-    return TrainingRun(corrector=trained, losses=tuple(losses), cross_feed_excess=tuple(excesses))
+    profile = profile_candidate(
+        trained.residual,
+        sample_rate=int(trained.sample_rate),
+        frames=x.shape[1],
+        repeats=PROFILE_REPEATS if profile_repeats is None else profile_repeats,
+        clock=clock,
+    )
+    profile = dataclasses.replace(
+        profile,
+        seconds_per_training_step=statistics.median(step_seconds) if step_seconds else None,
+    )
+    return TrainingRun(
+        corrector=trained,
+        losses=tuple(losses),
+        cross_feed_excess=tuple(excesses),
+        profile=profile,
+    )
 
 
 def _training_positions(

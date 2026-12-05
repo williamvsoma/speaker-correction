@@ -1,0 +1,90 @@
+# The known-distortion run (P-09, P-03, P-05, P-32): Route A's small-network
+# positive control on simulated speakers with planted distortion.
+#
+# This is also the representative GPU workload (ADR 0004): 48 kHz (D-23),
+# filters of 577 taps (2 ms of lookahead, 10 ms of lookback), room responses
+# of 2,400 taps (50 ms), a TCN seeing 64 past samples, five training
+# positions, and 2,000 updates on one batch: the whole joined training input
+# (about 840,000 frames of stereo) at every training position. The runner
+# records its peak GPU memory beside the `workload` the result reports (#112).
+# The tiny CPU fixture is in tests/test_known_distortion_experiment.py, apart.
+
+seed = 1
+sample_rate = 48000
+# The objective's error weighting: "none" (the sample MSE) or "erb".
+weighting = "none"
+
+[volume]
+seed = 7
+length_s = 0.05
+reflections = 12
+
+# Training positions spread over the 30 cm cube, T0 off centre so the
+# speakers arrive apart there and alignment has work to do. Validation and
+# locked test positions sit between them, never trained at (D-31, Q-04).
+[positions]
+long = ["T0"]
+reference = "T0"
+
+[positions.training]
+T0 = [0.1, 0.05, 0.0]
+T1 = [0.15, 0.15, 0.15]
+T2 = [-0.15, -0.15, 0.15]
+T3 = [0.15, -0.15, -0.15]
+T4 = [-0.15, 0.15, -0.15]
+
+[positions.validation]
+H1 = [0.075, 0.075, 0.0]
+H2 = [-0.075, 0.0, -0.075]
+
+[positions.locked_test]
+L1 = [0.0, -0.075, 0.075]
+L2 = [-0.05, 0.1, 0.05]
+
+# The planted distortion: u + a2 u^2 + a3 u^3 on the left, u + a2 u^2 on the
+# right (`simulation.SpeakerDistortion`), and the speakers' bass roll-off.
+[speakers]
+distortion_left = [0.3, 0.15]
+distortion_right = [-0.2]
+bass_rolloff_hz = 45.0
+
+[takes]
+levels = { "L-26" = 0.05, "L-14" = 0.2 }
+long_samples = 48000
+short_samples = 12000
+
+# Fresh excerpts, drawn after training, at every modelled position and level:
+# predicted against true improvement.
+[fresh]
+seed = 11
+excerpts = 4
+samples = 12000
+
+# The room responses reach the whole simulated response (length_s).
+[forward_model]
+room_taps = 2400
+driver_order = 3
+iterations = 30
+
+[corrector]
+lookahead_ms = 2.0
+lookback_ms = 10.0
+linear_regularization = 1e-6
+effort_lambda = 0.01
+context_samples = 64
+channels = 16
+residual_seed = 0
+
+[training]
+steps = 2000
+linear_learning_rate = 1e-5
+residual_learning_rate = 1e-3
+gain_learning_rate = 1e-3
+
+# The linear-only baseline's search (P-32), every setting under the joint
+# corrector's lookahead (the delay limit) and effort penalty.
+[linear_baseline]
+lookbacks_ms = [5.0, 10.0]
+smoothings = [0.0, 1e-3]
+steps = 200
+learning_rate = 1e-3

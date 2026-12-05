@@ -34,7 +34,7 @@ from speaker_correction.playback_grid import (
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS, cold_state
 from speaker_correction.sweep_markers import FOUND, MarkerMatch, MicMarkers, TakeMarkers
 from speaker_correction.sweep_stimulus import sweep_stimulus
-from speaker_correction.takes import MicInput, load_take, write_take
+from speaker_correction.takes import Drive, MicInput, load_take, write_take
 
 RATE = 48000
 FULL_SCALE = 2**23
@@ -347,4 +347,76 @@ def test_a_caller_origin_is_refused_for_a_umik_when_no_input_names_its_clock(tmp
     with pytest.raises(ValueError, match="own clock"):
         prepare_playback_grid_take(
             "long0001", playback_starts_at=8123, manifest=manifest, data_folder=data
+        )
+
+
+def umik_on_its_clock(plan):
+    return MicInput(
+        MEASUREMENT,
+        "UMIK-1",
+        umik_recording(plan),
+        RATE,
+        {"start_frame": 0},
+        settings={"clock": UMIK_1},
+    )
+
+
+def test_a_caller_origin_is_refused_for_a_umik_that_is_the_only_input(tmp_path, plan):
+    # D-19: the UMIK-1 is always on its own clock, even when no input records
+    # where playback began.
+    manifest, data = write(tmp_path, [umik_on_its_clock(plan)])
+    with pytest.raises(ValueError, match="own clock"):
+        prepare_playback_grid_take(
+            "long0001", playback_starts_at=10, manifest=manifest, data_folder=data
+        )
+
+
+def test_a_caller_origin_is_refused_for_a_umik_when_no_input_records_the_origin(tmp_path, plan):
+    timing = MicInput(
+        TIMING,
+        "PreSonus M7",
+        np.zeros(1000, np.int32),
+        RATE,
+        {"start_frame": 0},
+        settings={"clock": AUDIOBOX},
+    )
+    manifest, data = write(tmp_path, [umik_on_its_clock(plan), timing])
+    with pytest.raises(ValueError, match="own clock"):
+        prepare_playback_grid_take(
+            "long0001", playback_starts_at=10, manifest=manifest, data_folder=data
+        )
+
+
+def test_a_caller_origin_is_refused_for_an_input_off_the_drive_clock(tmp_path):
+    # The drive names the playback clock; an input on another clock is on its own.
+    xlr = MicInput(
+        MEASUREMENT,
+        "XLR measurement mic",
+        np.arange(-50, 50, dtype=np.int32),
+        RATE,
+        {"start_frame": 0},
+        settings={"clock": "another interface"},
+    )
+    drive = Drive(
+        samples=np.zeros((100, 2), np.int32),
+        sample_rate=RATE,
+        routing={"left": 0, "right": 1},
+        playback={"clock": AUDIOBOX, "start_frame": 0, "end_frame": 100},
+    )
+    manifest, data = tmp_path / "takes.toml", tmp_path / "data"
+    write_take(
+        "xlr0003",
+        position="T0",
+        level="listening",
+        day="2026-12-05",
+        stimulus="generated tones seed 140",
+        portion="training",
+        inputs=[xlr],
+        drive=drive,
+        manifest=manifest,
+        data_folder=data,
+    )
+    with pytest.raises(ValueError, match="own clock"):
+        prepare_playback_grid_take(
+            "xlr0003", playback_starts_at=50, manifest=manifest, data_folder=data
         )

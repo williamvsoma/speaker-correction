@@ -36,7 +36,7 @@ from scipy.special import i0
 
 from speaker_correction.audio_device import MEASUREMENT, UMIK_1
 from speaker_correction.playback_clock import ClockFit
-from speaker_correction.takes import DATA_FOLDER, MANIFEST_PATH, MicInput, load_take
+from speaker_correction.takes import DATA_FOLDER, MANIFEST_PATH, MicInput, Take, load_take
 
 SAMPLE_RATE = 48000
 """Every take is recorded at 48 kHz (D-23)."""
@@ -114,9 +114,9 @@ def prepare_playback_grid_take(
     by `clock`, the take's fitted map. An input on the playback clock is given as
     it is, at its capture origin: `playback_starts_at`, from its timing or from the
     caller, the index of its sample where playback began. The caller's origin is
-    taken only for an input on the playback clock: one whose `clock` setting is
-    that of the input that records `playback_starts_at`, and never the UMIK-1 of a
-    take that names no input's clock.
+    taken only for an input on the playback clock: never the UMIK-1 (D-19), and for
+    an input that names its `clock`, only the clock the take's drive played on or,
+    without a drive, that of an input that records `playback_starts_at`.
 
     ValueError for an input not at 48 kHz or not one channel, a clock for another
     take or rate, a clock for an input on the playback clock, an input on its own
@@ -156,7 +156,7 @@ def prepare_playback_grid_take(
                 "take's clock map"
             )
         if captured is None:
-            _refuse_origin_off_playback_clock(take.inputs, item, where)
+            _refuse_origin_off_playback_clock(take, item, where)
         if captured is not None and playback_starts_at is not None:
             if int(playback_starts_at) != captured:
                 raise ValueError(
@@ -170,24 +170,28 @@ def prepare_playback_grid_take(
     return _grid_take(take_id, item, values, origin, valid, samples.dtype, clock)
 
 
-def _refuse_origin_off_playback_clock(inputs, item: MicInput, where: str) -> None:
+def _refuse_origin_off_playback_clock(take: Take, item: MicInput, where: str) -> None:
     """ValueError when a caller's origin is for an input not on the playback clock.
 
-    A captured take names each input's clock in its settings; the playback clock
-    is the clock of an input whose timing records where playback began. An input
-    whose clock is named and is not that one is on its own clock. A take that
-    names no input's clock can still tell the UMIK-1, which always is (D-19)."""
+    The UMIK-1 is always on its own clock (D-19). Otherwise a captured take names
+    each input's clock in its settings, and the playback clock is the one its
+    drive played on (`drive.playback["clock"]`) or, for a take without a drive,
+    the clock of an input whose timing records where playback began. An input
+    whose clock is named and is not that one is on its own clock."""
     own = item.settings.get("clock")
-    if own is not None:
-        playback = {
-            other.settings["clock"]
-            for other in inputs
-            if other.timing.get("playback_starts_at") is not None
-            and other.settings.get("clock") is not None
-        }
+    off = item.mic == UMIK_1 or own == UMIK_1
+    if not off and own is not None:
+        driven = None if take.drive is None else take.drive.playback.get("clock")
+        if driven is not None:
+            playback = {driven}
+        else:
+            playback = {
+                other.settings["clock"]
+                for other in take.inputs
+                if other.timing.get("playback_starts_at") is not None
+                and other.settings.get("clock") is not None
+            }
         off = bool(playback) and own not in playback
-    else:
-        off = item.mic == UMIK_1 and all(other.settings.get("clock") is None for other in inputs)
     if off:
         raise ValueError(
             f"{where} is on its own clock: it is placed by the clock map, not an origin"

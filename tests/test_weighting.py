@@ -136,8 +136,10 @@ def test_a_tiny_fit_and_its_held_out_score_accept_the_filter():
     fitting = generate_input(seed=1, frames=4_000)
     held_out = generate_input(seed=2, frames=4_000)
 
-    weighted = fit_linear(room, fitting, lookback_ms=127 / 48, lookahead=128, weighting=weighting)
-    flat = fit_linear(room, fitting, lookback_ms=127 / 48, lookahead=128, weighting="none")
+    weighted = fit_linear(
+        room, fitting, lookback_ms=127 / 48, lookahead_ms=128 / 48, weighting=weighting
+    )
+    flat = fit_linear(room, fitting, lookback_ms=127 / 48, lookahead_ms=128 / 48, weighting="none")
 
     weighted_score = held_out_error(room, weighted, held_out, weighting=weighting)
     uncorrected = held_out_error(room, no_correction(128), held_out, weighting=weighting)

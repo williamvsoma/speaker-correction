@@ -328,8 +328,9 @@ def test_each_take_carries_position_kind_level_and_source_group():
             assert take.source is None
         else:
             assert take.kind == "pop"
-            assert take.source == ("pop-validation" if take.position in ("H1", "O1")
-                                   else "pop-training")
+            assert take.source == (
+                "pop-validation" if take.position in ("H1", "O1") else "pop-training"
+            )
         assert take.excerpt
 
 
@@ -372,7 +373,7 @@ def test_the_validation_and_outside_points_are_scored_without_fitting_to_either(
         volume,
         fitting.x,
         lookback_ms=11 / 8,
-        lookahead=4,
+        lookahead_ms=4 / 48,
         sample_rate_hz=SAMPLE_RATE,
         linear_regularization=1e-3,
         positions=fitted,
@@ -385,7 +386,7 @@ def test_the_validation_and_outside_points_are_scored_without_fitting_to_either(
         volume,
         fitting.x,
         lookback_ms=11 / 8,
-        lookahead=4,
+        lookahead_ms=4 / 48,
         sample_rate_hz=SAMPLE_RATE,
         linear_regularization=1e-3,
     )

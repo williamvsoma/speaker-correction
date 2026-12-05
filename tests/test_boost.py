@@ -185,7 +185,7 @@ def _fit(volume, effort_lambda: float) -> LinearFilters:
         volume,
         generate_stereo_input(seed=1, frames=20_000),
         lookback_ms=200.0,
-        lookahead=200,
+        lookahead_ms=200 * 1000 / FIXTURE_RATE,
         sample_rate_hz=FIXTURE_RATE,
         effort_lambda=effort_lambda,
     )

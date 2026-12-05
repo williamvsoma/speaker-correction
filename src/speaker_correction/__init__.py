@@ -2,6 +2,7 @@
 
 import importlib.metadata
 
+from speaker_correction.alignment import align_speakers, estimate_arrival_times
 from speaker_correction.boost import BoostResponse, boost_response
 from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.linear_baseline import select_linear_baseline
@@ -30,10 +31,12 @@ __all__ = [
     "BoostResponse",
     "LinearFilters",
     "SpeakerDistortion",
+    "align_speakers",
     "apply_linear",
     "boost_response",
     "effort_penalty",
     "erb_weighting",
+    "estimate_arrival_times",
     "fit_forward_model",
     "fit_linear",
     "generate_listening_volume",

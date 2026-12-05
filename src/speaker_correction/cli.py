@@ -13,6 +13,9 @@ speaker-correction experiment release-quiet --session <id>
 speaker-correction jobs run-one <name> --device <device>
     The job runner: run the pending experiment <name> with the command above
     and commit its result (ADR 0004, docs/agents/job-runner.md).
+
+speaker-correction simulate
+    Fit a linear corrector to a simulated room and print its held-out error.
 """
 
 import argparse
@@ -23,9 +26,25 @@ from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
 from speaker_correction.jobs import JobFailed, checkout_root, run_one
 from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
+from speaker_correction.simulation import (
+    SAMPLE_RATE,
+    fit_linear,
+    generate_input,
+    held_out_error,
+    simulate_room,
+)
 
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
+
+
+def simulate(seed: int, seconds: float, sample_rate: int) -> float:
+    """Fit a linear corrector to a simulated room on one generated input and return
+    its error on another (ADR 0001, P-09)."""
+    room = simulate_room(seed=seed, sample_rate=sample_rate)
+    frames = round(seconds * sample_rate)
+    corrector = fit_linear(room, generate_input(seed=seed + 1, frames=frames))
+    return held_out_error(room, corrector, generate_input(seed=seed + 2, frames=frames))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -56,7 +75,30 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("name")
     run.add_argument("--device", required=True, choices=DEVICES, help="cpu, cuda or mps")
 
+    simulate_parser = commands.add_parser(
+        "simulate",
+        help="fit a linear corrector to a simulated room and print its held-out error",
+    )
+    simulate_parser.add_argument("--seed", type=int, default=0, help="the room's seed")
+    simulate_parser.add_argument(
+        "--seconds", type=float, default=2.0, help="length of the fitting and held-out inputs"
+    )
+    simulate_parser.add_argument("--sample-rate", type=int, default=SAMPLE_RATE)
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "simulate":
+        if not 0 < arguments.seconds < float("inf"):
+            simulate_parser.error(f"--seconds must be positive and finite, not {arguments.seconds}")
+        if arguments.sample_rate <= 0:
+            simulate_parser.error(f"--sample-rate must be positive, not {arguments.sample_rate}")
+        try:
+            error = simulate(arguments.seed, arguments.seconds, arguments.sample_rate)
+        except ValueError as problem:
+            simulate_parser.error(str(problem))
+        print(f"held_out_mse {error:.6e}")
+        return 0
+
     quiet_command = arguments.command == "experiment" and arguments.name in (
         RESERVE_QUIET,
         RELEASE_QUIET,

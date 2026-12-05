@@ -2,9 +2,11 @@
 
 import importlib.metadata
 
+from speaker_correction.accepted_stretches import load_accepted_stretches
 from speaker_correction.alignment import align_speakers, estimate_arrival_times
 from speaker_correction.boost import BoostResponse, boost_response
 from speaker_correction.cross_feed_constraint import constrain_cross_feed
+from speaker_correction.drift_check import predict_neighbour_sweeps
 from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.linear_baseline import (
     fit_linear_baseline,
@@ -42,6 +44,7 @@ from speaker_correction.simulation import (
     simulate_room,
     simulated_distortion,
 )
+from speaker_correction.sweep_spacing import check_long_take_neighbours, check_sweep_spacing
 from speaker_correction.timing_tolerances import timing_tolerances
 from speaker_correction.umik_calibration import read_umik_90_calibration
 from speaker_correction.umik_phase import estimate_umik_phase
@@ -56,7 +59,9 @@ __all__ = [
     "align_speakers",
     "apply_linear",
     "boost_response",
+    "check_long_take_neighbours",
     "check_processed_output",
+    "check_sweep_spacing",
     "constrain_cross_feed",
     "effort_penalty",
     "erb_weighting",
@@ -74,7 +79,9 @@ __all__ = [
     "held_out_error",
     "held_out_error_by_position",
     "iso226_weighting",
+    "load_accepted_stretches",
     "predict_mics",
+    "predict_neighbour_sweeps",
     "read_umik_90_calibration",
     "score_predictions",
     "score_simulated_corrector",

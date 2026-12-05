@@ -1,0 +1,73 @@
+{
+  "about": "Reference for the Rust linear filters (ADR 0002): the Python system's apply_linear output for this input. Not for playback.",
+  "fixture": "left_to_right",
+  "fixture_note": "left_to_right alone on left-only input: its response must reach the right output and nothing the left",
+  "regenerate": "uv run speaker-correction runtime-reference",
+  "generator": "speaker_correction.runtime_reference",
+  "sample_format": "float32 little-endian",
+  "full_scale": 1.0,
+  "layout": "interleaved frames",
+  "channels": [
+    "left",
+    "right"
+  ],
+  "sample_rate": 48000,
+  "frames": 2112,
+  "input": "input.f32",
+  "expected": "expected.f32",
+  "alignment": [
+    0,
+    0
+  ],
+  "alignment_note": "output frame n answers to input frame n; the lookahead is the filter's own and does not shift the files",
+  "lookahead": 8,
+  "paths": {
+    "left_to_left": {
+      "file": "left_to_left.f32",
+      "input": "left",
+      "speaker": "left",
+      "taps": 48,
+      "active": false
+    },
+    "right_to_right": {
+      "file": "right_to_right.f32",
+      "input": "right",
+      "speaker": "right",
+      "taps": 48,
+      "active": false
+    },
+    "left_to_right": {
+      "file": "left_to_right.f32",
+      "input": "left",
+      "speaker": "right",
+      "taps": 48,
+      "active": true,
+      "seed": 335,
+      "peak_tap": 14,
+      "peak": -0.6
+    },
+    "right_to_left": {
+      "file": "right_to_left.f32",
+      "input": "right",
+      "speaker": "left",
+      "taps": 48,
+      "active": false
+    }
+  },
+  "impulse": {
+    "channel": "left",
+    "frame": 0,
+    "amplitude": 0.5
+  },
+  "seeded": {
+    "left": {
+      "start": 64,
+      "frames": 2048
+    },
+    "right": null,
+    "rms": 0.1,
+    "seed": 334
+  },
+  "tolerance": 1e-06,
+  "tolerance_note": "largest absolute difference allowed between a Rust output sample and the expected one"
+}

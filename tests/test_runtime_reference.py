@@ -1,8 +1,9 @@
-"""The reference files the Rust corrector is tested against (ADR 0002): a fixed
-generated stereo input, its four-path filter fixture with only left_to_left
-active, and the Python system's output for them, under runtime/reference/linear/.
-Nothing here plays: the pre-check is run on the files only to show they would
-pass it."""
+"""The reference files the Rust corrector is tested against (ADR 0002), under
+runtime/reference/linear/: a fixed generated stereo input, its four-path filter
+fixture with only left_to_left active and the Python system's output for them;
+the same for left_to_right alone on left-only input (left_to_right/); and both
+paths together on the stereo input (combined/). Nothing here plays: the
+pre-check is run on the files only to show they would pass it."""
 
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ from speaker_correction.runtime_reference import (
     COMMITTED,
     EXPECTED,
     FILES,
+    FIXTURES,
     IMPULSE_AMPLITUDE,
     TOLERANCE,
     read_reference,
@@ -29,29 +31,50 @@ ROOT = Path(__file__).resolve().parents[1]
 # tip a float32 rounding: the expected output may differ by that, no more.
 LAST_FLOAT32_BIT = {"rtol": 2**-23, "atol": 1e-12}
 
+SUBFOLDERS = [fixture.folder for fixture in FIXTURES.values() if fixture.folder]
+
+
+def test_the_fixtures_are_the_original_the_cross_path_and_the_combined():
+    assert {name: (f.folder, f.active, f.right_input) for name, f in FIXTURES.items()} == {
+        "left_to_left": ("", ("left_to_left",), True),
+        "left_to_right": ("left_to_right", ("left_to_right",), False),
+        "combined": ("combined", ("left_to_left", "left_to_right"), True),
+    }
+
 
 def test_the_committed_reference_is_what_the_generator_writes(tmp_path):
     write_reference(tmp_path)
 
     assert COMMITTED == ROOT / "runtime" / "reference" / "linear"
     stale = "is stale: regenerate it with `uv run speaker-correction runtime-reference`"
-    for name in FILES:
-        if name == EXPECTED:
-            continue
-        assert (COMMITTED / name).read_bytes() == (tmp_path / name).read_bytes(), (
-            f"runtime/reference/linear/{name} {stale}"
-        )
-    committed, fresh = read_reference(COMMITTED).expected, read_reference(tmp_path).expected
-    numpy.testing.assert_allclose(
-        committed, fresh, **LAST_FLOAT32_BIT, err_msg=f"{EXPECTED} {stale}"
+    for fixture in FIXTURES.values():
+        committed_folder, fresh_folder = COMMITTED / fixture.folder, tmp_path / fixture.folder
+        for name in FILES:
+            where = f"runtime/reference/linear/{Path(fixture.folder) / name}"
+            if name == EXPECTED:
+                numpy.testing.assert_allclose(
+                    read_reference(committed_folder).expected,
+                    read_reference(fresh_folder).expected,
+                    **LAST_FLOAT32_BIT,
+                    err_msg=f"{where} {stale}",
+                )
+            else:
+                assert (committed_folder / name).read_bytes() == (
+                    fresh_folder / name
+                ).read_bytes(), f"{where} {stale}"
+        if fixture.folder:
+            assert sorted(path.name for path in committed_folder.iterdir()) == sorted(FILES)
+    assert sorted(path.name for path in COMMITTED.iterdir()) == sorted(
+        [*FILES, "README.md", *SUBFOLDERS]
     )
-    assert sorted(path.name for path in COMMITTED.iterdir()) == sorted([*FILES, "README.md"])
 
 
 def test_the_command_writes_the_reference(tmp_path, capsys):
     assert main(["runtime-reference", "--output-dir", str(tmp_path)]) == 0
 
-    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(FILES)
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([*FILES, *SUBFOLDERS])
+    for folder in SUBFOLDERS:
+        assert sorted(path.name for path in (tmp_path / folder).iterdir()) == sorted(FILES)
     assert str(tmp_path) in capsys.readouterr().out
 
 
@@ -122,3 +145,95 @@ def test_a_reference_that_would_fail_the_pre_check_is_not_written(tmp_path, monk
     with pytest.raises(ValueError, match="pre-check"):
         runtime_reference.write_reference(tmp_path)
     assert not any(tmp_path.iterdir())
+
+
+def test_a_cross_path_too_loud_for_the_pre_check_stops_every_fixture_being_written(
+    tmp_path, monkeypatch
+):
+    import speaker_correction.runtime_reference as runtime_reference
+
+    peaks = dict(runtime_reference.PEAKS, left_to_right=(14, -4.0))
+    monkeypatch.setattr(runtime_reference, "PEAKS", peaks)
+
+    with pytest.raises(ValueError, match="left_to_right.*pre-check"):
+        runtime_reference.write_reference(tmp_path)
+    assert not any(tmp_path.iterdir())
+
+
+# The left-to-right cross path (#335): its own fixture with left-only input and
+# a filter of its own, and a combined fixture with every path supported so far.
+
+
+def test_the_left_to_right_fixture_holds_left_only_input_and_one_distinct_cross_path():
+    reference = read_reference(COMMITTED / "left_to_right")
+    original = read_reference(COMMITTED)
+
+    assert not numpy.any(reference.input[1]), "left-only input"
+    numpy.testing.assert_array_equal(reference.input[0], original.input[0])
+    for name in ("left_to_left", "right_to_right", "right_to_left"):
+        assert not numpy.any(reference.filters[name]), name
+    cross, direct = reference.filters["left_to_right"], original.filters["left_to_left"]
+    assert cross.size == direct.size
+    assert len(set(cross.tolist())) == cross.size, "distinct taps, so order shows"
+    assert not set(cross.tolist()) & set(direct.tolist()), "no tap shared with left_to_left"
+    assert numpy.argmax(numpy.abs(cross)) != numpy.argmax(numpy.abs(direct))
+    assert numpy.sign(cross[numpy.argmax(numpy.abs(cross))]) == -1
+
+
+def test_the_left_to_right_response_lands_on_the_right_output_only():
+    reference = read_reference(COMMITTED / "left_to_right")
+    taps = reference.filters["left_to_right"]
+
+    assert not numpy.any(reference.expected[0]), "nothing reaches the left output"
+    numpy.testing.assert_array_equal(
+        reference.expected[1, : taps.size], (IMPULSE_AMPLITUDE * taps).astype(numpy.float32)
+    )
+    assert numpy.all(numpy.abs(reference.expected[1, taps.size : reference.seeded_start]) < 1e-12)
+    assert numpy.any(reference.expected[1, reference.seeded_start :] != 0)
+
+
+def test_the_combined_fixture_runs_left_to_left_and_left_to_right_on_stereo_input():
+    reference = read_reference(COMMITTED / "combined")
+    original = read_reference(COMMITTED)
+    cross = read_reference(COMMITTED / "left_to_right")
+
+    numpy.testing.assert_array_equal(reference.input, original.input)
+    numpy.testing.assert_array_equal(
+        reference.filters["left_to_left"], original.filters["left_to_left"]
+    )
+    numpy.testing.assert_array_equal(
+        reference.filters["left_to_right"], cross.filters["left_to_right"]
+    )
+    for name in ("right_to_right", "right_to_left"):
+        assert not numpy.any(reference.filters[name]), name
+    assert numpy.any(reference.input[1] != 0), "the right input is not silent, so a leak would show"
+    for channel, name in ((0, "left_to_left"), (1, "left_to_right")):
+        taps = reference.filters[name]
+        numpy.testing.assert_array_equal(
+            reference.expected[channel, : taps.size],
+            (IMPULSE_AMPLITUDE * taps).astype(numpy.float32),
+        )
+    numpy.testing.assert_allclose(reference.expected[0], original.expected[0], **LAST_FLOAT32_BIT)
+    numpy.testing.assert_allclose(reference.expected[1], cross.expected[1], **LAST_FLOAT32_BIT)
+
+
+@pytest.mark.parametrize("fixture", FIXTURES)
+def test_every_fixture_is_apply_linear_and_would_pass_the_pre_check(fixture):
+    folder = COMMITTED / FIXTURES[fixture].folder
+    reference = read_reference(folder)
+    filters = LinearFilters(**reference.filters, lookahead=reference.lookahead)
+    metadata = json.loads((folder / "metadata.json").read_text())
+
+    numpy.testing.assert_allclose(
+        apply_linear(reference.input, filters).astype(numpy.float32),
+        reference.expected,
+        **LAST_FLOAT32_BIT,
+    )
+    assert metadata["fixture"] == fixture
+    assert metadata["tolerance"] == TOLERANCE
+    assert {name for name, path in metadata["paths"].items() if path["active"]} == {
+        name for name, taps in reference.filters.items() if numpy.any(taps)
+    }
+    for signal in (reference.input, reference.expected):
+        verdict = precheck(signal.T, reference.sample_rate)
+        assert verdict.plays, str(verdict)

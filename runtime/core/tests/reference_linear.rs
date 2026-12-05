@@ -1,19 +1,66 @@
-//! The Rust FIR filter against the Python system's output (ADR 0002): the
+//! The Rust stereo FIR against the Python system's output (ADR 0002): the
 //! reference files in `runtime/reference/linear/`, written by
-//! `uv run speaker-correction runtime-reference`. The input is stereo,
-//! interleaved left then right, 32-bit little-endian floats; only the
-//! left-to-left path is active. Every output sample must be within the stated
-//! tolerance of the expected one. Generated samples only: nothing plays.
+//! `uv run speaker-correction runtime-reference`. Each fixture holds a stereo
+//! input, interleaved left then right, 32-bit little-endian floats, the four
+//! paths' taps (D-14) and the expected drives:
+//!
+//! - the top folder: left_to_left alone, the right input noise;
+//! - `left_to_right/`: left_to_right alone, on left-only input, through a
+//!   filter of its own;
+//! - `combined/`: left_to_left and left_to_right together, on the stereo input.
+//!
+//! Every output sample of both channels must be within the stated tolerance of
+//! the expected one. Generated samples only: nothing plays.
 
-use speaker_correction_core::Fir;
+use speaker_correction_core::{LinearPaths, StereoFir};
 
-const INPUT: &[u8] = include_bytes!("../../reference/linear/input.f32");
-const EXPECTED: &[u8] = include_bytes!("../../reference/linear/expected.f32");
-const LEFT_TO_LEFT: &[u8] = include_bytes!("../../reference/linear/left_to_left.f32");
-const RIGHT_TO_RIGHT: &[u8] = include_bytes!("../../reference/linear/right_to_right.f32");
-const LEFT_TO_RIGHT: &[u8] = include_bytes!("../../reference/linear/left_to_right.f32");
-const RIGHT_TO_LEFT: &[u8] = include_bytes!("../../reference/linear/right_to_left.f32");
-const METADATA: &str = include_str!("../../reference/linear/metadata.json");
+/// One fixture folder's files.
+struct Fixture {
+    name: &'static str,
+    input: &'static [u8],
+    expected: &'static [u8],
+    left_to_left: &'static [u8],
+    right_to_right: &'static [u8],
+    left_to_right: &'static [u8],
+    right_to_left: &'static [u8],
+    metadata: &'static str,
+}
+
+macro_rules! fixture {
+    ($name:literal, $folder:literal) => {
+        Fixture {
+            name: $name,
+            input: include_bytes!(concat!("../../reference/linear/", $folder, "input.f32")),
+            expected: include_bytes!(concat!("../../reference/linear/", $folder, "expected.f32")),
+            left_to_left: include_bytes!(concat!(
+                "../../reference/linear/",
+                $folder,
+                "left_to_left.f32"
+            )),
+            right_to_right: include_bytes!(concat!(
+                "../../reference/linear/",
+                $folder,
+                "right_to_right.f32"
+            )),
+            left_to_right: include_bytes!(concat!(
+                "../../reference/linear/",
+                $folder,
+                "left_to_right.f32"
+            )),
+            right_to_left: include_bytes!(concat!(
+                "../../reference/linear/",
+                $folder,
+                "right_to_left.f32"
+            )),
+            metadata: include_str!(concat!("../../reference/linear/", $folder, "metadata.json")),
+        }
+    };
+}
+
+const LEFT_TO_LEFT: Fixture = fixture!("left_to_left", "");
+const LEFT_TO_RIGHT: Fixture = fixture!("left_to_right", "left_to_right/");
+const COMBINED: Fixture = fixture!("combined", "combined/");
+const FIXTURES: [&Fixture; 3] = [&LEFT_TO_LEFT, &LEFT_TO_RIGHT, &COMBINED];
 
 /// The tolerance `metadata.json` states, in full scale.
 const TOLERANCE: f32 = 1e-6;
@@ -41,15 +88,30 @@ fn deinterleave(bytes: &[u8]) -> [Vec<f32>; 2] {
     [channel(0), channel(1)]
 }
 
-/// The metadata's value for `key`, the text after `"key": ` to the line's end.
-fn metadata(key: &str) -> &'static str {
-    let needle = format!("\"{key}\": ");
-    let start = METADATA.find(&needle).expect("the key is in metadata.json") + needle.len();
-    METADATA[start..]
-        .lines()
-        .next()
-        .unwrap()
-        .trim_end_matches(',')
+impl Fixture {
+    /// The metadata's value for `key`, the text after `"key": ` to the line's end.
+    fn metadata(&self, key: &str) -> &'static str {
+        let needle = format!("\"{key}\": ");
+        let start = self
+            .metadata
+            .find(&needle)
+            .expect("the key is in metadata.json")
+            + needle.len();
+        self.metadata[start..]
+            .lines()
+            .next()
+            .unwrap()
+            .trim_end_matches(',')
+    }
+
+    fn paths(&self) -> LinearPaths {
+        LinearPaths {
+            left_to_left: samples(self.left_to_left),
+            right_to_right: samples(self.right_to_right),
+            left_to_right: samples(self.left_to_right),
+            right_to_left: samples(self.right_to_left),
+        }
+    }
 }
 
 /// The first sample of any channel further than the tolerance from the
@@ -74,29 +136,21 @@ fn first_mismatch(actual: &[Vec<f32>; 2], expected: &[Vec<f32>; 2]) -> Option<St
     None
 }
 
-/// The four paths (D-14), streamed in uneven blocks as a callback would:
-/// left drive = left_to_left * left + right_to_left * right, and the right
-/// drive the other way round.
-fn corrected(input: &[Vec<f32>; 2], blocks: &[usize]) -> [Vec<f32>; 2] {
+/// The stereo FIR's drives for `input`, streamed in uneven blocks as a
+/// callback would.
+fn corrected(paths: LinearPaths, input: &[Vec<f32>; 2], blocks: &[usize]) -> [Vec<f32>; 2] {
     let [left, right] = input;
-    let mut paths = [LEFT_TO_LEFT, RIGHT_TO_LEFT, RIGHT_TO_RIGHT, LEFT_TO_RIGHT]
-        .map(|taps| Fir::new(samples(taps)));
+    let mut fir = StereoFir::new(paths);
     let mut output = [vec![0.0; left.len()], vec![0.0; left.len()]];
-    let mut scratch = vec![0.0; left.len()];
+    let [left_out, right_out] = &mut output;
     let mut start = 0;
     let mut sizes = blocks.iter().copied().cycle();
     while start < left.len() {
         let end = (start + sizes.next().unwrap()).min(left.len());
-        for (path, (from, to)) in
-            paths
-                .iter_mut()
-                .zip([(left, 0), (right, 0), (right, 1), (left, 1)])
-        {
-            path.process(&from[start..end], &mut scratch[start..end]);
-            for (out, add) in output[to][start..end].iter_mut().zip(&scratch[start..end]) {
-                *out += add;
-            }
-        }
+        fir.process(
+            [&left[start..end], &right[start..end]],
+            [&mut left_out[start..end], &mut right_out[start..end]],
+        );
         start = end;
     }
     output
@@ -104,56 +158,162 @@ fn corrected(input: &[Vec<f32>; 2], blocks: &[usize]) -> [Vec<f32>; 2] {
 
 #[test]
 fn the_files_are_what_the_metadata_says() {
-    assert_eq!(metadata("sample_format"), "\"float32 little-endian\"");
-    assert_eq!(metadata("layout"), "\"interleaved frames\"");
-    assert_eq!(metadata("tolerance").parse::<f32>().unwrap(), TOLERANCE);
-    let frames: usize = metadata("frames").parse().unwrap();
-    let [left, right] = deinterleave(INPUT);
-    assert_eq!((left.len(), right.len()), (frames, frames));
-    assert_eq!(samples(EXPECTED).len(), 2 * frames);
+    for fixture in FIXTURES {
+        assert_eq!(fixture.metadata("fixture"), format!("\"{}\"", fixture.name));
+        assert_eq!(
+            fixture.metadata("sample_format"),
+            "\"float32 little-endian\""
+        );
+        assert_eq!(fixture.metadata("layout"), "\"interleaved frames\"");
+        assert_eq!(
+            fixture.metadata("tolerance").parse::<f32>().unwrap(),
+            TOLERANCE
+        );
+        let frames: usize = fixture.metadata("frames").parse().unwrap();
+        let [left, right] = deinterleave(fixture.input);
+        assert_eq!(
+            (left.len(), right.len()),
+            (frames, frames),
+            "{}",
+            fixture.name
+        );
+        assert_eq!(
+            samples(fixture.expected).len(),
+            2 * frames,
+            "{}",
+            fixture.name
+        );
+    }
 }
 
 #[test]
-fn every_output_sample_matches_the_python_reference() {
-    let input = deinterleave(INPUT);
-    let expected = deinterleave(EXPECTED);
+fn every_output_sample_of_every_fixture_matches_the_python_reference() {
+    for fixture in FIXTURES {
+        let input = deinterleave(fixture.input);
+        let expected = deinterleave(fixture.expected);
 
-    for blocks in [&[input[0].len()][..], &[1], &[7, 64, 333, 2]] {
-        let actual = corrected(&input, blocks);
-        if let Some(mismatch) = first_mismatch(&actual, &expected) {
-            panic!("in blocks of {blocks:?}: {mismatch}");
+        for blocks in [&[input[0].len()][..], &[1], &[7, 64, 333, 2]] {
+            let actual = corrected(fixture.paths(), &input, blocks);
+            if let Some(mismatch) = first_mismatch(&actual, &expected) {
+                panic!("{} in blocks of {blocks:?}: {mismatch}", fixture.name);
+            }
         }
     }
 }
 
 #[test]
 fn the_impulse_gives_back_every_tap_in_order_and_scale() {
-    let input = deinterleave(INPUT);
-    let taps = samples(LEFT_TO_LEFT);
+    let input = deinterleave(LEFT_TO_LEFT.input);
+    let taps = samples(LEFT_TO_LEFT.left_to_left);
     assert_eq!(input[0][0], IMPULSE_AMPLITUDE);
     assert!(input[0][1..SEEDED_START].iter().all(|&s| s == 0.0));
 
-    let mut fir = Fir::new(taps.clone());
-    let mut output = vec![0.0; SEEDED_START];
-    fir.process(&input[0][..SEEDED_START], &mut output);
+    let output = corrected(LEFT_TO_LEFT.paths(), &input, &[SEEDED_START]);
 
-    let expected = deinterleave(EXPECTED);
+    let expected = deinterleave(LEFT_TO_LEFT.expected);
     for (k, &tap) in taps.iter().enumerate() {
-        assert_eq!(output[k], IMPULSE_AMPLITUDE * tap, "tap {k}");
+        assert_eq!(output[0][k], IMPULSE_AMPLITUDE * tap, "tap {k}");
         assert!(
             (expected[0][k] - IMPULSE_AMPLITUDE * tap).abs() <= TOLERANCE,
             "the reference's tap {k}"
         );
     }
     assert!(
-        output[taps.len()..].iter().all(|&s| s == 0.0),
+        output[0][taps.len()..SEEDED_START]
+            .iter()
+            .all(|&s| s == 0.0),
         "then silence"
     );
 }
 
 #[test]
+fn the_left_to_right_response_reaches_the_right_output_and_nothing_the_left() {
+    let input = deinterleave(LEFT_TO_RIGHT.input);
+    let taps = samples(LEFT_TO_RIGHT.left_to_right);
+    assert!(input[1].iter().all(|&s| s == 0.0), "left-only input");
+    assert_eq!(input[0][0], IMPULSE_AMPLITUDE);
+
+    let output = corrected(LEFT_TO_RIGHT.paths(), &input, &[7, 64, 333, 2]);
+
+    assert!(
+        output[0].iter().all(|&s| s == 0.0),
+        "the left output is silent"
+    );
+    for (k, &tap) in taps.iter().enumerate() {
+        assert_eq!(output[1][k], IMPULSE_AMPLITUDE * tap, "tap {k}");
+    }
+    assert!(
+        output[1][taps.len()..SEEDED_START]
+            .iter()
+            .all(|&s| s == 0.0),
+        "then silence until the noise"
+    );
+    assert!(output[1][SEEDED_START..].iter().any(|&s| s != 0.0));
+}
+
+#[test]
+fn the_cross_path_taps_are_not_the_direct_paths() {
+    let direct = samples(LEFT_TO_LEFT.left_to_left);
+    let cross = samples(LEFT_TO_RIGHT.left_to_right);
+    assert_eq!(direct.len(), cross.len());
+    assert!(cross.iter().all(|tap| !direct.contains(tap)));
+    assert_eq!(samples(COMBINED.left_to_left), direct);
+    assert_eq!(samples(COMBINED.left_to_right), cross);
+}
+
+#[test]
+fn the_cross_contribution_sent_to_the_wrong_output_is_caught() {
+    let input = deinterleave(LEFT_TO_RIGHT.input);
+    let expected = deinterleave(LEFT_TO_RIGHT.expected);
+    let cross = samples(LEFT_TO_RIGHT.left_to_right);
+    let silent = vec![0.0; cross.len()];
+    let to_the_left = LinearPaths {
+        left_to_left: cross.clone(),
+        right_to_right: silent.clone(),
+        left_to_right: silent.clone(),
+        right_to_left: silent,
+    };
+
+    let actual = corrected(to_the_left, &input, &[input[0].len()]);
+
+    assert_eq!(
+        first_mismatch(&actual, &expected)
+            .unwrap()
+            .split(':')
+            .next(),
+        Some("left channel, sample 0")
+    );
+}
+
+#[test]
+fn the_combined_fixture_gives_each_output_its_own_paths_taps() {
+    let input = deinterleave(COMBINED.input);
+    assert!(
+        input[1].iter().any(|&s| s != 0.0),
+        "the right input is noise"
+    );
+
+    let output = corrected(COMBINED.paths(), &input, &[SEEDED_START]);
+
+    let pairs = [
+        samples(COMBINED.left_to_left),
+        samples(COMBINED.left_to_right),
+    ];
+    for (channel, taps) in pairs.iter().enumerate() {
+        for (k, &tap) in taps.iter().enumerate() {
+            assert_eq!(
+                output[channel][k],
+                IMPULSE_AMPLITUDE * tap,
+                "{} channel, tap {k}",
+                CHANNELS[channel]
+            );
+        }
+    }
+}
+
+#[test]
 fn a_mismatch_names_its_channel_and_sample() {
-    let expected = deinterleave(EXPECTED);
+    let expected = deinterleave(LEFT_TO_LEFT.expected);
     let mut actual = expected.clone();
     actual[1][1234] += 2.0 * TOLERANCE;
 
@@ -167,24 +327,32 @@ fn a_mismatch_names_its_channel_and_sample() {
     assert_eq!(first_mismatch(&expected, &expected), None);
 }
 
-fn taps_reversed() -> Vec<f32> {
-    let mut taps = samples(LEFT_TO_LEFT);
-    taps.reverse();
-    taps
-}
-
 #[test]
 fn reversed_or_rescaled_taps_are_caught() {
-    let input = deinterleave(INPUT);
-    let expected = deinterleave(EXPECTED);
-    for taps in [
-        taps_reversed(),
-        samples(LEFT_TO_LEFT).iter().map(|t| t * 1.01).collect(),
+    for (fixture, slot) in [
+        (&LEFT_TO_LEFT, 0),
+        (&LEFT_TO_RIGHT, 1),
+        (&COMBINED, 0),
+        (&COMBINED, 1),
     ] {
-        let mut fir = Fir::new(taps);
-        let mut left = vec![0.0; input[0].len()];
-        fir.process(&input[0], &mut left);
-        let actual = [left, vec![0.0; input[1].len()]];
-        assert!(first_mismatch(&actual, &expected).is_some());
+        let input = deinterleave(fixture.input);
+        let expected = deinterleave(fixture.expected);
+        let taps = samples([fixture.left_to_left, fixture.left_to_right][slot]);
+        let reversed: Vec<f32> = taps.iter().rev().copied().collect();
+        let rescaled: Vec<f32> = taps.iter().map(|t| t * 1.01).collect();
+        for wrong in [reversed, rescaled] {
+            let mut paths = fixture.paths();
+            if slot == 0 {
+                paths.left_to_left = wrong;
+            } else {
+                paths.left_to_right = wrong;
+            }
+            let actual = corrected(paths, &input, &[input[0].len()]);
+            assert!(
+                first_mismatch(&actual, &expected).is_some(),
+                "{} path {slot}",
+                fixture.name
+            );
+        }
     }
 }

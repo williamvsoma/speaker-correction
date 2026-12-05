@@ -1,5 +1,7 @@
 {
   "about": "Reference for the Rust linear filters (ADR 0002): the Python system's apply_linear output for this input. Not for playback.",
+  "fixture": "left_to_left",
+  "fixture_note": "left_to_left alone; the right input is noise, so a leak from a zero path would show",
   "regenerate": "uv run speaker-correction runtime-reference",
   "generator": "speaker_correction.runtime_reference",
   "sample_format": "float32 little-endian",
@@ -25,7 +27,10 @@
       "input": "left",
       "speaker": "left",
       "taps": 48,
-      "active": true
+      "active": true,
+      "seed": 333,
+      "peak_tap": 8,
+      "peak": 0.8
     },
     "right_to_right": {
       "file": "right_to_right.f32",
@@ -66,7 +71,6 @@
     "rms": 0.1,
     "seed": 334
   },
-  "filter_seed": 333,
   "tolerance": 1e-06,
   "tolerance_note": "largest absolute difference allowed between a Rust output sample and the expected one"
 }

@@ -10,6 +10,11 @@ must match the saved drive, within one 24-bit step, inside the sweep's window, a
 silent outside it. A take whose window or drive does not match its reference is
 refused with `SweepWindowError`.
 
+`extract_marker_response` does the same for one sweep marker of a long take
+(`long_take`): the marker plan says where its block lies in the drive, the playback
+table names its sweep as `<marker>_start_frame` and `<marker>_end_frame`, and the
+drive's block must be what the plan's marker reference makes.
+
 The recording must already be on the playback grid: an input of the take on the
 playback clock (the timing mic through the AudioBox), whose timing says at which of
 its samples playback began (`playback_starts_at`), or samples the caller has put on
@@ -55,6 +60,7 @@ from speaker_correction.takes import (
     MANIFEST_PATH,
     Drive,
     Scalar,
+    Take,
     load_take,
 )
 
@@ -118,6 +124,7 @@ class SweepResponse:
     resolved: np.ndarray
     missing_frames: int
     clipped_frames: int
+    marker: str | None = None
 
     @property
     def drive_level(self) -> Mapping[str, Scalar]:
@@ -210,6 +217,102 @@ def extract_sweep_response(
     except ValueError as error:
         raise SweepWindowError(f"take {take_id!r}: its stimulus is not a sweep: {error}") from error
     window, lead, tail = _check_window(take_id, sweep, options, drive)
+    return _divide(
+        take,
+        take.stimulus,
+        sweep,
+        options,
+        window,
+        tail,
+        role=role,
+        recording=recording,
+        playback_starts_at=playback_starts_at,
+        full_scale=full_scale,
+        response_frames=response_frames,
+        marker=None,
+    )
+
+
+def extract_marker_response(
+    take_id: str,
+    marker: str,
+    *,
+    role: str | None = None,
+    recording: np.ndarray | None = None,
+    playback_starts_at: int | None = None,
+    full_scale: float | None = None,
+    response_frames: int | None = None,
+    manifest: Path = MANIFEST_PATH,
+    data_folder: Path = DATA_FOLDER,
+) -> SweepResponse:
+    """The playback-referenced impulse response of sweep marker `marker` (`marker00`,
+    `marker01`, ...) of long take `take_id` (`long_take.record_long_take`).
+
+    As `extract_sweep_response`, over the marker's own block. Its sweep's window is
+    the drive's playback table's `<marker>_start_frame` and `<marker>_end_frame`,
+    which must be where the take's marker plan puts it, and the drive's block (the
+    silence before, the sweep, the silence after) must match what the plan's marker
+    reference makes, within one 24-bit step. Lag 0 is the moment a drive frame went
+    out on the playback clock, counted from the marker's sweep's first frame.
+    `response_frames` is the reference's silence after the sweep by default.
+    Raises `SweepWindowError` for a take with no such marker, or whose drive does
+    not hold it where its plan puts it.
+    """
+    # Imported here: long_take imports the modules this one is imported with.
+    from speaker_correction.long_take import take_marker_plan
+
+    take = load_take(take_id, manifest=manifest, data_folder=data_folder)
+    if (role is None) == (recording is None):
+        raise ValueError("give the input's role or a recording on the playback grid, not both")
+    drive = take.drive
+    if drive is None:
+        raise SweepWindowError(f"take {take_id!r} kept no drive, so it has no marker to divide by")
+    try:
+        plan = take_marker_plan(take)
+    except ValueError as error:
+        raise SweepWindowError(f"take {take_id!r}: {error}") from error
+    if marker not in plan.ids:
+        raise SweepWindowError(f"take {take_id!r} has markers {plan.ids}, not {marker!r}")
+    sweep, options = sweep_from_reference(plan.reference)
+    frame = plan.frames[plan.ids.index(marker)]
+    window, tail = _check_marker_window(take_id, marker, frame, sweep, options, drive)
+    return _divide(
+        take,
+        plan.reference,
+        sweep,
+        options,
+        window,
+        tail,
+        role=role,
+        recording=recording,
+        playback_starts_at=playback_starts_at,
+        full_scale=full_scale,
+        response_frames=response_frames,
+        marker=marker,
+    )
+
+
+def _divide(
+    take: Take,
+    reference: str,
+    sweep: LogSweep,
+    options: Mapping,
+    window: tuple[int, int],
+    tail: int,
+    *,
+    role: str | None,
+    recording: np.ndarray | None,
+    playback_starts_at: int | None,
+    full_scale: float | None,
+    response_frames: int | None,
+    marker: str | None,
+) -> SweepResponse:
+    """The response to the sweep that played at `window` on the playback clock, read
+    from the take's input `role` or from `recording`; `tail` is the silence after
+    the sweep, the response's default length."""
+    take_id = take.take_id
+    drive = take.drive
+    assert drive is not None
     rate = drive.sample_rate
 
     if role is not None:
@@ -250,11 +353,11 @@ def extract_sweep_response(
     sweep_start, sweep_end = window
     length = sweep_end - sweep_start
     span = length + response_frames
-    first = playback_starts_at + (sweep_start - int(drive.playback["start_frame"]))
-    segment, missing, clipped = _segment(signal, scale, first, span)
+    into = sweep_start - int(drive.playback["start_frame"])
+    segment, missing, clipped = _segment(signal, scale, playback_starts_at + into, span)
 
     speakers = options["speakers"]
-    played = drive.as_played()[lead : lead + length, SPEAKERS.index(speakers[0])]
+    played = drive.as_played()[into : into + length, SPEAKERS.index(speakers[0])]
     size = 1 << (span + length - 1).bit_length()
     frequencies = np.fft.rfftfreq(size, 1 / rate)
     spectrum = np.fft.rfft(played, size)
@@ -274,7 +377,7 @@ def extract_sweep_response(
     return SweepResponse(
         take_id=take_id,
         role=role,
-        reference=take.stimulus,
+        reference=reference,
         sweep=sweep,
         speakers=tuple(speakers),
         sample_rate=rate,
@@ -288,6 +391,7 @@ def extract_sweep_response(
         resolved=resolved,
         missing_frames=missing,
         clipped_frames=clipped,
+        marker=marker,
     )
 
 
@@ -298,12 +402,42 @@ def _check_window(
     once the drive and its playback table are checked against the reference."""
     where = f"take {take_id!r}"
     rate = drive.sample_rate
+    lead = round(options["lead_s"] * rate)
+    tail = round(options["tail_s"] * rate)
+    length = round(sweep.duration_s * rate)
+    frames = len(drive.samples)
+    if options["sample_rate"] == rate and frames != lead + length + tail:
+        raise SweepWindowError(
+            f"{where}: the drive is {frames} frames; its reference makes {lead + length + tail}"
+        )
+    window = _check_sweep_block(where, SWEEP, lead, sweep, options, drive)
+    return window, lead, tail
+
+
+def _check_marker_window(
+    take_id: str, marker: str, frame: int, sweep: LogSweep, options: Mapping, drive: Drive
+) -> tuple[tuple[int, int], int]:
+    """The marker's sweep's frames on the playback clock and the silence after it in
+    frames, once the drive's block and its playback table are checked against the
+    marker's reference and `frame`, where the plan puts its sweep in the drive."""
+    where = f"take {take_id!r} marker {marker!r}"
+    window = _check_sweep_block(where, marker, frame, sweep, options, drive)
+    return window, round(options["tail_s"] * drive.sample_rate)
+
+
+def _check_sweep_block(
+    where: str, name: str, into: int, sweep: LogSweep, options: Mapping, drive: Drive
+) -> tuple[int, int]:
+    """The frames on the playback clock of sweep `name`, which the reference puts
+    `into` frames into the drive, once the drive's playback table and its block (the
+    reference's silence before, the sweep and the silence after) are checked."""
+    rate = drive.sample_rate
     if options["sample_rate"] != rate:
         raise SweepWindowError(
             f"{where}: the reference is at {options['sample_rate']} Hz, the drive at {rate}"
         )
     playback = drive.playback
-    keys = ("start_frame", "end_frame", f"{SWEEP}_start_frame", f"{SWEEP}_end_frame")
+    keys = ("start_frame", "end_frame", f"{name}_start_frame", f"{name}_end_frame")
     if any(not isinstance(playback.get(key), int) for key in keys):
         raise SweepWindowError(f"{where}: the drive's playback table lacks {', '.join(keys)}")
     start, end, sweep_start, sweep_end = (int(playback[key]) for key in keys)
@@ -311,19 +445,20 @@ def _check_window(
     tail = round(options["tail_s"] * rate)
     length = round(sweep.duration_s * rate)
     frames = len(drive.samples)
-    if frames != lead + length + tail:
-        raise SweepWindowError(
-            f"{where}: the drive is {frames} frames; its reference makes {lead + length + tail}"
-        )
-    if (sweep_start - start, sweep_end - sweep_start) != (lead, length):
+    if (sweep_start - start, sweep_end - sweep_start) != (into, length):
         raise SweepWindowError(
             f"{where}: the sweep window is playback frames {sweep_start} to {sweep_end} with "
-            f"playback from {start}; its reference puts the sweep at {start + lead} to "
-            f"{start + lead + length}"
+            f"playback from {start}; its reference puts the sweep at {start + into} to "
+            f"{start + into + length}"
         )
     if sweep_end > end:
         raise SweepWindowError(
             f"{where}: playback ended at frame {end}, before the sweep's end at {sweep_end}"
+        )
+    if not 0 <= into - lead or into + length + tail > frames:
+        raise SweepWindowError(
+            f"{where}: the sweep's block, drive frames {into - lead} to {into + length + tail}, "
+            f"is not within the drive's {frames}"
         )
     speakers = tuple(options["speakers"])
     if not speakers or any(name not in SPEAKERS[: drive.samples.shape[1]] for name in speakers):
@@ -331,17 +466,19 @@ def _check_window(
 
     waveform = log_sweep_waveform(sweep, rate)
     waveform = waveform * 10 ** (sweep.level_dbfs / 20) / math.sqrt(np.mean(waveform**2))
-    expected = np.zeros((frames, drive.samples.shape[1]))
-    for name in speakers:
-        expected[lead : lead + length, SPEAKERS.index(name)] = waveform
-    off = np.abs(drive.samples - np.rint(expected * DRIVE_FULL_SCALE))
+    first = into - lead
+    expected = np.zeros((lead + length + tail, drive.samples.shape[1]))
+    for speaker in speakers:
+        expected[lead : lead + length, SPEAKERS.index(speaker)] = waveform
+    block = drive.samples[first : first + len(expected)]
+    off = np.abs(block - np.rint(expected * DRIVE_FULL_SCALE))
     if off.max() > 1:
-        frame = int(np.argmax(off.max(axis=1)))
+        frame = first + int(np.argmax(off.max(axis=1)))
         raise SweepWindowError(
             f"{where}: the saved drive differs from the sweep its reference makes, first by "
             f"{int(off.max())} steps of 24 bits at drive frame {frame}"
         )
-    return (sweep_start, sweep_end), lead, tail
+    return (sweep_start, sweep_end)
 
 
 def _one_channel(samples: np.ndarray, full_scale: float | None) -> tuple[np.ndarray, float]:

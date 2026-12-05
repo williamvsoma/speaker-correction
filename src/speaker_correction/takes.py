@@ -234,14 +234,7 @@ def load_take(
     """The take with this ID: its metadata from the manifest and each input's
     samples, decoded from its FLAC after the checksum is checked."""
     manifest = Path(manifest)
-    with manifest.open("rb") as file:
-        listed = tomllib.load(file).get("take", [])
-    found = [entry for entry in listed if entry.get("id") == take_id]
-    if not found:
-        raise UnknownTake(f"{manifest} lists no take {take_id!r}")
-    if len(found) > 1:
-        raise DuplicateTake(f"{manifest} lists take {take_id!r} {len(found)} times")
-    [entry] = found
+    entry = manifest_entry(take_id, manifest=manifest)
 
     root = Path(data_folder)
     inputs = []
@@ -287,6 +280,21 @@ def load_take(
         capture=MappingProxyType(dict(entry.get("capture", {}))),
         inputs=tuple(inputs),
     )
+
+
+def manifest_entry(take_id: str, *, manifest: Path = MANIFEST_PATH) -> dict[str, Any]:
+    """The manifest's entry for this take, as parsed TOML, without reading its
+    recordings: for what the manifest alone records about a take (its mics, its
+    capture settings)."""
+    manifest = Path(manifest)
+    with manifest.open("rb") as file:
+        listed = tomllib.load(file).get("take", [])
+    found = [entry for entry in listed if entry.get("id") == take_id]
+    if not found:
+        raise UnknownTake(f"{manifest} lists no take {take_id!r}")
+    if len(found) > 1:
+        raise DuplicateTake(f"{manifest} lists take {take_id!r} {len(found)} times")
+    return found[0]
 
 
 def _check_name(what: str, name: Any) -> None:

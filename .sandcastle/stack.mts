@@ -116,9 +116,11 @@ export const contains = async (ref: string, ancestor: string): Promise<boolean> 
   (await host("git", ["merge-base", "--is-ancestor", ancestor, ref])).ok;
 
 // Whether `branch` and `ref` change the same lines, so that the one does not
-// merge cleanly into the other.
+// merge cleanly into the other. Asked without `--quiet`: with it, git 2.56
+// answered that d28f574 (issue 56) merges into 22e8d6e though one file
+// conflicts, and the pull request waited for a check GitHub never started.
 export const conflicts = async (branch: string, ref: string): Promise<boolean> =>
-  !(await host("git", ["merge-tree", "--write-tree", "--quiet", ref, branch])).ok;
+  !(await host("git", ["merge-tree", "--write-tree", ref, branch])).ok;
 
 const lines = (text: string): string[] => text.split("\n").filter(Boolean);
 

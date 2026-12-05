@@ -38,20 +38,26 @@ Two pieces, both shared by the least-squares fit and any later training
   of the cross path to 0.9 of its bound on the fit grid, project back onto
   real finite filters in the capped representation (which also keeps the
   filter's length), and repeat until the fit grid is within the bounds; then
-  read the check grid (64 points per tap) and, if it still finds an excess,
-  scale the cross path down by the one factor that brings it within. The
-  scaling always succeeds, at worst to no cross path, so the filters returned
-  meet the bound on the check grid. The direct paths are not changed.
+  scale the cross path down, if needed, by the one factor that brings every
+  frequency within its bound, read off the check grid (64 points per tap) as
+  below. The scaling always succeeds, at worst to no cross path, so the
+  filters returned meet the bound at every frequency, not only on a grid.
+  The direct paths are not changed.
 
-Feasibility is read on a grid: between its points a finite filter's response
-can still rise over its bound, most where the direct path dips steeply to a
-zero. So the last scaling holds each check-grid point's cross gain, the
-largest of it and its two neighbours, under the smallest bound among the
-three. That margin is not a proof between points; in the trials on random
-filters it held on grids 16 times denser, where the points alone did not.
-`cross_feed_excess` is the check, the
-largest excess of either cross path over its bound on a grid of any density,
-so a reader can look past the check grid.
+Between grid points a finite filter's response can still rise over its
+bound, most where the direct path dips steeply to a zero. So the last scaling
+proves the bound over the whole half grid step either side of each check-grid
+point (`_gain_range`): by Taylor's theorem, with the first derivatives of each
+response read on the grid and the third bounded from the taps, it takes the
+most the cross gain can reach there and the least the direct gain can fall
+to, and holds the one under the smallest cap ratio of the point and its two
+neighbours times the other, plus `CLIP_MARGIN` of the floor. Above the bass
+edge the cap ratio never rises with frequency and below it is constant, so
+that smallest ratio is at most the ratio anywhere in the half steps. The
+cross path's highest gain scales with it, so one factor solves it.
+`cross_feed_excess` is the check, the largest excess of either cross path
+over its bound on a grid of any density, so a reader can look past the check
+grid.
 """
 
 import functools
@@ -92,8 +98,13 @@ EDGE_GRID = 16
 CLIP_MARGIN = 0.9
 """The projection clips to this fraction of each bound, so the filters it
 refits from the fit grid also fall within between its points; its last
-scaling holds the cross path under this fraction of the leakage floor, so a
-direct path's zero between check-grid points finds it under the floor."""
+scaling holds the cross path's highest possible gain under this fraction of
+the leakage floor where the direct path may reach a zero, leaving room for
+rounding."""
+
+TAYLOR_ORDER = 3
+"""The order of the remainder in the bound on a gain between check-grid
+points (`_gain_range`): the derivatives below it are read on the grid."""
 
 PROJECTION_ROUNDS = 50
 """The most clip-and-refit rounds before the dense grid's scaling decides."""
@@ -219,6 +230,37 @@ def _bounds(
     return numpy.where(exempt, numpy.inf, numpy.where(exempt, 0.0, ratio) * gain + floor)
 
 
+def _gain_range(taps: numpy.ndarray, size: int) -> tuple[numpy.ndarray, numpy.ndarray]:
+    """The most and the least the filter's gain can be within half a step,
+    dw = pi / size radians per sample, of each point of an rfft grid of `size`.
+
+    Shifting the filter in time by its centre c does not change its gain, so
+    take g(w) = sum_n h[n] exp(-i w (n - c)): its j-th derivative at a grid
+    point is the rfft of (-i (n - c))^j h, and every derivative of order K
+    anywhere is at most sum_n |n - c|^K |h[n]|. Taylor's theorem then bounds
+    |g| over the half step by sum_{j<K} dw^j / j! |g^(j)| plus or minus that
+    sum times dw^K / K!. c is the median of |h|, which keeps the sums small."""
+    taps = numpy.asarray(taps, dtype=numpy.float64)
+    weights = numpy.abs(taps)
+    if not weights.any():
+        zeros = numpy.zeros(size // 2 + 1)
+        return zeros, zeros
+    cumulative = numpy.cumsum(weights)
+    offsets = numpy.arange(taps.size) - numpy.searchsorted(cumulative, cumulative[-1] / 2)
+    step = math.pi / size
+    gain = numpy.abs(scipy.fft.rfft(taps, size))
+    spread = numpy.zeros_like(gain)
+    for order in range(1, TAYLOR_ORDER):
+        derivative = numpy.abs(scipy.fft.rfft(offsets**order * taps, size))
+        spread += step**order / math.factorial(order) * derivative
+    spread += (
+        step**TAYLOR_ORDER
+        / math.factorial(TAYLOR_ORDER)
+        * float(numpy.sum(numpy.abs(offsets) ** TAYLOR_ORDER * weights))
+    )
+    return gain + spread, numpy.maximum(gain - spread, 0.0)
+
+
 def _excess(cross: numpy.ndarray, bounds: numpy.ndarray, size: int) -> float:
     gain = numpy.abs(scipy.fft.rfft(cross, size))
     over = numpy.where(numpy.isinf(bounds), -numpy.inf, gain - bounds)
@@ -284,7 +326,6 @@ def constrain_cross_feed(
         fit_size = _grid(taps, FIT_GRID)
         check_size = _grid(taps, CHECK_GRID)
         fit_bounds = _bounds(direct, cap, rate, fit_size, tolerance)
-        check_bounds = _bounds(direct, cap, rate, check_size, CLIP_MARGIN * tolerance)
         clip_to = CLIP_MARGIN * fit_bounds
         cross = representation.project(cross)
         for _ in range(PROJECTION_ROUNDS):
@@ -297,16 +338,19 @@ def constrain_cross_feed(
             )
             clipped = scipy.fft.irfft(response * scale, fit_size)[: cross.size]
             cross = representation.project(clipped)
-        # Each point answers for the intervals either side of it: the largest
-        # gain of it and its neighbours against the smallest bound among them.
-        gain = scipy.ndimage.maximum_filter1d(
-            numpy.abs(scipy.fft.rfft(cross, check_size)), 3, mode="nearest"
+        # Each check-grid point answers for every frequency within half a grid
+        # step of it: the most the cross gain can be there, which scales with
+        # the cross path, against the least its bound can be.
+        highest, _ = _gain_range(cross, check_size)
+        _, lowest = _gain_range(direct, check_size)
+        ratio = scipy.ndimage.minimum_filter1d(
+            cap.ratio(scipy.fft.rfftfreq(check_size, 1 / rate)), 3, mode="nearest"
         )
-        check_bounds = scipy.ndimage.minimum_filter1d(check_bounds, 3, mode="nearest")
-        offending = gain > check_bounds
-        if offending.any():
+        limited = numpy.isfinite(ratio) & (highest > 0)
+        allowed = ratio[limited] * lowest[limited] + CLIP_MARGIN * tolerance
+        if numpy.any(highest[limited] > allowed):
             # A hair under the tightest ratio, so rounding cannot leave an excess.
-            factor = float(numpy.min(check_bounds[offending] / gain[offending]))
+            factor = float(numpy.min(allowed / highest[limited]))
             cross = cross * (factor * (1 - 1e-9))
         changed[cross_name] = cross
     constrained = replace(filters, **changed)

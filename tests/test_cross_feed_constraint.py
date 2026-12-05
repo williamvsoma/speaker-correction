@@ -56,14 +56,14 @@ def _worst_excess(filters: LinearFilters, cap, tolerance=CROSS_FEED_TOLERANCE, g
     return worst
 
 
-def _random_filters(seed: int, taps: int = 257) -> LinearFilters:
+def _random_filters(seed: int, taps: int = 257, lookahead: int | None = None) -> LinearFilters:
     """Four real finite filters, decaying noise, with cross paths as loud as
     the direct ones at every frequency: far over any cap."""
     rng = numpy.random.default_rng(seed)
     decay = numpy.exp(-numpy.arange(taps) / (taps / 8))
     return LinearFilters(
         *(rng.standard_normal(taps) * decay for _ in PATHS),
-        lookahead=taps // 4,
+        lookahead=taps // 4 if lookahead is None else lookahead,
         sample_rate=RATE,
         alignment=(3, 0),
     )
@@ -161,6 +161,24 @@ def test_the_projection_brings_both_cross_paths_within_the_cap(mode):
     assert constrained.lookahead == filters.lookahead
     assert constrained.alignment == filters.alignment
     assert constrained.sample_rate == RATE
+
+
+@pytest.mark.parametrize(
+    ("seed", "taps", "mode"),
+    [
+        (17, 1025, "loose"),
+        (9, 1025, "loose"),
+        (17, 1025, "strict"),
+        (19, 300, "strict"),
+        (19, 300, "loose"),
+    ],
+)
+def test_the_projection_holds_between_the_check_grid_points(seed, taps, mode):
+    """Filters a margin read off the check grid's neighbours alone let through:
+    within the bound at 64 points per tap, over it at 1024."""
+    cap = cross_feed_cap(mode)
+    constrained = constrain_cross_feed(_random_filters(seed, taps, lookahead=0), cap)
+    assert _worst_excess(constrained, cap, grid=1024) <= 0
 
 
 def test_the_projection_leaves_no_cross_path_above_the_upper_limit():

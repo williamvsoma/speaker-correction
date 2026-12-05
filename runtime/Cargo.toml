@@ -1,0 +1,14 @@
+# The listening-time corrector (ADR 0002). `core` is the arithmetic on
+# samples: it builds and tests on any machine, with no audio device and no
+# macOS SDK. The Core Audio layer and the menu-bar app come later, on macOS.
+[workspace]
+members = ["core"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

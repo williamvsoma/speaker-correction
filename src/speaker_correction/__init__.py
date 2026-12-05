@@ -8,6 +8,7 @@ from speaker_correction.loss import (
     waveform_error,
     waveform_error_by_position,
 )
+from speaker_correction.simulated_takes import generate_simulated_takes
 from speaker_correction.simulation import (
     LinearFilters,
     SpeakerDistortion,
@@ -30,6 +31,7 @@ __all__ = [
     "erb_weighting",
     "fit_linear",
     "generate_listening_volume",
+    "generate_simulated_takes",
     "generate_room",
     "held_out_error",
     "held_out_error_by_position",

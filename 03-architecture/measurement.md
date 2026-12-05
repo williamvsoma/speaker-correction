@@ -117,7 +117,7 @@ Before the first unattended run, define the level measure, time window, expected
 
 ### Level limits checked before playback (P-27)
 
-William and Claude agree on this. The playback function checks every signal before it plays. There are two kinds of limit.
+William and Claude agree on this. The playback function checks every signal before it plays. In the measurement program it is `speaker_correction.playback.play_checked`: it checks the final speaker channels with the pre-check and hands the device the checked samples only if they pass. A `PlaybackSession` keeps the [playback history](../GLOSSARY.md#playback-history) between sounds: the silence since the last sound by its clock, and what played of each sound. A refused sound adds nothing. There are two kinds of limit.
 
 1. **Peak.** The limit is digital [full scale](../GLOSSARY.md#full-scale). The gain setting fixes it (D-27), so there is no number to choose. A processed file above full scale is invalid and never plays (P-01). Check [true peak](../GLOSSARY.md#true-peak), including peaks between samples, against full scale (P-35).
 2. **Sustained.** No test sound may load the woofer or the tweeter harder than the loudest music does at the same peak. The corrector is only ever used on music, so nothing is learned by going further. The limits are therefore measured on the music itself, separately for the woofer's range and the tweeter's range. The two ranges meet at the Rokit's 2.6 kHz [crossover](../GLOSSARY.md#crossover).

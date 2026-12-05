@@ -18,8 +18,8 @@ An `AudioDevice` has four calls:
   not have raises `DeviceError`.
 - `play(samples)` starts playing the speaker channels, (frames, channels) floats,
   and says on which clock, and at which frame of it, the first frame went out.
-  The device gets the samples as they are: checking them before they play is the
-  caller's (P-27).
+  The device gets the samples as they are: the measurement program reaches it
+  only through `playback.play_checked`, which checks them first (P-27).
 - `stop()` stops playback. It is harmless when nothing plays.
 - `read_block(role, frames)` captures the next block of one opened input. Each
   input is named by its role in the take (`ROLES`: `measurement` for the UMIK-1

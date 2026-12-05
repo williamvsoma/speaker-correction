@@ -24,6 +24,7 @@ from speaker_correction.audio_device import (
     Stopped,
 )
 from speaker_correction.measurement import play_and_capture, two_mic_setup
+from speaker_correction.playback import PlaybackSession
 
 SAMPLE_RATE = 48000
 
@@ -191,7 +192,9 @@ def test_a_take_plays_captures_both_inputs_and_then_stops():
     device = fake()
     signal = generated(4800)
 
-    capture = play_and_capture(signal, device=device, setup=two_mic_setup(), block_frames=1000)
+    capture = play_and_capture(
+        signal, session=PlaybackSession(device), setup=two_mic_setup(), block_frames=1000
+    )
 
     np.testing.assert_array_equal(device.played[0], signal)
     assert not capture.interrupted
@@ -219,7 +222,7 @@ def test_an_interrupted_capture_stops_playback_at_once():
     device = fake(interrupt_at=2500, reason="the AudioBox stopped delivering")
 
     capture = play_and_capture(
-        generated(4800), device=device, setup=two_mic_setup(), block_frames=1000
+        generated(4800), session=PlaybackSession(device), setup=two_mic_setup(), block_frames=1000
     )
 
     assert capture.interrupted
@@ -239,7 +242,12 @@ def test_playback_stops_when_the_device_fails_mid_take():
     device = fake(frames=1500)
 
     with pytest.raises(DeviceError, match="no more scripted samples"):
-        play_and_capture(generated(4800), device=device, setup=two_mic_setup(), block_frames=1000)
+        play_and_capture(
+            generated(4800),
+            session=PlaybackSession(device),
+            setup=two_mic_setup(),
+            block_frames=1000,
+        )
 
     assert device.log[-1] == Stopped(was_playing=True)
 

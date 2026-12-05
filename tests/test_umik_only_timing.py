@@ -21,6 +21,7 @@ from speaker_correction.audio_device import MEASUREMENT
 from speaker_correction.log_sweep import LogSweep, log_sweep_waveform
 from speaker_correction.long_take import MarkerSchedule, long_take
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS, cold_state
+from speaker_correction.sweep_markers import SEARCH_S
 from speaker_correction.takes import MicInput, write_take
 from speaker_correction.timing_tolerances import timing_tolerances
 from speaker_correction.umik_only_timing import (
@@ -103,7 +104,7 @@ def umik_stream(plan, *, errors=None, end_at=None, seed=1):
     return samples.astype(np.int32), known
 
 
-def write(tmp_path, take_id, built, samples):
+def write(tmp_path, take_id, built, samples, *, sample_rate=RATE, timing=None):
     manifest, data = tmp_path / "takes.toml", tmp_path / "data"
     write_take(
         take_id,
@@ -117,8 +118,8 @@ def write(tmp_path, take_id, built, samples):
                 role=MEASUREMENT,
                 mic="UMIK-1",
                 samples=samples,
-                sample_rate=RATE,
-                timing={"start_frame": 912, "end_frame": 912 + len(samples)},
+                sample_rate=sample_rate,
+                timing=timing or {"start_frame": 912, "end_frame": 912 + len(samples)},
             )
         ],
         markers=built.plan.table(),
@@ -243,3 +244,79 @@ def test_a_fit_that_leaves_no_independent_marker_is_refused(tmp_path, built):
     with pytest.raises(ValueError, match="not a marker"):
         check(("marker01", "marker09"))
     assert check(("marker02", "marker04")).verdict == PASS
+
+
+def silence(samples: np.ndarray, position: float) -> None:
+    """Digital silence over the search window of the marker at `position`."""
+    first = round(position - (SEARCH_S + 0.1) * RATE)
+    samples[first : round(position + (SEARCH_S + 1.0) * RATE)] = 0
+
+
+def test_an_input_on_the_playback_clock_or_not_one_channel_at_the_plan_rate_is_refused(
+    tmp_path, built
+):
+    samples, _ = umik_stream(built.plan)
+    on_playback = {"start_frame": 912, "end_frame": 912 + len(samples), "playback_starts_at": 0}
+    cases = {
+        "umik0006": (samples, RATE, on_playback, "playback clock"),
+        "umik0007": (samples, 44100, None, "44100 Hz"),
+        "umik0008": (np.stack([samples, samples], axis=1), RATE, None, "one channel"),
+    }
+    for take_id, (stream, rate, timing, match) in cases.items():
+        manifest, data = write(
+            tmp_path / take_id, take_id, built, stream, sample_rate=rate, timing=timing
+        )
+        with pytest.raises(ValueError, match=match):
+            check_umik_only_timing(take_id, TOLERANCES, manifest=manifest, data_folder=data)
+
+
+def test_fewer_than_two_fit_sweeps_found_leaves_no_clock_and_is_incomplete(tmp_path, built):
+    samples, known = umik_stream(built.plan)
+    silence(samples, known["marker01"])
+    manifest, data = write(tmp_path, "umik0009", built, samples)
+
+    result = check_umik_only_timing(
+        "umik0009", TOLERANCES, fit=("marker01", "marker03"), manifest=manifest, data_folder=data
+    )
+
+    assert result.verdict == INCOMPLETE
+    assert [m.marker for m in result.flagged] == ["marker01"]
+    assert result.clock is None
+    assert result.band_fits == {}
+    assert any("only 1 fit sweeps found" in reason for reason in result.reasons)
+    assert all(r.residual_samples == {} for r in result.residuals)
+    report = json.loads(json.dumps(result.report()))
+    assert report["metrics"]["drift_ppm"] is None
+    assert report["clock"] is None
+    assert report["flagged"] == {"marker01": "missing"}
+
+
+def test_a_band_outside_the_markers_sweep_is_incomplete_and_unscored(tmp_path, built):
+    tolerances = timing_tolerances({"mid": (250.0, 2000.0), "air": (18000.0, 20000.0)}, 7.5)
+    samples, _ = umik_stream(built.plan)
+    manifest, data = write(tmp_path, "umik0010", built, samples)
+
+    result = check_umik_only_timing("umik0010", tolerances, manifest=manifest, data_folder=data)
+
+    assert result.verdict == INCOMPLETE
+    assert result.reasons == ("band air holds none of the marker's sweep",)
+    assert set(result.band_fits) == {"mid"}
+    for residual in result.residuals:
+        assert set(residual.residual_samples) == {"mid"} and residual.within == {"mid": True}
+    assert result.report()["metrics"]["worst_residual_samples"]["air"] is None
+
+
+def test_a_missing_held_out_interior_marker_is_flagged_and_incomplete(tmp_path, built):
+    samples, known = umik_stream(built.plan)
+    silence(samples, known["marker02"])
+    manifest, data = write(tmp_path, "umik0011", built, samples)
+
+    result = check_umik_only_timing("umik0011", TOLERANCES, manifest=manifest, data_folder=data)
+
+    assert result.verdict == INCOMPLETE
+    assert [(m.marker, m.status) for m in result.flagged] == [("marker02", "missing")]
+    assert result.reasons == ("marker02 is missing",)
+    assert result.coverage == {"start": True, "interior": True, "end": True}
+    by_marker = {r.marker: r for r in result.residuals}
+    assert by_marker["marker02"].residual_samples == {}
+    assert all(by_marker["marker04"].within.values())

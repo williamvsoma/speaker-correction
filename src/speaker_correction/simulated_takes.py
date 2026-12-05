@@ -27,7 +27,7 @@ Nothing here plays or records.
 """
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy
@@ -58,6 +58,13 @@ SWEEP = "sweep"
 
 LOWEST_HZ = 20.0
 """The bottom of the band of the generated music and sweeps."""
+
+MUSIC_CREST = 3.5
+"""The ratio of peak to RMS (about 11 dB) at which `music_like` soft-limits its
+samples, as mastered music is limited."""
+
+Stimulus = Callable[[numpy.random.Generator, int, int], numpy.ndarray]
+"""Makes one channel of music material at unit RMS from (rng, frames, sample_rate)."""
 
 
 @dataclass(frozen=True)
@@ -137,9 +144,16 @@ def music_like(rng: numpy.random.Generator, frames: int, sample_rate: int) -> nu
     (equal energy per octave) from 20 Hz to 20 kHz or 0.45 of the sample rate,
     whose level rises and falls over a few tenths of a second as music does.
     Unlike white noise it is quiet in the treble, so a fit on it alone is weak
-    there (measurement.md, Stimuli)."""
+    there (measurement.md, Stimuli).
+
+    Its peaks are limited as mastered music's are, to about 10 dB above its RMS:
+    the level envelope is bounded, and the samples are soft-limited at
+    `MUSIC_CREST` times the RMS and put back in the band a few times. Unlimited,
+    such noise peaks 15 to 20 dB above its RMS, so the top of the planned level
+    range (level-limits.md), where the distortion the long takes capture is
+    strongest (A-04, D-08), would reach full scale."""
     step = max(1, round(0.25 * sample_rate))
-    points = numpy.exp(0.5 * rng.normal(size=frames // step + 2))
+    points = numpy.exp(0.5 * numpy.clip(rng.normal(size=frames // step + 2), -2.0, 2.0))
     envelope = numpy.interp(numpy.arange(frames), numpy.arange(points.size) * step, points)
     spectrum = numpy.fft.rfft(envelope * rng.normal(size=frames))
     hz = numpy.fft.rfftfreq(frames, 1 / sample_rate)
@@ -148,7 +162,12 @@ def music_like(rng: numpy.random.Generator, frames: int, sample_rate: int) -> nu
     band = (hz >= LOWEST_HZ) & (hz <= top)
     shape[band] = 1 / numpy.sqrt(hz[band])
     signal = numpy.fft.irfft(spectrum * shape, n=frames)
-    return signal / numpy.sqrt(numpy.mean(signal**2))
+    signal = signal / numpy.sqrt(numpy.mean(signal**2))
+    for _ in range(4):
+        signal = MUSIC_CREST * numpy.tanh(signal / MUSIC_CREST)
+        signal = numpy.fft.irfft(numpy.fft.rfft(signal) * band, n=frames)
+        signal = signal / numpy.sqrt(numpy.mean(signal**2))
+    return signal
 
 
 def sweep(frames: int, sample_rate: int) -> numpy.ndarray:
@@ -170,9 +189,16 @@ def sweep(frames: int, sample_rate: int) -> numpy.ndarray:
     return signal
 
 
-def _passage(rng: numpy.random.Generator, passage: str, frames: int, sample_rate: int):
-    """The two source channels of a music passage, each playing channel at unit RMS."""
-    mid = music_like(rng, frames, sample_rate)
+def _passage(
+    rng: numpy.random.Generator,
+    passage: str,
+    frames: int,
+    sample_rate: int,
+    stimulus: Stimulus = music_like,
+):
+    """The two source channels of a music passage, each playing channel at unit RMS,
+    drawn from `stimulus`: the mid, and for ordinary stereo the side as well."""
+    mid = stimulus(rng, frames, sample_rate)
     silent = numpy.zeros(frames)
     if passage == "left":
         return numpy.stack([mid, silent])
@@ -180,7 +206,7 @@ def _passage(rng: numpy.random.Generator, passage: str, frames: int, sample_rate
         return numpy.stack([silent, mid])
     if passage == "opposite":
         return numpy.stack([mid, -mid])
-    side = music_like(rng, frames, sample_rate)
+    side = stimulus(rng, frames, sample_rate)
     left, right = mid + 0.5 * side, mid - 0.5 * side
     return numpy.stack(
         [left / numpy.sqrt(numpy.mean(left**2)), right / numpy.sqrt(numpy.mean(right**2))]
@@ -206,6 +232,7 @@ def generate_simulated_takes(
     long_samples: int,
     short_samples: int,
     kind: str = "music",
+    stimulus: Stimulus = music_like,
     day: str | None = None,
 ) -> list[SimulatedTake]:
     """Generate a small version of the recording plan through a simulated volume.
@@ -219,7 +246,10 @@ def generate_simulated_takes(
     `short_samples` are the lengths of the long music takes and of the short
     takes and sweeps. `kind` is the music's kind of sound; its source groups are
     `<kind>-training`, `<kind>-validation` and `<kind>-locked_test`, by the
-    portion of the position it plays at. The same `seed` gives the same takes.
+    portion of the position it plays at. `stimulus` makes the music: given
+    (rng, frames, sample_rate) it returns one channel at unit RMS, and every
+    music passage draws its mid (and, for ordinary stereo, its side) from it. It
+    defaults to `music_like`. The same `seed` gives the same takes.
 
     Takes come position by position in the order of `positions.every`: music
     (long or short), then sweeps, each by passage and level.
@@ -282,7 +312,7 @@ def generate_simulated_takes(
         else:
             size, passages, frames = "short", ("stereo",), short_samples
         for passage in passages:
-            unit_x = _passage(rng, passage, frames, sample_rate)
+            unit_x = _passage(rng, passage, frames, sample_rate, stimulus)
             excerpt = f"{source}:{position}-{size}-{passage}"
             for level in levels:
                 add(position, passage, level, unit_x, kind, source, excerpt, size)

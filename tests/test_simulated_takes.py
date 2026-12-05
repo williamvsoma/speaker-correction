@@ -222,6 +222,65 @@ def test_music_like_material_falls_with_frequency_and_varies_in_level():
     assert quarters.max() > 1.5 * quarters.min()
 
 
+def test_music_like_material_peaks_no_more_than_about_12_db_above_its_rms():
+    # mastered music is limited; unlimited noise peaks 15 to 20 dB above its RMS
+    for seed in range(5):
+        rng = numpy.random.default_rng(seed)
+        signal = music_like(rng, 96_000, 48_000)
+        rms = numpy.sqrt(numpy.mean(signal**2))
+        assert rms == pytest.approx(1.0)
+        assert 20 * numpy.log10(numpy.max(numpy.abs(signal)) / rms) < 12.0
+
+
+def test_the_top_of_the_planned_level_range_is_accepted_for_long_takes():
+    # RMS 0.2 (-14 dBFS) is the woofer slow limit and starting music level
+    # (level-limits.md); the long takes exist to capture distortion there
+    rate = 48_000
+    room = Room(impulse_response=numpy.array([0.0, 1.0]), travel_delay=1, sample_rate=rate)
+    takes = generate_simulated_takes(
+        {"T0": (room, room), "T1": (room, room)},
+        DISTORTION,
+        sample_rate=rate,
+        seed=0,
+        levels={"L-14": 0.2},
+        positions=PositionGroups(long=("T0",), short=("T1",)),
+        long_samples=96_000,
+        short_samples=4_800,
+    )
+
+    assert any(t.frames == 96_000 for t in takes)
+    for take in takes:
+        assert numpy.max(numpy.abs(take.x)) < 1.0
+
+
+def _multitone(rng, frames, sample_rate):
+    """A fixed multitone at unit RMS, whatever the generator draws."""
+    t = numpy.arange(frames) / sample_rate
+    signal = sum(numpy.sin(2 * numpy.pi * hz * t) for hz in (110.0, 470.0, 1_230.0))
+    return signal / numpy.sqrt(numpy.mean(signal**2))
+
+
+def test_a_supplied_stimulus_is_what_the_music_takes_play():
+    volume = _volume()
+    takes = _generate(stimulus=_multitone)
+
+    music = [t for t in takes if t.kind == "pop"]
+    assert music
+    for take in music:
+        tone = LEVELS[take.level] * _multitone(None, take.frames, SAMPLE_RATE)
+        if take.passage == "left":
+            numpy.testing.assert_allclose(take.x, [tone, 0 * tone], atol=1e-12)
+        elif take.passage == "right":
+            numpy.testing.assert_allclose(take.x, [0 * tone, tone], atol=1e-12)
+        elif take.passage == "opposite":
+            numpy.testing.assert_allclose(take.x, [tone, -tone], atol=1e-12)
+        else:
+            # mid and side are both the multitone: each channel is the tone at its level
+            numpy.testing.assert_allclose(take.x, [tone, tone], atol=1e-12)
+        expected = simulate_room(take.x, volume[take.position], DISTORTION)
+        numpy.testing.assert_allclose(take.y, expected, atol=1e-12)
+
+
 def test_a_sweep_covers_the_band_with_equal_energy_per_octave():
     signal = sweep(8_000, SAMPLE_RATE)
 

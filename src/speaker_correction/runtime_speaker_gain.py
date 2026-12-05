@@ -11,10 +11,11 @@ This reference shows the Rust core does the same, before a network is chosen,
 with a deterministic stand-in residual: the polynomial candidate of
 `joint_training` (`PolynomialResidual`) with fixed, non-zero coefficients
 (`COEFFICIENTS`). It has no memory and does not use the power history (the
-Rust power history is another step), and being nonlinear it makes the gain's
-placement observable: its correction, `a2·g·v² + a3·g²·v³`, changes when the
-gain is left out, applied on one side only, inverted or taken from the other
-speaker. The two gains (`GAINS`) are unequal and neither is 1.
+Rust power history has its own reference, `runtime_recent_power`), and being
+nonlinear it makes the gain's placement observable: its correction,
+`a2·g·v² + a3·g²·v³`, changes when the gain is left out, applied on one side
+only, inverted or taken from the other speaker. The two gains (`GAINS`) are
+unequal and neither is 1.
 
 The linear part is the streaming reference's (`runtime_streaming`): the same
 input, four active paths of unequal length and the fit's unequal alignment, so

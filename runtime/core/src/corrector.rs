@@ -4,6 +4,7 @@
 
 use crate::bypass;
 use crate::linear::{DelayLine, LinearFilters};
+use crate::power::PowerHistory;
 use crate::residual::Residual;
 
 /// The stereo corrector as the stream runs it, as the Python system's
@@ -12,7 +13,7 @@ use crate::residual::Residual;
 /// cross-feed included; then, each speaker on its own,
 ///
 /// ```text
-/// drive = v + residual(g·v) / g
+/// drive = v + residual(g·v, power(g·v)) / g
 /// ```
 ///
 /// where g is that speaker's gain (GLOSSARY.md, Speaker gain): the drive is
@@ -22,6 +23,13 @@ use crate::residual::Residual;
 /// with its own state. The sum is taken in 64-bit and rounded to a 32-bit
 /// float once. A residual that gives zero leaves the linear drive unchanged,
 /// sample for sample (`runtime/reference/speaker-gain/`).
+///
+/// **The power history.** power(g·v) is that speaker's `PowerHistory`: the
+/// running average of the square of its own gain-scaled drive, this sample
+/// included (corrector.md, Inputs). Each speaker has its own, carried
+/// across blocks, so a stream cut into blocks of any length gives the
+/// Python system's whole-file history (`runtime/reference/recent-power/`).
+/// Both start cold at zero, and `reset` returns them there.
 ///
 /// A switch turns the correction off and on while the stereo stream stays
 /// open. Off means bypass, not silence (ADR 0002): the plain stereo input,
@@ -38,7 +46,8 @@ use crate::residual::Residual;
 /// frame `position()`. A block is never half corrected, and the stream goes
 /// on through a switch with no block omitted or repeated.
 ///
-/// **The filters and the residuals keep running in bypass,** so switching
+/// **The filters, the residuals and the power histories keep running in
+/// bypass,** so switching
 /// back on gives the whole-file corrected output at once, with no new
 /// startup. As bypass has the lookahead's delay and corrected speaker s the
 /// lookahead plus its alignment, switching off leaves out that alignment's
@@ -54,28 +63,38 @@ pub struct Corrector<R> {
     filters: LinearFilters,
     residuals: [R; 2],
     gains: [f64; 2],
+    histories: [PowerHistory; 2],
     plain: [DelayLine; 2],
     on: bool,
 }
 
 impl<R: Residual + Clone> Corrector<R> {
-    /// The corrector of these linear filters, this residual, and the left
-    /// then the right speaker's gain, switched on, at rest.
+    /// The corrector of these linear filters, this residual, the left then
+    /// the right speaker's gain, and a power history (its sample rate and
+    /// time constant) each speaker gets a copy of, switched on, at rest.
     ///
     /// # Panics
     ///
     /// When a gain is not a finite number above 0.
     #[must_use]
-    pub fn new(filters: LinearFilters, residual: R, speaker_gains: [f64; 2]) -> Self {
+    pub fn new(
+        filters: LinearFilters,
+        residual: R,
+        speaker_gains: [f64; 2],
+        power_history: PowerHistory,
+    ) -> Self {
         assert!(
             speaker_gains.iter().all(|g| g.is_finite() && *g > 0.0),
             "each speaker's gain must be a finite number above 0, not {speaker_gains:?}"
         );
         let delay = filters.lookahead();
+        let mut history = power_history;
+        history.reset();
         Self {
             filters,
             residuals: [residual.clone(), residual],
             gains: speaker_gains,
+            histories: [history.clone(), history],
             plain: [DelayLine::new(delay), DelayLine::new(delay)],
             on: true,
         }
@@ -106,6 +125,19 @@ impl<R: Residual> Corrector<R> {
         self.gains
     }
 
+    /// The left then the right speaker's power history.
+    #[must_use]
+    pub fn power_histories(&self) -> &[PowerHistory; 2] {
+        &self.histories
+    }
+
+    /// Where the left then the right speaker's power history stands: after
+    /// the last drive frame given, or 0 at rest.
+    #[must_use]
+    pub fn powers(&self) -> [f64; 2] {
+        [self.histories[0].power(), self.histories[1].power()]
+    }
+
     /// The linear filters, with their lookahead and alignment.
     #[must_use]
     pub fn filters(&self) -> &LinearFilters {
@@ -132,12 +164,15 @@ impl<R: Residual> Corrector<R> {
     }
 
     /// Put the corrector back to rest, at drive frame 0: the linear filters,
-    /// both speakers' residuals and bypass's held samples. The switch stays
-    /// where it is. Allocates nothing.
+    /// both speakers' residuals, both power histories (to zero) and bypass's
+    /// held samples. The switch stays where it is. Allocates nothing.
     pub fn reset(&mut self) {
         self.filters.reset();
         for residual in &mut self.residuals {
             residual.reset();
+        }
+        for history in &mut self.histories {
+            history.reset();
         }
         for line in &mut self.plain {
             line.reset();
@@ -168,18 +203,21 @@ impl<R: Residual> Corrector<R> {
         let [left_out, right_out] = output;
         self.filters
             .process(input, [&mut *left_out, &mut *right_out]);
-        for (((((line, channel), plain), out), residual), gain) in self
+        for ((((((line, channel), plain), out), residual), history), gain) in self
             .plain
             .iter_mut()
             .zip(input)
             .zip(uncorrected)
             .zip([left_out, right_out])
             .zip(&mut self.residuals)
+            .zip(&mut self.histories)
             .zip(self.gains)
         {
             for sample in out.iter_mut() {
                 let linear = f64::from(*sample);
-                let correction = residual.step(gain * linear) / gain;
+                let scaled = gain * linear;
+                let power = history.step(scaled * scaled);
+                let correction = residual.step(scaled, power) / gain;
                 *sample = (linear + correction) as f32;
             }
             plain.copy_from_slice(channel);

@@ -13,12 +13,14 @@ extern crate alloc;
 mod corrector;
 mod fir;
 mod linear;
+mod power;
 mod residual;
 mod stereo;
 
 pub use corrector::Corrector;
 pub use fir::Fir;
 pub use linear::LinearFilters;
+pub use power::PowerHistory;
 pub use residual::{PolynomialResidual, Residual};
 pub use stereo::{LinearPaths, StereoFir};
 

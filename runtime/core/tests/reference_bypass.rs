@@ -8,7 +8,9 @@
 //! uncorrected signal for the output check (P-22). Generated samples only:
 //! nothing plays.
 
-use speaker_correction_core::{Corrector, LinearFilters, LinearPaths, PolynomialResidual};
+use speaker_correction_core::{
+    Corrector, LinearFilters, LinearPaths, PolynomialResidual, PowerHistory,
+};
 
 const INPUT: &[u8] = include_bytes!("../../reference/bypass/input.f32");
 const EXPECTED: &[u8] = include_bytes!("../../reference/bypass/expected.f32");
@@ -94,6 +96,7 @@ fn corrector() -> Corrector<PolynomialResidual> {
         LinearFilters::new(paths, number("lookahead"), pair("alignment")),
         PolynomialResidual::new(vec![]),
         [1.0, 1.0],
+        PowerHistory::new(48_000.0, 0.8),
     )
 }
 

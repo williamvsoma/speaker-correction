@@ -47,6 +47,9 @@ speaker-correction runtime-reference [--output-dir <folder>]
     corrector with unequal speaker gains around a stand-in residual.
     bypass/ holds one volume-adjusted input with its corrected and
     uncorrected output, and a stream switched off and on again.
+    recent-power/ holds an input whose channels differ, each speaker's power
+    history as the Python corrector passes it to the residual, and the output
+    with a stand-in residual that uses it.
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -82,6 +85,7 @@ from speaker_correction.runtime_export import (
     fit_generated,
     read_runtime_export,
 )
+from speaker_correction.runtime_recent_power import write_recent_power_reference
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
@@ -242,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_streaming_reference(folder / "streaming"),
             *write_speaker_gain_reference(folder / "speaker-gain"),
             *write_bypass_reference(folder / "bypass"),
+            *write_recent_power_reference(folder / "recent-power"),
         ]:
             print(f"written: {path}")
         return 0

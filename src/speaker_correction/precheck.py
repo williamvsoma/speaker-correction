@@ -12,6 +12,13 @@ agreed starting values (P-28) until William commits the four he measured on his
 music to `rig/measured.toml` (Q-24, ADR 0003); `load_sustained_limits` gives
 whichever applies, and the check only ever reads them. The check never alters
 the signal, and nothing here plays or records.
+
+A stereo signal is one signal per speaker, and each speaker carries its own: the
+peaks and all four sustained levels are measured on each channel alone, never on
+a sum, mean or mix of the two. A quiet channel cannot hide a violation on the
+other, nor can opposite polarity cancel one. The signal plays only if both
+speakers' signals pass. More than the two speakers is refused as an error, so a
+stereo array with its axes swapped is never read as thousands of short signals.
 """
 
 import argparse
@@ -28,6 +35,10 @@ import soundfile
 from speaker_correction.rig import MEASURED_PATH, MissingMeasurement, read_measured
 from speaker_correction.sustained import measure_sustained_levels
 from speaker_correction.true_peak import true_peak
+
+SPEAKERS = 2
+"""The rig's two speakers, left (0) and right (1). A signal holds one channel per
+speaker, or one channel for a single speaker."""
 
 FULL_SCALE = 1.0
 """Full scale for floating-point samples: the largest magnitude the converter can
@@ -154,7 +165,9 @@ def precheck(
     """Check digital samples before they play.
 
     `samples` is one speaker's signal, shape (frames,), or one signal per speaker,
-    shape (frames, speakers), with full scale at 1.0. The samples are read, never
+    shape (frames, speakers) for one or both speakers, with full scale at 1.0. Every
+    limit is checked on each speaker's channel alone; the signal plays only if every
+    channel passes. More than two speakers is a ValueError. The samples are read, never
     altered. The sample rate sets the crossover filter and the running average (P-28).
     `limits` are the sustained limits to compare with; when omitted they are
     loaded from `rig/measured.toml` by `load_sustained_limits`.
@@ -166,6 +179,11 @@ def precheck(
         signals = signals[:, numpy.newaxis]
     if signals.ndim != 2:
         raise ValueError(f"samples must be (frames,) or (frames, speakers), not {signals.shape}")
+    if not 1 <= signals.shape[1] <= SPEAKERS:
+        raise ValueError(
+            f"samples must hold one signal per speaker, 1 or {SPEAKERS} speakers in "
+            f"(frames, speakers), not {signals.shape[1]} (shape {signals.shape})"
+        )
 
     if limits is None:
         limits = load_sustained_limits()

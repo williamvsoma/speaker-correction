@@ -50,6 +50,7 @@ from speaker_correction.simulation import (
     simulate_room,
     simulated_distortion,
 )
+from speaker_correction.sum_test_floor import estimate_sum_test_floor
 from speaker_correction.sweep_spacing import check_long_take_neighbours, check_sweep_spacing
 from speaker_correction.timing_tolerances import timing_tolerances
 from speaker_correction.tone_burst import ToneBurst, generate_tone_burst
@@ -78,6 +79,7 @@ __all__ = [
     "effort_penalty",
     "erb_weighting",
     "estimate_arrival_times",
+    "estimate_sum_test_floor",
     "estimate_room_stretch",
     "estimate_umik_phase",
     "fit_forward_model",

@@ -115,10 +115,12 @@ class Rig:
 
     def pair(self, name, *, level, gap_s, low_db, high_db, mount="mount 1", repeat_level=None):
         a, b = f"{name}-a", f"{name}-b"
-        record(self.root, a, level=level)
-        record(self.root, b, level=repeat_level or level, mount=mount)
-        self.started[a] = self.clock.isoformat()
-        self.started[b] = (self.clock + timedelta(seconds=gap_s)).isoformat()
+        start, stop = self.clock, self.clock + timedelta(seconds=gap_s)
+        record(self.root, a, level=level, day=start.date().isoformat())
+        record(self.root, b, level=repeat_level or level, mount=mount,
+               day=stop.date().isoformat())
+        self.started[a] = start.isoformat()
+        self.started[b] = stop.isoformat()
         self.clock += timedelta(days=3)
         residual = sine(300.0, REFERENCE_PEAK * 10 ** (low_db / 20)) + sine(
             2400.0, REFERENCE_PEAK * 10 ** (high_db / 20)
@@ -336,3 +338,45 @@ def test_pairs_in_other_units_are_refused(rig):
     rig.started[a] = rig.started[b] = START.isoformat()
     with pytest.raises(ValueError, match="relative"):
         report(rig)
+
+
+def test_an_allowance_at_a_level_with_no_pairs_reports_its_cells_missing(rig):
+    allowance = Allowance(HIGH[0], HIGH[1], "L-8", -30.0)
+    result = report(rig, allowances=(*ALLOWANCES, allowance))
+    missing = {((m.low_hz, m.high_hz), m.level, m.interval, m.remount) for m in result.missing}
+    assert missing == {
+        (LOW, "L-14", "day", False),
+        (HIGH, "L-14", "day", False),
+        *((HIGH, "L-8", interval, False) for interval in INTERVAL_DB),
+    }
+    assert not any(r.level == "L-8" for r in result.rows)
+
+
+def test_a_pair_given_twice_is_counted_once(rig):
+    result = report_repeatability_floor(
+        rig.differences + rig.differences[:1],
+        started=rig.started,
+        remount=rig.remount,
+        allowances=ALLOWANCES,
+    )
+    first = rig.differences[0]
+    key = (first.reference.take_id, first.repeat.take_id)
+    assert len(result.pairs) == 11
+    assert [(p.reference, p.repeat) for p in result.pairs].count(key) == 1
+    assert result.row(LOW, first.reference.level, "minutes").count == 2
+    assert [(e.reference, e.repeat, e.reasons) for e in result.excluded] == [
+        (*key, ("pair already given",))
+    ]
+
+
+def test_a_start_time_off_its_recorded_day_is_excluded(rig):
+    a, b = rig.pair("late", level="L-26", gap_s=60, low_db=-50, high_db=-40)
+    recorded = datetime.fromisoformat(rig.started[b]).date().isoformat()
+    moved = datetime.fromisoformat(rig.started[b]) + timedelta(days=1)
+    rig.started[b] = moved.isoformat()
+    result = report(rig)
+    reasons = {(x.reference, x.repeat): x.reasons for x in result.excluded}
+    assert reasons[(a, b)] == (
+        f"start time {moved.isoformat()} of take {b!r} is not on its recorded day {recorded}",
+    )
+    assert len(result.pairs) == 11

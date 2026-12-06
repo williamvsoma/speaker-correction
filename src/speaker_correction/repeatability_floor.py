@@ -24,7 +24,8 @@ residual RMS in the report's units. The row's floor is its largest relative
 residual: the conservative reading for the few pairs a rig session gives.
 
 Every band and drive level met is expected over minutes, an hour and a day on
-one mounting; a cell with no pair is reported missing. The single remount
+one mounting, and so is the band and level of every supplied allowance; a cell
+with no pair is reported missing. The single remount
 comparison P-34 asks for is designated by its take IDs (`remount=`); it is
 reported on its own beside the same-mount floor of its band, level and
 interval, and reported missing when it is not designated, not among the
@@ -341,15 +342,22 @@ def report_repeatability_floor(
     an ISO 8601 string; all aware or all naive). `remount` designates the single
     remount comparison as (reference, repeat) take IDs.
 
-    A pair that is mismatched or unusable, lacks a start time or a mounting, or
-    whose gap is in no interval is kept out of the rows and listed with its
+    A pair that is mismatched or unusable, lacks a start time or a mounting,
+    has a start time off its take's recorded day, whose gap is in no interval,
+    or that was already given is kept out of the rows and listed with its
     reasons. Raises ValueError when the pairs that remain are in different
     units or pascals of full scale."""
     pairs: list[FloorPair] = []
     excluded: list[ExcludedPair] = []
     units: str | None = None
     scale: float | None = None
+    given: set[tuple[str, str]] = set()
     for difference in differences:
+        key = (difference.reference.take_id, difference.repeat.take_id)
+        if key in given:
+            excluded.append(ExcludedPair(*key, ("pair already given",)))
+            continue
+        given.add(key)
         pair, reasons = _floor_pair(difference, started)
         if pair is None:
             ref, rep = difference.reference.take_id, difference.repeat.take_id
@@ -366,7 +374,7 @@ def report_repeatability_floor(
         pairs.append(pair)
 
     rows = _rows(pairs, allowances)
-    missing = _missing(pairs, rows)
+    missing = _missing(pairs, rows, allowances)
     comparison, remount_missing = _remount(pairs, excluded, remount, rows, allowances)
     return RepeatabilityFloor(
         units=units,
@@ -410,7 +418,12 @@ def _floor_pair(
         if take.take_id not in started:
             reasons.append(f"no start time for take {take.take_id!r}")
         else:
-            times[take.take_id] = _time(started[take.take_id])
+            times[take.take_id] = when = _time(started[take.take_id])
+            if take.day is not None and when.date().isoformat() != str(take.day):
+                reasons.append(
+                    f"start time {when.isoformat()} of take {take.take_id!r} is not on its "
+                    f"recorded day {take.day}"
+                )
         if take.mount is None:
             reasons.append(f"no mount recorded for take {take.take_id!r}")
     gap = interval = None
@@ -497,16 +510,24 @@ def _rows(pairs: list[FloorPair], allowances: Sequence[Allowance]) -> list[Floor
     return rows
 
 
-def _missing(pairs: list[FloorPair], rows: list[FloorRow]) -> list[MissingCell]:
+def _missing(
+    pairs: list[FloorPair], rows: list[FloorRow], allowances: Sequence[Allowance]
+) -> list[MissingCell]:
     bands = sorted({_band_key(b[0]) for p in pairs for b in p.bands})
     levels = sorted({p.level for p in pairs})
-    present = {((r.low_hz, r.high_hz), r.level, r.interval) for r in rows if not r.remount}
+    cells = {(band, level) for band in bands for level in levels}
+    for a in allowances:
+        band = _band_key((a.low_hz, a.high_hz))
+        if not any(_same_band(band, b) and level == a.level for b, level in cells):
+            cells.add((band, a.level))
+    present = [((r.low_hz, r.high_hz), r.level, r.interval) for r in rows if not r.remount]
     return [
         MissingCell(band[0], band[1], level, name, False)
-        for band in bands
-        for level in levels
+        for band, level in sorted(cells)
         for name, *_ in INTERVALS
-        if (band, level, name) not in present
+        if not any(
+            _same_band(band, b) and (level, name) == (lv, iv) for b, lv, iv in present
+        )
     ]
 
 

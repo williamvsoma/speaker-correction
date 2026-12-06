@@ -22,6 +22,7 @@ from speaker_correction.loss import (
     waveform_error_by_position,
 )
 from speaker_correction.music_shaped_noise import MusicShapedNoise, generate_music_shaped_noise
+from speaker_correction.multitone import Multitone, generate_multitone
 from speaker_correction.pink_noise import PinkNoise, generate_pink_noise
 from speaker_correction.processed_output import check_processed_output
 from speaker_correction.repeat_difference import measure_repeat_difference
@@ -50,6 +51,7 @@ from speaker_correction.simulation import (
 )
 from speaker_correction.sweep_spacing import check_long_take_neighbours, check_sweep_spacing
 from speaker_correction.timing_tolerances import timing_tolerances
+from speaker_correction.tone_burst import ToneBurst, generate_tone_burst
 from speaker_correction.umik_calibration import read_umik_90_calibration
 from speaker_correction.umik_phase import estimate_umik_phase
 from speaker_correction.umik_take import calibrate_umik_take
@@ -60,8 +62,10 @@ __all__ = [
     "LinearFilters",
     "LogSweep",
     "MusicShapedNoise",
+    "Multitone",
     "PinkNoise",
     "SpeakerDistortion",
+    "ToneBurst",
     "align_speakers",
     "apply_linear",
     "boost_response",
@@ -81,8 +85,10 @@ __all__ = [
     "generate_listening_volume",
     "generate_log_sweep",
     "generate_music_shaped_noise",
+    "generate_multitone",
     "generate_pink_noise",
     "generate_simulated_takes",
+    "generate_tone_burst",
     "generate_room",
     "held_out_error",
     "held_out_error_by_position",

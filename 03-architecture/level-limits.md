@@ -173,7 +173,7 @@ These are steady, so the slow limits decide.
 | Any signal with the spectrum of average music | about −14.5 dBFS | Tweeter, slow |
 
 - Pink noise has 30% of its power in the tweeter band. Average music has about 5%. That is why pink noise must be about 7 dB quieter than music-shaped noise.
-- A multitone, many steady tones at once (D-08), follows the same rule: its tweeter-band part may total −27 dBFS and its woofer-band part −14 dBFS. A multitone shaped like music can be about 7 dB louder than one shaped like pink noise.
+- A multitone, many steady tones at once (D-08), follows the same rule: its tweeter-band part may total −27 dBFS and its woofer-band part −14 dBFS. A multitone shaped like music can be about 7 dB louder than one shaped like pink noise. `multitone.generate_multitone` checks the combined waveform, never each tone alone: two tweeter tones each at a held tone's highest level total 3 dB more, past the slow limit.
 
 ### Tones and bursts
 
@@ -210,6 +210,7 @@ A burst is a tone switched on briefly. It may be louder, because the averages ha
 - **Hearing.** The limits protect drivers. The hearing rule is separate (D-24).
 - **What the room and knobs do.** The check sees only the file. The mic-based stop rule covers the rest (D-29).
 - **Music processed by the corrector.** Reject a version if its true peak exceeds full scale or if it fails a sustained limit (P-01, P-27, P-35). A boost in the treble can take a file over the tweeter limit. If any version fails, report which limit failed and by how much, then regenerate all versions at one lower input level. Check them again before playback. Report how many excerpts needed this (P-36). Leave room for boost and peak growth when setting the input level (P-40). The gate is `speaker_correction.processed_output.check_processed_output`: it runs the pre-check on each version's floating-point samples before they are written to a file, where an integer encoding would clip an overshoot and hide it. Only a valid version gives its samples for playback, unchanged. A refused one keeps its samples and reports its failures. The playback program still checks the signal again before it plays.
+- **Music corrected live.** The real-time corrector's stream comes in blocks, so no whole file is there to check. The Rust core's `TruePeakCheck` reads the same true peak as the stream arrives. It holds each channel back by 64 frames, the samples after a frame that the waveform up to the next frame depends on, so an overshoot that straddles a block boundary is caught. A frame is released only once it has passed; from the first refused frame on, both channels are silence. A hard cut to silence rings after the last frame, so a frame also passes only if the frames up to it followed by silence stay at or below full scale: no cut the check makes overshoots. A loud signal can therefore be refused although its own true peak passes, such as a steady tone at 0.88 of full scale (−1.1 dB). The sustained limits are not checked on the live path. This is proposed as P-42 and awaits William's confirmation. See [the true-peak reference](../runtime/reference/precheck/true-peak/README.md) and [runtime.md](runtime.md#latency).
 
 ## How the values are finalised
 

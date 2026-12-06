@@ -6,8 +6,8 @@ that works tickets and holds before the next one while a pause is requested.
 Files in `.sandcastle/`:
 - pause.json: the pause request, from `pause` until `resume`;
 - activity: what the run says it does, "working" or "held"; run.pid its process;
-- ticket-seconds: how long a ticket takes ("inf": it never ends; "pause+<s>":
-  it ends <s> seconds after a pause is requested, so the pause waits on it);
+- ticket-seconds: how long a ticket takes ("inf": it never ends; "pause": it
+  ends once a pause is requested, so the request always lands mid-ticket);
 - tickets-done: how many tickets the run has finished;
 - broken / resume-broken: `pause` and `status` / `resume` fail with exit 1;
 - resume-seconds: how long `resume` takes, having written `resuming` first.
@@ -91,13 +91,13 @@ while True:
         time.sleep(0.02)
         continue
     seconds = (state / "ticket-seconds").read_text()
-    if seconds.startswith("pause+"):
+    if seconds == "pause":
         while not (state / "pause.json").exists():
             time.sleep(0.02)
-        seconds = seconds.removeprefix("pause+")
-    end = time.monotonic() + float(seconds)
-    while time.monotonic() < end:
-        time.sleep(0.02)
+    else:
+        end = time.monotonic() + float(seconds)
+        while time.monotonic() < end:
+            time.sleep(0.02)
     done += 1
     (state / "tickets-done").write_text(str(done))
 """
@@ -115,13 +115,8 @@ class FakeSandcastle:
         self.run: subprocess.Popen | None = None
         self.ticket(0.05)
 
-    def ticket(self, seconds: float) -> None:
+    def ticket(self, seconds: float | str) -> None:
         (self.state / "ticket-seconds").write_text(str(seconds))
-
-    def ticket_until_pause(self, seconds: float) -> None:
-        """Tickets that last until a pause is requested and `seconds` after it:
-        the run is working when the request comes, however late it comes."""
-        (self.state / "ticket-seconds").write_text(f"pause+{seconds}")
 
     def start(self) -> None:
         """Start the run, and wait until it has said what it does."""

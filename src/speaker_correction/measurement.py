@@ -427,7 +427,9 @@ class TakeFailed(RuntimeError):
     violated bound) or `save` (the take writer failed, or the take ID is already
     listed). The cause is chained."""
 
-    def __init__(self, stage: Stage, message: str, fault: CaptureFault | LevelFault | None = None):
+    def __init__(
+        self, stage: Stage, message: str, *, fault: CaptureFault | LevelFault | None = None
+    ):
         super().__init__(message)
         self.stage = stage
         self.fault = fault
@@ -466,7 +468,9 @@ def record_take(
     block_frames: int = STOP_RULE.block_frames,
     capture_frames: int | None = None,
     guard: LevelGuard | None = None,
+    sum_test: Mapping[str, Scalar] | None = None,
     stimulus_frames: Mapping[str, tuple[int, int]] | None = None,
+    markers: Mapping[str, Scalar] | None = None,
     stop_latch: StopLatch | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
@@ -482,11 +486,14 @@ def record_take(
     its clock; an input on the playback clock also says where in its samples
     playback began. The drive keeps its routing, where it played on the playback
     clock and the level it was checked at. `position`, `level`, `day`, `stimulus`
-    and `portion` go to the manifest as `write_take` takes them.
+    and `portion` go to the manifest as `write_take` takes them, and so does
+    `sum_test` for a take of a sum test set (`sum_test.record_sum_test_take`).
 
     `stimulus_frames` names parts of the drive, each `(start, end)` frames into it
     (the sweep of a sweep take, `sweep_stimulus`); the drive's playback table holds
     each as `<name>_start_frame` and `<name>_end_frame` on the playback clock.
+    `markers` goes to the manifest as the take's `[take.markers]` table (the sweep
+    markers of a long take, `long_take`).
 
     A take ID already listed, a portion not spelled as the manifest spells it, a
     drive that is not (frames, channels) with at least one frame and exactly the
@@ -590,6 +597,8 @@ def record_take(
                 },
                 inputs=_mic_inputs(capture),
                 drive=_played_drive(grid, played, capture, session, frames, parts),
+                markers=markers,
+                sum_test=sum_test,
                 manifest=manifest,
                 data_folder=data_folder,
             )

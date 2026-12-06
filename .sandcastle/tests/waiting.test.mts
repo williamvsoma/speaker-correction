@@ -90,6 +90,9 @@ const run = async (options: {
   planFailsAt?: number[];
   // Given, the run reports when it starts waiting; "fails" throws.
   report?: "works" | "fails";
+  // Given, whether a pause is requested, answered one after another (the
+  // last stays); the run's activity is then among the events.
+  pauseRequests?: boolean[];
 }) => {
   const said: string[] = [];
   const events: string[] = [];
@@ -98,6 +101,7 @@ const run = async (options: {
   let plans = 0;
   let pauses = 0;
   let lands = 0;
+  let asked = 0;
   const usageAnswers = options.usages ?? [{ ok: true, reason: "plenty left" }];
   await expect(
     keepGoing({
@@ -137,6 +141,18 @@ const run = async (options: {
               events.push("report");
               if (options.report === "fails") throw new Error("HTTP 502");
             },
+          }),
+      ...(options.pauseRequests === undefined
+        ? {}
+        : {
+            pauseRequested: () => {
+              const answers = options.pauseRequests!;
+              return answers[Math.min(asked++, answers.length - 1)]!;
+            },
+            activity: (activity: string) => {
+              events.push(`activity ${activity}`);
+            },
+            holdEveryMs: 10_000,
           }),
       maxParallel: options.maxParallel ?? 3,
       lookEveryMs: 60_000,
@@ -328,4 +344,92 @@ test("a report that fails does not end the run", async () => {
 
   expect(events).toContain("work 6");
   expect(said).toContain("  Could not report: Error: HTTP 502");
+});
+
+test("a run asked to pause before a cycle starts no work until it is resumed", async () => {
+  // Asked at the first and second look; resumed at the third.
+  const { said, events } = await run({
+    views: ["a"],
+    plans: [[ticket("9")]],
+    pauseRequests: [true, true, false],
+    stopAfter: 3,
+  });
+
+  expect(events).toEqual([
+    "activity working",
+    "activity held",
+    "pause 10000",
+    "pause 10000",
+    "activity working",
+    "land",
+    "activity working",
+    "usage",
+    "plan",
+    "work 9",
+    "activity working",
+    "land",
+    "activity working",
+    "activity waiting",
+    "pause 60000",
+  ]);
+  expect(said.some((line) => line.startsWith("Paused"))).toBe(true);
+  expect(said).toContain("Resumed.");
+});
+
+test("a pause asked for while the run lands holds it before the planner", async () => {
+  const { events } = await run({
+    views: ["a"],
+    plans: [[ticket("9")]],
+    pauseRequests: [false, true],
+    stopAfter: 2,
+  });
+
+  expect(events).toEqual([
+    "activity working",
+    "land",
+    "activity working",
+    "activity held",
+    "pause 10000",
+    "pause 10000",
+  ]);
+});
+
+test("a run restarted while a pause is recorded starts no ticket work", async () => {
+  const { events } = await run({
+    views: ["a"],
+    plans: [[ticket("9")]],
+    pauseRequests: [true],
+    stopAfter: 5,
+  });
+
+  expect(events.filter((e) => /^(land|usage|plan|work)/.test(e))).toEqual([]);
+  expect(events.at(-1)).toBe("pause 10000");
+});
+
+test("a run waiting for work says it is waiting, and holds when it wakes to a pause", async () => {
+  // Planned at "a"; GitHub changes at the fourth look, but a pause came first.
+  const { events } = await run({
+    views: ["a", "a", "a", "b"],
+    plans: [[]],
+    pauseRequests: [false, false, false, false, true],
+    stopAfter: 4,
+  });
+
+  expect(events).toEqual([
+    "activity working",
+    "land",
+    "activity working",
+    "usage",
+    "plan",
+    "activity working",
+    "land",
+    "activity working",
+    "activity waiting",
+    "pause 60000",
+    "pause 60000",
+    "activity working",
+    "activity held",
+    "pause 10000",
+    "pause 10000",
+  ]);
 });

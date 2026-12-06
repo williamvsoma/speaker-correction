@@ -6,7 +6,7 @@
 (`training`, `validation` or `locked_test`, D-31) and capture references, and for
 each input its role, mic, settings, timing metadata, data-folder-relative file path
 and SHA-256 checksum. Only the manifest is tracked; the recordings are copied between
-the machines with rsync.
+the machines with rsync (`rig/sync-takes.sh`).
 
 A take recorded by the measurement program also keeps its drive: the exact speaker
 channels that passed the pre-check and played, as 24-bit FLAC beside the mic
@@ -14,6 +14,9 @@ inputs (`takes/<id>/drive.flac`), with its own checksum, the routing of its chan
 to the speakers, where on the playback clock it played and the level it was checked
 at. The drive can be played again from the manifest and the data folder alone,
 sample for sample, on either machine.
+
+A long take also lists its sweep markers as `[take.markers]` (`long_take`): the
+marker's reference, their IDs and frames, and the drift check's assignments.
 
 `load_take` reads a take by ID. It refuses a recording that is missing, whose
 bytes no longer match the checksum, or whose path leads out of the data folder.
@@ -155,7 +158,11 @@ class Drive:
 
 @dataclass(frozen=True, eq=False)
 class Take:
-    """A take as the manifest lists it, with its recordings decoded."""
+    """A take as the manifest lists it, with its recordings decoded.
+
+    `markers` is the take's `[take.markers]` table, empty when it has none: the
+    fixed sweep markers of a long take, with their reference, IDs, frames in the
+    drive and the plan's fit and check assignments (`long_take`)."""
 
     take_id: str
     position: str
@@ -166,6 +173,8 @@ class Take:
     capture: Mapping[str, Scalar]
     inputs: tuple[MicInput, ...]
     drive: Drive | None = None
+    markers: Mapping[str, Scalar] = field(default_factory=dict)
+    sum_test: Mapping[str, Scalar] | None = None
 
     def input(self, role: str) -> MicInput:
         """The input with this role."""
@@ -186,11 +195,18 @@ def write_take(
     inputs: Iterable[MicInput],
     capture: Mapping[str, Scalar] | None = None,
     drive: Drive | None = None,
+    markers: Mapping[str, Scalar] | None = None,
+    sum_test: Mapping[str, Scalar] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> Take:
     """Save a take's inputs, and its drive if given, as FLAC under the data folder
-    and list it in the manifest.
+    and list it in the manifest. `markers`, if given and not empty, is listed as
+    the take's `[take.markers]` table, of plain values as the capture table is.
+
+    `sum_test`, for a take of a sum test set (D-16), names its set, repeat, routing
+    and the reference of each speaker's samples (`sum_test.RoutedDrive`); it is kept
+    beside the stimulus in the entry's `sum_test` table.
 
     Nothing is listed for a take whose recordings were not all written and read
     back unchanged: on any failure the manifest is left as it was and the take's
@@ -216,6 +232,11 @@ def write_take(
         raise TakeError(f"take {take_id!r} needs a stimulus reference (text)")
     capture = dict(capture or {})
     _check_table(f"take {take_id!r} capture", capture)
+    markers = dict(markers or {})
+    _check_table(f"take {take_id!r} markers", markers)
+    if sum_test is not None:
+        sum_test = dict(sum_test)
+        _check_table(f"take {take_id!r} sum_test", sum_test)
     encoded = [_encode(take_id, item) for item in inputs]
     for item in inputs:
         _check_table(f"take {take_id!r} input {item.role!r} timing", item.timing)
@@ -295,6 +316,8 @@ def write_take(
             capture=MappingProxyType(capture),
             inputs=tuple(written),
             drive=written_drive,
+            markers=MappingProxyType(markers),
+            sum_test=None if sum_test is None else MappingProxyType(sum_test),
         )
         _append_entry(manifest, text, take, [bits for _, _, bits, _ in encoded])
         return take
@@ -364,6 +387,8 @@ def load_take(
         capture=MappingProxyType(dict(entry.get("capture", {}))),
         inputs=tuple(inputs),
         drive=drive,
+        markers=MappingProxyType(dict(entry.get("markers", {}))),
+        sum_test=MappingProxyType(dict(entry["sum_test"])) if "sum_test" in entry else None,
     )
 
 
@@ -521,6 +546,8 @@ def _append_entry(manifest: Path, text: str, take: Take, bits: list[int]) -> Non
         f"portion = {_toml(str(take.portion))}",
         f"capture = {_toml(take.capture)}",
     ]
+    if take.sum_test is not None:
+        lines.append(f"sum_test = {_toml(take.sum_test)}")
     if take.drive is not None:
         frames, channels = take.drive.samples.shape
         lines += [
@@ -536,6 +563,9 @@ def _append_entry(manifest: Path, text: str, take: Take, bits: list[int]) -> Non
             f"playback = {_toml(take.drive.playback)}",
             f"level = {_toml(take.drive.level)}",
         ]
+    if take.markers:
+        lines += ["", "[take.markers]"]
+        lines += [f"{_toml(key)} = {_toml(value)}" for key, value in take.markers.items()]
     for item, item_bits in zip(take.inputs, bits, strict=True):
         frames, channels = item.samples.shape
         lines += [
@@ -566,22 +596,24 @@ def _append_entry(manifest: Path, text: str, take: Take, bits: list[int]) -> Non
         "portion": str(take.portion),
         "capture": dict(take.capture),
     }
+    if take.sum_test is not None:
+        expected["sum_test"] = dict(take.sum_test)
     drive = take.drive
     if (
-        {key: entry[key] for key in expected} != expected
+        {key: entry.get(key) for key in expected} != expected
         or [
             (i["role"], i["mic"], i["file"], i["sha256"], i["timing"], i["settings"])
             for i in entry["input"]
         ]
         != [
-            (i.role, i.mic, i.file, i.sha256, dict(i.timing), dict(i.settings))
-            for i in take.inputs
+            (i.role, i.mic, i.file, i.sha256, dict(i.timing), dict(i.settings)) for i in take.inputs
         ]
         or (
             drive is not None
             and [entry["drive"].get(key) for key in _DRIVE_KEYS]
             != [drive.file, drive.sha256, *(dict(getattr(drive, key)) for key in _DRIVE_KEYS[2:])]
         )
+        or entry.get("markers", {}) != dict(take.markers)
     ):
         raise TakeError(f"take {take.take_id!r}: its manifest entry does not read back")
 

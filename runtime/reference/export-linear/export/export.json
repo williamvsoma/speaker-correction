@@ -1,0 +1,77 @@
+{
+  "format": "speaker-correction runtime export",
+  "version": 1,
+  "about": "Fitted values for the listening-time corrector (ADR 0002); see runtime/export-format.md.",
+  "kind": "linear",
+  "sample_rate": 48000,
+  "channels": [
+    "left",
+    "right"
+  ],
+  "coefficients": {
+    "type": "float64",
+    "byte_order": "little-endian"
+  },
+  "paths": [
+    {
+      "name": "left_to_left",
+      "input": "left",
+      "speaker": "left",
+      "file": "left_to_left.f64",
+      "taps": 481,
+      "sha256": "01a506d14b725a58fbc20a8a8911f56e7fae7ae17f7c225b45b3707224bfa9c1"
+    },
+    {
+      "name": "right_to_right",
+      "input": "right",
+      "speaker": "right",
+      "file": "right_to_right.f64",
+      "taps": 481,
+      "sha256": "5f678981ebb1b1aba4166d89e25a0eadda6417955fa17eb561b4fbce036b7559"
+    },
+    {
+      "name": "left_to_right",
+      "input": "left",
+      "speaker": "right",
+      "file": "left_to_right.f64",
+      "taps": 481,
+      "sha256": "69bab6e769a97d9488cecf4b4a3ea082118a7d48a307d133467a7c3fc2da694c"
+    },
+    {
+      "name": "right_to_left",
+      "input": "right",
+      "speaker": "left",
+      "file": "right_to_left.f64",
+      "taps": 481,
+      "sha256": "2423bff7956672aea7c4ee5cd711f74fc15afe933713faa3fdc5b082531443ac"
+    }
+  ],
+  "timing": {
+    "lookahead": 240,
+    "lookback": 240,
+    "lookahead_ms": 5.0,
+    "lookback_ms": 5.0,
+    "alignment": {
+      "left": 0,
+      "right": 27
+    }
+  },
+  "configuration": {
+    "fit": "generated",
+    "generator": "speaker_correction.runtime_export.fit_generated",
+    "input_seed": 2,
+    "linear_regularization": 1e-06,
+    "lookahead_ms": 5.0,
+    "lookback_ms": 5.0,
+    "room_length_s": 0.02,
+    "room_seeds": {
+      "left": 0,
+      "right": 1
+    },
+    "sample_rate": 48000,
+    "seconds": 1.0,
+    "seed": 0
+  },
+  "configuration_id": "sha256:85c790c23fc9b13a7f95495c92f560abd973bc982c1439557398f42755d3a07b",
+  "residual": null
+}

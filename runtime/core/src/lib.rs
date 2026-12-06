@@ -10,9 +10,26 @@
 
 extern crate alloc;
 
+mod corrector;
+mod export;
 mod fir;
+mod json;
+mod linear;
+mod power;
+mod residual;
+mod sha256;
+mod stereo;
 
+pub use corrector::Corrector;
+pub use export::{
+    ExportRefused, ExportedPath, FORMAT_VERSION, LinearExport, MANIFEST, PATHS, Refusal,
+};
 pub use fir::Fir;
+pub use linear::LinearFilters;
+pub use power::PowerHistory;
+pub use residual::{PolynomialResidual, Residual};
+pub use sha256::sha256_hex;
+pub use stereo::{LinearPaths, StereoFir};
 
 /// Bypass: the corrector switched out. The output is the input, sample for
 /// sample: off means bypass, not silence (ADR 0002).

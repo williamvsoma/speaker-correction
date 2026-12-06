@@ -50,6 +50,13 @@ impl Fir {
         &self.taps
     }
 
+    /// Put the filter back to rest: its history silent, as before the first
+    /// block. Allocates nothing.
+    pub fn reset(&mut self) {
+        self.history.fill(0.0);
+        self.newest = 0;
+    }
+
     /// Filter the next block of input. Blocks may be of any length; the
     /// output is the same however the input is cut into blocks.
     ///
@@ -62,20 +69,26 @@ impl Fir {
             output.len(),
             "an FIR filter needs an output as long as its input"
         );
-        let length = self.taps.len();
         for (&sample, out) in input.iter().zip(output.iter_mut()) {
-            self.newest = (self.newest + 1) % length;
-            self.history[self.newest] = sample;
-            // in[n-k] sits k places back from the newest, wrapping round.
-            let (recent, earlier) = self.history.split_at(self.newest + 1);
-            let sum: f64 = recent
-                .iter()
-                .rev()
-                .chain(earlier.iter().rev())
-                .zip(&self.taps)
-                .map(|(&x, &w)| f64::from(x) * f64::from(w))
-                .sum();
-            *out = sum as f32;
+            *out = self.step(sample) as f32;
         }
+    }
+
+    /// Take in one input sample and give its output sample, summed in 64-bit
+    /// and not yet rounded, so that paths meeting at one speaker can be added
+    /// before the one rounding.
+    pub(crate) fn step(&mut self, sample: f32) -> f64 {
+        let length = self.taps.len();
+        self.newest = (self.newest + 1) % length;
+        self.history[self.newest] = sample;
+        // in[n-k] sits k places back from the newest, wrapping round.
+        let (recent, earlier) = self.history.split_at(self.newest + 1);
+        recent
+            .iter()
+            .rev()
+            .chain(earlier.iter().rev())
+            .zip(&self.taps)
+            .map(|(&x, &w)| f64::from(x) * f64::from(w))
+            .sum()
     }
 }

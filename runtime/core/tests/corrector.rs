@@ -2,7 +2,7 @@
 //! made-up signals. Nothing plays.
 
 use speaker_correction_core::{
-    Corrector, LinearFilters, LinearPaths, PolynomialResidual, PowerHistory, Residual,
+    Corrector, LinearFilters, LinearPaths, OutputFault, PolynomialResidual, PowerHistory, Residual,
 };
 
 /// Each path a single tap: left_to_left 1, right_to_right 1, and the cross
@@ -283,4 +283,106 @@ fn the_power_histories_are_the_one_given() {
         assert_eq!(history.time_constant_s(), 0.8);
         assert_eq!(history.power(), 0.0);
     }
+}
+
+/// The identity residual, recording what it sees, that gives NaN for a drive
+/// at or above 0.9 instead.
+#[derive(Clone, Default)]
+struct Spiky {
+    seen: Recording,
+}
+
+impl Residual for Spiky {
+    fn step(&mut self, scaled: f64, power: f64) -> f64 {
+        let correction = self.seen.step(scaled, power);
+        if scaled >= 0.9 { f64::NAN } else { correction }
+    }
+
+    fn reset(&mut self) {
+        self.seen.reset();
+    }
+}
+
+/// One block through the corrector: the output, the uncorrected signal and
+/// what the check found.
+fn checked<R: Residual>(
+    corrector: &mut Corrector<R>,
+    left: &[f32],
+    right: &[f32],
+) -> ([Vec<f32>; 2], [Vec<f32>; 2], Option<OutputFault>) {
+    let (mut l, mut r) = (vec![f32::NAN; left.len()], vec![f32::NAN; right.len()]);
+    let (mut pl, mut pr) = (vec![f32::NAN; left.len()], vec![f32::NAN; right.len()]);
+    let fault = corrector.process([left, right], [&mut l, &mut r], [&mut pl, &mut pr]);
+    ([l, r], [pl, pr], fault)
+}
+
+#[test]
+fn a_nan_on_one_speaker_sends_both_uncorrected_and_resets_both() {
+    let mut corrector = Corrector::new(filters(0.0, 0.0), Spiky::default(), [1.0, 1.0], history());
+    let (out, _, fault) = checked(&mut corrector, &[0.25, 0.5], &[0.125, 0.25]);
+    assert_eq!(fault, None);
+    assert_eq!(out, [vec![0.5, 1.0], vec![0.25, 0.5]]);
+    let (out, plain, fault) = checked(&mut corrector, &[0.25, -0.5], &[0.95, 0.25]);
+    assert_eq!(
+        fault,
+        Some(OutputFault::Nonfinite {
+            block_start: 2,
+            samples: [0, 1]
+        })
+    );
+    assert_eq!(out, plain);
+    assert_eq!(out, [vec![0.25, -0.5], vec![0.95, 0.25]]);
+    assert!(corrector.residuals().iter().all(|r| r.seen.seen.is_empty()));
+    assert_eq!(corrector.powers(), [0.0, 0.0]);
+    // The next block is corrected again, from rest, and the stream goes on.
+    let (out, _, fault) = checked(&mut corrector, &[0.25], &[-0.125]);
+    assert_eq!(fault, None);
+    assert_eq!(out, [vec![0.5], vec![-0.25]]);
+    assert_eq!(corrector.residuals()[1].seen.seen, [-0.125]);
+    assert!(close(
+        &corrector.residuals()[1].seen.powers,
+        &running_power(&[-0.125])
+    ));
+    assert_eq!(corrector.position(), 5);
+}
+
+#[test]
+fn a_correction_too_large_for_the_output_is_a_fault() {
+    // 1e40 · 0.25 is finite in 64-bit but infinite once rounded to the 32-bit output.
+    let residual = PolynomialResidual::new(vec![1e40]);
+    let mut corrector = Corrector::new(filters(0.0, 0.0), residual, [1.0, 1.0], history());
+    let (out, _, fault) = checked(&mut corrector, &[0.5, 0.0], &[0.0, -0.5]);
+    assert_eq!(
+        fault,
+        Some(OutputFault::Nonfinite {
+            block_start: 0,
+            samples: [1, 1]
+        })
+    );
+    assert_eq!(out, [vec![0.5, 0.0], vec![0.0, -0.5]]);
+}
+
+#[test]
+fn a_finite_block_is_not_a_fault_however_large() {
+    let residual = PolynomialResidual::new(vec![1e30]);
+    let mut corrector = Corrector::new(filters(0.0, 0.0), residual, [1.0, 1.0], history());
+    let (out, _, fault) = checked(&mut corrector, &[0.5], &[-0.5]);
+    assert_eq!(fault, None);
+    assert_eq!(
+        out,
+        [
+            vec![(0.5 + 1e30 * 0.25) as f32],
+            vec![(-0.5 + 1e30 * 0.25) as f32]
+        ]
+    );
+}
+
+#[test]
+fn reset_residuals_keeps_the_filters_and_the_position() {
+    let mut corrector = recording(0.5, [1.0, 2.0]);
+    let _ = run(&mut corrector, &[0.25, -0.5], &[0.125, 0.75]);
+    corrector.reset_residuals();
+    assert_eq!(corrector.powers(), [0.0, 0.0]);
+    assert!(corrector.residuals().iter().all(|r| r.seen.is_empty()));
+    assert_eq!(corrector.position(), 2);
 }

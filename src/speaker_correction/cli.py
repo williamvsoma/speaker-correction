@@ -147,9 +147,23 @@ speaker-correction runtime-reference [--output-dir <folder>]
     uncorrected, the corrector rerun from its reset state after it.
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
+    precheck/true-peak/ holds a safe signal, one with a stored sample above
+    full scale, one with an overshoot between the frames either side of a
+    block boundary and a loud tone refused where a cut would overshoot, with
+    Python's true peak and verdict per channel (P-35).
     precheck/sustained/ holds candidate spans and rests with the Python
     playback check's verdict, each speaker's four maxima and the playback
     history after each, against fixture limits.
+
+speaker-correction runaway-evidence [--output-dir <folder>] [--policy <file>]
+    Run the output check's runaway metric (P-22, speaker_correction.runtime_runaway)
+    on generated signals through the Python corrector with a stand-in residual:
+    nominal correction, transients, quiet input and silence, and injected
+    sustained finite runaway, for a grid of ratios and durations. Writes
+    result.json into results/runtime-output-check/ of this checkout, or into
+    --output-dir, with each grid point's false firings and detection delays.
+    The policy file (results/runtime-output-check/policy.toml by default),
+    pending or approved, is judged too. Nothing plays.
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -262,6 +276,7 @@ from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
 from speaker_correction.runtime_sustained import write_sustained_reference
 from speaker_correction.runtime_timing import write_timing_reference
+from speaker_correction.runtime_true_peak import write_true_peak_reference
 from speaker_correction.session_end import (
     COMPLETED,
     OUTCOMES,
@@ -449,6 +464,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     reference_parser.add_argument(
         "--output-dir", type=Path, help=f"default {FOLDER.parent}/ of this checkout"
+    )
+
+    runaway_parser = commands.add_parser(
+        "runaway-evidence",
+        help="run the runaway metric on generated signals and write its evidence (P-22)",
+    )
+    runaway_parser.add_argument(
+        "--output-dir", type=Path, help="default results/runtime-output-check/ of this checkout"
+    )
+    runaway_parser.add_argument(
+        "--policy", type=Path, help="default results/runtime-output-check/policy.toml"
     )
 
     export_parser = commands.add_parser(
@@ -662,9 +688,24 @@ def main(argv: list[str] | None = None) -> int:
             *write_recent_power_reference(folder / "recent-power"),
             *write_output_check_reference(folder / "output-check" / "nonfinite"),
             *write_export_reference(folder / "export-linear"),
+            *write_true_peak_reference(folder / "precheck" / "true-peak"),
             *write_sustained_reference(folder / "precheck" / "sustained"),
         ]:
             print(f"written: {path}")
+        return 0
+
+    if arguments.command == "runaway-evidence":
+        from speaker_correction.runaway_evidence import RESULTS, write_runaway_evidence
+        from speaker_correction.runtime_runaway import POLICY
+
+        policy = arguments.policy or POLICY
+        if arguments.policy is not None and not policy.exists():
+            runaway_parser.error(f"no policy file {policy}")
+        try:
+            path = write_runaway_evidence(arguments.output_dir or RESULTS, policy)
+        except ValueError as problem:
+            runaway_parser.error(str(problem))
+        print(f"written: {path}")
         return 0
 
     if arguments.command == "simulate":

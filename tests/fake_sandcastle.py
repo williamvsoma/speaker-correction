@@ -6,7 +6,8 @@ that works tickets and holds before the next one while a pause is requested.
 Files in `.sandcastle/`:
 - pause.json: the pause request, from `pause` until `resume`;
 - activity: what the run says it does, "working" or "held"; run.pid its process;
-- ticket-seconds: how long a ticket takes ("inf": it never ends);
+- ticket-seconds: how long a ticket takes ("inf": it never ends; "pause": it
+  ends once a pause is requested, so the request always lands mid-ticket);
 - tickets-done: how many tickets the run has finished;
 - broken / resume-broken: `pause` and `status` / `resume` fail with exit 1;
 - resume-seconds: how long `resume` takes, having written `resuming` first.
@@ -89,10 +90,14 @@ while True:
     if paused:
         time.sleep(0.02)
         continue
-    seconds = float((state / "ticket-seconds").read_text())
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        time.sleep(0.02)
+    seconds = (state / "ticket-seconds").read_text()
+    if seconds == "pause":
+        while not (state / "pause.json").exists():
+            time.sleep(0.02)
+    else:
+        end = time.monotonic() + float(seconds)
+        while time.monotonic() < end:
+            time.sleep(0.02)
     done += 1
     (state / "tickets-done").write_text(str(done))
 """
@@ -110,7 +115,7 @@ class FakeSandcastle:
         self.run: subprocess.Popen | None = None
         self.ticket(0.05)
 
-    def ticket(self, seconds: float) -> None:
+    def ticket(self, seconds: float | str) -> None:
         (self.state / "ticket-seconds").write_text(str(seconds))
 
     def start(self) -> None:

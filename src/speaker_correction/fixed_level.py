@@ -77,19 +77,27 @@ def prepare_test_signal(
     *,
     limits: SustainedLimits,
     history: Sequence[SustainedState],
+    reference_rms: float | None = None,
 ) -> CheckedTestSignal:
     """Set a generated `waveform` to `level_dbfs` RMS on each speaker's channel and
     check the result with the pre-check, from `history` against `limits`.
 
     `waveform` is (frames,) for one speaker or (frames, speakers); it is not
     changed. Each channel that is not silent is scaled to the requested level; a
-    silent channel stays silent. Returns the checked samples unchanged, with the
-    verdict, when they pass; raises `SignalRefused` when they do not. A waveform that
-    is silent on every channel or holds a sample that is not a finite number, and a
-    level that is not a finite number, are ValueErrors.
+    silent channel stays silent. The level refers to each channel's RMS over the
+    whole waveform, unless the generator gives `reference_rms`: the RMS the level
+    refers to, the same on every channel that is not silent. A tone burst gives its
+    tone's RMS, so its level is the tone's while it sounds and its fades do not
+    raise it. Returns the checked samples unchanged, with the verdict, when they
+    pass; raises `SignalRefused` when they do not. A waveform that is silent on every
+    channel or holds a sample that is not a finite number, a level that is not a
+    finite number, and a `reference_rms` that is not a positive finite number, are
+    ValueErrors.
     """
     if not math.isfinite(level_dbfs):
         raise ValueError(f"the level must be a finite number of dBFS, not {level_dbfs}")
+    if reference_rms is not None and not (math.isfinite(reference_rms) and reference_rms > 0):
+        raise ValueError(f"the reference RMS must be a positive finite number, not {reference_rms}")
     generated = numpy.asarray(waveform, dtype=numpy.float64)
     if not numpy.all(numpy.isfinite(generated)):
         raise ValueError("the generated waveform holds a sample that is not a finite number")
@@ -102,7 +110,8 @@ def prepare_test_signal(
     rms = numpy.sqrt(numpy.mean(numpy.square(channels), axis=0))
     if not numpy.any(rms > 0):
         raise ValueError("a silent waveform has no level to set")
-    gains = numpy.divide(target_rms, rms, out=numpy.zeros_like(rms), where=rms > 0)
+    reference = rms if reference_rms is None else numpy.full_like(rms, reference_rms)
+    gains = numpy.divide(target_rms, reference, out=numpy.zeros_like(rms), where=rms > 0)
     samples = (channels * gains).reshape(generated.shape)
     samples.flags.writeable = False
 

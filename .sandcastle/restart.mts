@@ -16,6 +16,8 @@ const NOT_LOADED = [
   /^\.sandcastle\/vitest\.config\.mts$/,
   /^\.sandcastle\/tsconfig\.json$/,
   /^\.sandcastle\/\.env\.example$/,
+  /^\.sandcastle\/control\.mts$/,
+  /^\.sandcastle\/[^/]*\.sh$/,
 ];
 
 // Whether a change to the file (a path from the repository's root) takes

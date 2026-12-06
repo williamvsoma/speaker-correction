@@ -8,7 +8,7 @@ import numpy
 import pytest
 import scipy.signal
 
-from speaker_correction.alignment import align_speakers, estimate_arrival_times
+from speaker_correction.alignment import align_speakers, estimate_arrival_times, first_arrival
 from speaker_correction.simulation import (
     LinearFilters,
     Room,
@@ -66,6 +66,19 @@ def test_the_arrivals_are_found_under_recording_noise():
     observed = room.play(played) + numpy.random.default_rng(4).normal(scale=0.02, size=8_000)
 
     assert estimate_arrival_times(numpy.stack([played]), numpy.stack([observed])) == (120,)
+
+
+def test_the_first_arrival_of_an_impulse_response_comes_before_its_stronger_reflection():
+    # A response divided out of a sweep (sweep_response): band-limited, so the
+    # direct sound has sidelobes, with a reflection twice as strong after it.
+    lags = numpy.arange(600)
+    response = 0.5 * numpy.sinc((lags - 212.0) * 0.8) - 1.0 * numpy.sinc((lags - 305.0) * 0.8)
+
+    assert first_arrival(response) == 212
+    with pytest.raises(ValueError, match="silent"):
+        first_arrival(numpy.zeros(10))
+    with pytest.raises(ValueError, match="NaN"):
+        first_arrival(numpy.array([0.0, numpy.nan]))
 
 
 def test_estimate_arrival_times_refuses_unmatched_or_silent_takes():

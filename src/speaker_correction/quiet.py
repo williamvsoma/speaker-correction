@@ -19,6 +19,13 @@ Three files under `.runs/` (ignored by Git) hold the state:
   marks itself running, or a reservation checks for running experiments and is
   written. So a launch racing a reservation either starts first, and the
   reservation fails, or finds it and is refused. Never both.
+
+The desktop's job runner is paused the same way, by holders (`jobs pause
+--holder <id>`, `speaker_correction.pause`). `runner-pause.json` lists every
+hold on the pause; while it names any, no experiment starts, as while the
+reservation is held. It is written under `quiet.lock` too, so a launch racing
+a pause either starts first, and the pause stops it, or is refused. A hold is
+removed only by its own holder's `jobs resume`; nothing expires.
 """
 
 import fcntl
@@ -26,6 +33,7 @@ import json
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -34,6 +42,7 @@ QUIET_FOLDER = ".runs"
 RESERVATION_NAME = "quiet-reservation.json"
 RUNNING_LOCK_NAME = "running.lock"
 GUARD_LOCK_NAME = "quiet.lock"
+PAUSE_NAME = "runner-pause.json"
 
 
 class QuietReserved(RuntimeError):
@@ -49,7 +58,98 @@ class QuietReserved(RuntimeError):
 
 
 class QuietRefused(RuntimeError):
-    """The quiet reservation could not be taken or released."""
+    """The quiet reservation, or a hold on the runner's pause, could not be
+    taken or released."""
+
+
+class RunnerPaused(RuntimeError):
+    """Holders have paused the job runner, so the experiment did not start."""
+
+    def __init__(self, holders: list[str]):
+        super().__init__(
+            f"the job runner is paused (held by {', '.join(holders)}), so no experiment "
+            f"starts here until every holder resumes it "
+            f"(speaker-correction jobs resume --holder <id>)"
+        )
+        self.holders = holders
+
+
+@dataclass(frozen=True)
+class PauseHold:
+    holder: str
+    paused_at: str
+
+
+def pause_holds(root: Path) -> list[PauseHold]:
+    """Every hold on the job runner's pause in the checkout at `root`, oldest first.
+
+    Raises `QuietRefused` when the pause file cannot be read: unreadable is not
+    free, so nothing starts until someone looks at it.
+    """
+    path = _folder(root) / PAUSE_NAME
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    try:
+        holds = json.loads(text)["holds"]
+        return [PauseHold(str(hold["holder"]), str(hold["paused_at"])) for hold in holds]
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise QuietRefused(
+            f"the runner's pause {path} cannot be read ({error}); "
+            "remove it by hand once no session is recording"
+        ) from error
+
+
+def hold_pause(root: Path, holder: str) -> list[PauseHold]:
+    """Add `holder`'s hold to the job runner's pause and return the holds there
+    were before; holding it again for the same holder changes nothing. From
+    here on no experiment starts in the checkout. One already running is not
+    stopped here: `speaker_correction.pause` does that."""
+    holder = _check_id(holder, "a pause holder")
+    folder = _folder(root)
+    with _guard(folder):
+        before = pause_holds(root)
+        if all(hold.holder != holder for hold in before):
+            _write_holds(folder, [*before, PauseHold(holder, datetime.now(UTC).isoformat())])
+        return before
+
+
+def release_pause(root: Path, holder: str) -> tuple[bool, list[PauseHold]]:
+    """Remove `holder`'s hold on the job runner's pause. Returns whether it had
+    one, so releasing twice is safe, and the holds that remain."""
+    holder = _check_id(holder, "a pause holder")
+    folder = _folder(root)
+    with _guard(folder):
+        before = pause_holds(root)
+        after = [hold for hold in before if hold.holder != holder]
+        if len(after) == len(before):
+            return False, after
+        if after:
+            _write_holds(folder, after)
+        else:
+            (folder / PAUSE_NAME).unlink()
+        return True, after
+
+
+def experiment_runs(root: Path) -> bool:
+    """Whether an experiment is running in the checkout at `root`: whether any
+    process, an experiment command or its script, still holds the running lock."""
+    with open(_folder(root) / RUNNING_LOCK_NAME, "a") as running:
+        try:
+            fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+def _write_holds(folder: Path, holds: list[PauseHold]) -> None:
+    partial = folder / (PAUSE_NAME + ".partial")
+    partial.write_text(
+        json.dumps({"holds": [hold.__dict__ for hold in holds]}, indent=1) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(partial, folder / PAUSE_NAME)
 
 
 def holder(root: Path) -> str | None:
@@ -122,15 +222,18 @@ def experiment_running(root: Path) -> Iterator[int]:
     """Mark an experiment running in the checkout at `root` for the `with` block.
 
     Raises `QuietReserved` naming the holding session instead when the quiet
-    reservation is held. Yields the descriptor of the running lock: passed to the
-    experiment's script, it keeps the experiment marked running while the script
-    lives.
+    reservation is held, and `RunnerPaused` while the job runner is paused.
+    Yields the descriptor of the running lock: passed to the experiment's
+    script, it keeps the experiment marked running while the script lives.
     """
     folder = _folder(root)
     with _guard(folder):
         held = holder(root)
         if held is not None:
             raise QuietReserved(held)
+        holds = pause_holds(root)
+        if holds:
+            raise RunnerPaused([hold.holder for hold in holds])
         running = open(folder / RUNNING_LOCK_NAME, "a")
         fcntl.flock(running, fcntl.LOCK_SH)
     with running:
@@ -151,7 +254,11 @@ def _guard(folder: Path) -> Iterator[None]:
 
 
 def _check_session(session: str) -> str:
-    session = session.strip()
-    if not session:
-        raise QuietRefused("a collection session needs a non-empty id")
-    return session
+    return _check_id(session, "a collection session")
+
+
+def _check_id(value: str, what: str) -> str:
+    value = value.strip()
+    if not value:
+        raise QuietRefused(f"{what} needs a non-empty id")
+    return value

@@ -1,0 +1,118 @@
+{
+  "about": "Timing reference for the Rust linear filters (ADR 0002): the Python system's apply_linear output, lookahead and alignment applied. Not for playback.",
+  "case": "zero_lookahead",
+  "case_note": "no lookahead, so the fit allows no alignment delay: both drives start at the target's moment",
+  "regenerate": "uv run speaker-correction runtime-reference",
+  "generator": "speaker_correction.runtime_timing",
+  "sample_format": "float32 little-endian",
+  "full_scale": 1.0,
+  "layout": "interleaved frames",
+  "channels": [
+    "left",
+    "right"
+  ],
+  "sample_rate": 48000,
+  "frames": 2304,
+  "input": "input.f32",
+  "expected": "expected.f32",
+  "taps": 32,
+  "lookahead": 0,
+  "lookback": 31,
+  "offsets": [
+    0,
+    31
+  ],
+  "offsets_note": "tap k sits at offset k - lookahead from the target's moment: negative offsets are the lookahead, positive the lookback",
+  "arrival_times": [
+    120,
+    120
+  ],
+  "alignment": [
+    0,
+    0
+  ],
+  "alignment_note": "the delay of the left then the right speaker's drive after the filters, applied once, from align_speakers of the arrival times",
+  "delays": [
+    0,
+    0
+  ],
+  "delays_note": "lookahead + alignment: speaker s's drive sample n answers to the target's moment n - delays[s]",
+  "python_span": [
+    0,
+    2304
+  ],
+  "python_span_note": "apply_linear's drives cover drive frames 0 to frames, cut to the input's length",
+  "rust_output_origin": 0,
+  "rust_output_origin_note": "Rust output frame n, streamed from rest from input frame 0, is drive frame n",
+  "startup": [
+    0,
+    0
+  ],
+  "startup_note": "speaker s's first startup[s] drive samples are silent whatever the input",
+  "valid": [
+    [
+      0,
+      2304
+    ],
+    [
+      0,
+      2304
+    ]
+  ],
+  "valid_note": "speaker s's drive frames from delays[s] to frames answer to the target's moments 0 to frames - delays[s]",
+  "impulses": {
+    "left": {
+      "frame": 0,
+      "amplitude": 0.5
+    },
+    "right": {
+      "frame": 128,
+      "amplitude": 0.5
+    }
+  },
+  "seeded": {
+    "start": 256,
+    "frames": 2048,
+    "rms": 0.1,
+    "seeds": [
+      3374,
+      3375
+    ]
+  },
+  "paths": {
+    "left_to_left": {
+      "file": "left_to_left.f32",
+      "input": "left",
+      "speaker": "left",
+      "seed": 3370,
+      "peak_offset": 0,
+      "peak": 0.8
+    },
+    "right_to_right": {
+      "file": "right_to_right.f32",
+      "input": "right",
+      "speaker": "right",
+      "seed": 3371,
+      "peak_offset": 0,
+      "peak": -0.7
+    },
+    "left_to_right": {
+      "file": "left_to_right.f32",
+      "input": "left",
+      "speaker": "right",
+      "seed": 3372,
+      "peak_offset": 3,
+      "peak": -0.3
+    },
+    "right_to_left": {
+      "file": "right_to_left.f32",
+      "input": "right",
+      "speaker": "left",
+      "seed": 3373,
+      "peak_offset": 6,
+      "peak": 0.25
+    }
+  },
+  "tolerance": 1e-06,
+  "tolerance_note": "largest absolute difference allowed between a Rust output sample and the expected one"
+}

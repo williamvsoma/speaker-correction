@@ -456,6 +456,7 @@ class TakeFailed(RuntimeError):
         self,
         stage: Stage,
         message: str,
+        *,
         fault: CaptureFault | LevelFault | SpeakerAsleep | None = None,
     ):
         super().__init__(message)
@@ -496,9 +497,12 @@ def record_take(
     block_frames: int = STOP_RULE.block_frames,
     capture_frames: int | None = None,
     guard: LevelGuard | None = None,
+    sum_test: Mapping[str, Scalar] | None = None,
     stimulus_frames: Mapping[str, tuple[int, int]] | None = None,
+    markers: Mapping[str, Scalar] | None = None,
     stop_latch: StopLatch | None = None,
     wake: WakeSection | None = None,
+    drive_level: Mapping[str, Scalar] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -513,11 +517,17 @@ def record_take(
     its clock; an input on the playback clock also says where in its samples
     playback began. The drive keeps its routing, where it played on the playback
     clock and the level it was checked at. `position`, `level`, `day`, `stimulus`
-    and `portion` go to the manifest as `write_take` takes them.
+    and `portion` go to the manifest as `write_take` takes them, and so does
+    `sum_test` for a take of a sum test set (`sum_test.record_sum_test_take`).
 
     `stimulus_frames` names parts of the drive, each `(start, end)` frames into it
     (the sweep of a sweep take, `sweep_stimulus`); the drive's playback table holds
     each as `<name>_start_frame` and `<name>_end_frame` on the playback clock.
+    `markers` goes to the manifest as the take's `[take.markers]` table (the sweep
+    markers of a long take, `long_take`). `drive_level` adds entries to the drive's
+    level table beside the levels it is checked at (the steady window's RMS of a
+    pink-noise take, `noise_stimulus`); an entry that would replace one of those is
+    refused as `TakeFailed('drive', ...)` before anything opens.
 
     A take ID already listed, a portion not spelled as the manifest spells it, a
     drive that is not (frames, channels) with at least one frame and exactly the
@@ -580,6 +590,15 @@ def record_take(
     played = grid / DRIVE_FULL_SCALE
     if wake is not None:
         _check_wake(wake, device, guard, block_frames, take_id)
+    drive_levels = dict(_checked_level(played, session))
+    taken = sorted(set(drive_levels) & set(drive_level or {}))
+    if taken:
+        raise TakeFailed(
+            "drive",
+            f"take {take_id!r}: the drive level entries {taken} would replace the levels "
+            "the drive is checked at",
+        )
+    drive_levels.update(drive_level or {})
     if guard is not None:
         try:
             guard.admit(played, position)
@@ -597,6 +616,7 @@ def record_take(
         }
         grid = np.concatenate([quantize_drive(np.asarray(wake.drive)), grid])
         played = grid / DRIVE_FULL_SCALE
+        drive_levels = {**_checked_level(played, session), **(drive_level or {})}
         if capture_frames is not None:
             capture_frames += offset
         awake = AwakeWatch(
@@ -675,7 +695,9 @@ def record_take(
                     **(clearance.manifest_entries() if clearance is not None else {}),
                 },
                 inputs=_mic_inputs(capture),
-                drive=_played_drive(grid, played, capture, session, frames, parts),
+                drive=_played_drive(grid, played, capture, session, frames, parts, drive_levels),
+                markers=markers,
+                sum_test=sum_test,
                 manifest=manifest,
                 data_folder=data_folder,
             )
@@ -845,6 +867,7 @@ def _played_drive(
     session: PlaybackSession,
     frames: int,
     parts: Mapping[str, tuple[int, int]],
+    level: Mapping[str, Scalar],
 ) -> Drive:
     start = capture.playback
     frames_played = min(len(played), frames)
@@ -863,7 +886,7 @@ def _played_drive(
         sample_rate=session.device.sample_rate,
         routing={SPEAKERS[channel]: channel for channel in range(played.shape[1])},
         playback=playback,
-        level=_checked_level(played, session),
+        level=level,
     )
 
 

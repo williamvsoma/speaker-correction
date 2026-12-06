@@ -27,7 +27,7 @@ Exit: in simulation, the linear baseline reduces held-out error, the effort pena
 
 ## Stage 2: rig and floor
 
-Set up playback and recording with a calibrated mic, following the [setup guide](setup-guide.md). Solve alignment (D-19). Measure the repeatability floor over minutes, an hour and a day. Use sweep snapshots every ten minutes during long takes (P-10). On every long take, predict each sweep from its two neighbours where available. This tests the harder 20-minute spacing. Use a take with five-minute sweeps only if the check fails (P-17). Temperature logging is optional.
+Set up playback and recording with a calibrated mic, following the [setup guide](setup-guide.md). Solve alignment (D-19). Measure the repeatability floor over minutes, an hour and a day. Use sweep snapshots every ten minutes during long takes (P-10). On every long take, predict each sweep from its two neighbours where available. This tests the harder 20-minute spacing. Use a take with five-minute sweeps only if the check fails (P-17). Check every long take with `speaker-correction neighbour-check`, against acceptance criteria set before measuring, and record the interval that passes as `drift.sweep_interval_minutes`. Temperature logging is optional.
 
 Use the UMIK-1 and condenser together first. If the long-recording alignment test fails, use an XLR measurement mic through the interface (Q-14).
 

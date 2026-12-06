@@ -36,14 +36,27 @@ record says the session holds: an `already_paused` worker stays paused, a repeat
 releases nothing more, and a worker that fails to resume is named. The reply
 from `pause` can be given back to it on standard input (`--state -`); it counts
 only where the desktop has no record of the session.
+
+A pause and a resume of one session never run at once: each holds the
+session's lock, `<id>.lock` beside its record, from start to end, and every
+change to the record is made under it. A `resume` that comes while the pause is
+still waiting on a worker (the MacBook gave up on it, or the connection dropped
+and the pause went on) ends that pause: it signals the pause, whose process id
+the record holds, which asks no further worker and stops waiting, then releases
+what the pause took. The resume marks the record released, so the session is
+over: a later `pause` with its id pauses nothing.
 """
 
+import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -83,9 +96,46 @@ has not confirmed it yet (work still runs); 1 for any other failure."""
 
 _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
+CANCEL = signal.SIGUSR1
+"""What a resume sends the session's pause still running, to end it."""
+CANCELLED = "the session's resume came while the pause was still waiting; it asked no more"
+
 
 class DesktopRefused(ValueError):
     """The session id or the state given back is not usable."""
+
+
+class _Cancelled(Exception):
+    """The session's resume ended the pause."""
+
+
+class _Cancel:
+    """The pause's side of a resume ending it: the signal handler marks the
+    pause cancelled and stops the control script it waits on."""
+
+    def __init__(self) -> None:
+        self.cancelled = False
+        self.child: subprocess.Popen | None = None
+
+    def __call__(self, signum, frame) -> None:
+        self.cancelled = True
+        self.stop_child()
+
+    def stop_child(self) -> None:
+        child = self.child
+        if child is not None and child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    def sleep(self, seconds: float) -> None:
+        """The runner pause's sleep: it ends the wait once cancelled."""
+        if self.cancelled:
+            raise _Cancelled
+        time.sleep(seconds)
+        if self.cancelled:
+            raise _Cancelled
 
 
 @dataclass(frozen=True)
@@ -115,10 +165,30 @@ def pause_desktop(session: str, desktop: Desktop, say: Say = lambda _: None) -> 
     """Pause the job runner, then Sandcastle, for `session`, and return the
     reply: each worker's state, whether the session holds it, and the detail."""
     session = check_session(session)
-    record = _load(desktop.records, session) or _new_record(session)
-    _pause_runner(session, desktop, record, say)
-    _pause_sandcastle(session, desktop, record, say)
-    return _reply("pause", record)
+    cancel = _Cancel()
+    # The handler is in place before the record names this process, so a
+    # resume's signal never finds the default action, which would end it.
+    try:
+        previous = signal.signal(CANCEL, cancel)
+    except ValueError:  # not the main thread: nothing can signal it anyway
+        previous = None
+    try:
+        with _session_lock(desktop.records, session):
+            record = _load(desktop.records, session) or _new_record(session)
+            if record.get("released"):
+                return _closed_reply(record)
+            record["pausing"] = os.getpid()
+            _save(desktop.records, record)
+            try:
+                _pause_runner(session, desktop, record, say, cancel)
+                _pause_sandcastle(session, desktop, record, say, cancel)
+            finally:
+                record.pop("pausing", None)
+                _save(desktop.records, record)
+            return _reply("pause", record)
+    finally:
+        if previous is not None:
+            signal.signal(CANCEL, previous)
 
 
 def pause_exit(reply: Mapping) -> int:
@@ -136,16 +206,38 @@ def resume_desktop(
     worker `resumed`, `left_paused` (paused by something else), `not_held`, or
     `failed` with the reason."""
     session = check_session(session)
-    record = _load(desktop.records, session)
-    if record is None:
-        record = _new_record(session)
-        if state is not None:
-            record["workers"] = _given_workers(session, state)
-    results = {
-        RUNNER: _resume_runner(session, desktop, record, say),
-        SANDCASTLE: _resume_sandcastle(desktop, record, say),
-    }
-    _save(desktop.records, record)
+    signalled: set[int] = set()
+
+    def end_pause() -> None:
+        """The lock is held: end the session's pause, if one is running."""
+        try:
+            record = _load(desktop.records, session)
+        except DesktopRefused:
+            return
+        pid = record.get("pausing") if record else None
+        if not isinstance(pid, int) or pid in signalled or pid == os.getpid():
+            return
+        signalled.add(pid)
+        say(f"resume: ending {session}'s pause still running (process {pid})")
+        try:
+            os.kill(pid, CANCEL)
+        except OSError:
+            pass
+
+    with _session_lock(desktop.records, session, busy=end_pause):
+        record = _load(desktop.records, session)
+        if record is None:
+            record = _new_record(session)
+            if state is not None:
+                record["workers"] = _given_workers(session, state)
+        results = {
+            RUNNER: _resume_runner(session, desktop, record, say),
+            SANDCASTLE: _resume_sandcastle(desktop, record, say),
+        }
+        record["released"] = True
+        record.pop("pausing", None)
+        record["updated_at"] = datetime.now(UTC).isoformat()
+        _save(desktop.records, record)
     return {
         "session": session,
         "command": "resume",
@@ -171,9 +263,14 @@ def summary(reply: Mapping) -> str:
 # The job runner.
 
 
-def _pause_runner(session: str, desktop: Desktop, record: dict, say: Say) -> None:
+def _pause_runner(
+    session: str, desktop: Desktop, record: dict, say: Say, cancel: _Cancel
+) -> None:
     before = record["workers"].get(RUNNER, {})
     root = desktop.runner
+    if cancel.cancelled:
+        _set(record, desktop, RUNNER, FAILED, held=bool(before.get("held")), reason=CANCELLED)
+        return
     if not (root / ".git").exists():
         _set(record, desktop, RUNNER, FAILED, held=bool(before.get("held")),
              reason=f"no job runner checkout at {root}")
@@ -183,7 +280,10 @@ def _pause_runner(session: str, desktop: Desktop, record: dict, say: Say) -> Non
     _set(record, desktop, RUNNER, REQUESTED, held=True)
     say(f"runner: pausing in {root}")
     try:
-        paused = pause(root, session, timeout=desktop.runner_timeout)
+        paused = pause(root, session, timeout=desktop.runner_timeout, sleep=cancel.sleep)
+    except _Cancelled:
+        _set(record, desktop, RUNNER, FAILED, held=True, reason=CANCELLED)
+        return
     except QuietUnconfirmed as error:
         _set(record, desktop, RUNNER, FAILED, held=True, reason=str(error), unconfirmed=True)
         return
@@ -206,6 +306,8 @@ def _resume_runner(session: str, desktop: Desktop, record: dict, say: Say) -> di
     except (QuietRefused, OSError) as error:
         return {"state": FAILED, "reason": f"the runner did not resume: {error}"}
     worker["held"] = False
+    if not resumed.released:
+        return {"state": NOT_HELD, "detail": resumed.report()}
     state = LEFT_PAUSED if resumed.remaining else RESUMED
     return {"state": state, "detail": resumed.report()}
 
@@ -221,15 +323,23 @@ def _holds(root: Path, session: str) -> bool:
 # Sandcastle.
 
 
-def _pause_sandcastle(session: str, desktop: Desktop, record: dict, say: Say) -> None:
+def _pause_sandcastle(
+    session: str, desktop: Desktop, record: dict, say: Say, cancel: _Cancel
+) -> None:
     before = record["workers"].get(SANDCASTLE, {})
     ours = bool(before.get("held"))
     control = desktop.sandcastle / CONTROL
+    if cancel.cancelled:
+        _set(record, desktop, SANDCASTLE, FAILED, held=ours, reason=CANCELLED)
+        return
     if not control.exists():
         _set(record, desktop, SANDCASTLE, FAILED, held=ours,
              reason=f"no {CONTROL} in {desktop.sandcastle}")
         return
-    code, text = _control(desktop, ["status"], say)
+    code, text = _control(desktop, ["status"], say, cancel)
+    if cancel.cancelled:
+        _set(record, desktop, SANDCASTLE, FAILED, held=ours, reason=CANCELLED)
+        return
     if code == 4:
         ours = True  # no pause is requested: this session requests it
     elif code not in (0, 3):
@@ -237,10 +347,15 @@ def _pause_sandcastle(session: str, desktop: Desktop, record: dict, say: Say) ->
              reason=f"its status could not be read (exit {code}): {text}")
         return
     _set(record, desktop, SANDCASTLE, REQUESTED if ours else ALREADY_PAUSED, held=ours)
-    code, text = _control(desktop, ["pause", "--wait", f"{desktop.sandcastle_wait:g}"], say)
+    code, text = _control(
+        desktop, ["pause", "--wait", f"{desktop.sandcastle_wait:g}"], say, cancel
+    )
     if ours and not before.get("held") and "already requested" in text:
         ours = False  # another request came in between the status and the pause
-    if code == 0:
+    if cancel.cancelled:
+        # The request may stand: the resume, waiting on the lock, clears it.
+        _set(record, desktop, SANDCASTLE, FAILED, held=ours, reason=CANCELLED)
+    elif code == 0:
         state = ACQUIRED if ours else ALREADY_PAUSED
         _set(record, desktop, SANDCASTLE, state, held=ours, detail=_last(text))
     elif code == 3:
@@ -262,9 +377,12 @@ def _resume_sandcastle(desktop: Desktop, record: dict, say: Say) -> dict:
     return {"state": RESUMED, "detail": _last(text)}
 
 
-def _control(desktop: Desktop, arguments: list[str], say: Say) -> tuple[int, str]:
+def _control(
+    desktop: Desktop, arguments: list[str], say: Say, cancel: _Cancel | None = None
+) -> tuple[int, str]:
     """Run collection-control.sh in the Sandcastle checkout, passing on what it
-    says as it says it, and return its exit status and output."""
+    says as it says it, and return its exit status and output. A cancelled
+    pause stops it, with whatever it started, in its own process group."""
     command = [str(desktop.sandcastle / CONTROL), *arguments]
     try:
         process = subprocess.Popen(
@@ -274,15 +392,23 @@ def _control(desktop: Desktop, arguments: list[str], say: Say) -> tuple[int, str
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             text=True,
+            start_new_session=True,
         )
     except OSError as error:
         return 1, f"{command[0]} could not be run: {error}"
+    if cancel is not None:
+        cancel.child = process
+        if cancel.cancelled:  # the signal came before the child was known
+            cancel.stop_child()
     lines = []
     assert process.stdout is not None
     for line in process.stdout:
         lines.append(line.rstrip("\n"))
         say(f"sandcastle: {lines[-1]}")
-    return process.wait(), "\n".join(lines).strip()
+    code = process.wait()
+    if cancel is not None:
+        cancel.child = None
+    return code, "\n".join(lines).strip()
 
 
 # Common to both.
@@ -340,6 +466,47 @@ def read_state(text: str) -> dict:
     if not isinstance(state, dict):
         raise DesktopRefused("the state given is not a desktop pause reply")
     return state
+
+
+def _closed_reply(record: Mapping) -> dict:
+    """The pause of a session already resumed: it asks no worker."""
+    reason = (
+        f"session {record['session']} was already resumed and is over; "
+        "a new session pauses with a new id"
+    )
+    workers = {
+        name: {
+            "state": FAILED,
+            "held": bool((record["workers"].get(name) or {}).get("held")),
+            "reason": reason,
+        }
+        for name in WORKERS
+    }
+    return {"session": record["session"], "command": "pause", "ok": False, "workers": workers}
+
+
+@contextmanager
+def _session_lock(
+    records: Path, session: str, busy: Callable[[], None] | None = None
+) -> Iterator[None]:
+    """Hold the session's lock, so that its pause and its resume never run at
+    once. While another holds it, `busy` is called every 50 ms, if given."""
+    records.mkdir(parents=True, exist_ok=True)
+    with open(records / f"{session}.lock", "a") as lock:
+        if busy is None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    busy()
+                    time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def _new_record(session: str) -> dict:

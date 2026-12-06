@@ -15,13 +15,15 @@ import pytest
 from fake_sandcastle import FakeSandcastle, wait_until
 
 from speaker_correction.desktop import RECORDS
-from speaker_correction.quiet import experiment_runs, hold_pause, pause_holds
+from speaker_correction.quiet import experiment_runs, hold_pause, pause_holds, release_pause
 from speaker_correction.runner import owning
 
 # Holds the running lock, as an experiment and its script do, until stopped.
 FAKE_JOB = """\
-import fcntl, pathlib, sys, time
+import fcntl, pathlib, signal, sys, time
 root = pathlib.Path(sys.argv[1])
+if sys.argv[2:] == ["stubborn"]:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 lock = open(root / ".runs" / "running.lock", "a")
 fcntl.flock(lock, fcntl.LOCK_SH)
 (root / "job-ready").write_text("")
@@ -36,12 +38,11 @@ def sandcastle(tmp_path: Path):
     fake.stop()
 
 
-@pytest.fixture
-def running_job(checkout: Path):
+def run_job(checkout: Path, *how: str):
     """A job the runner is running: a fake experiment holding the running lock."""
     (checkout / ".runs").mkdir(exist_ok=True)
     job = subprocess.Popen(
-        [sys.executable, "-c", FAKE_JOB, str(checkout)], start_new_session=True
+        [sys.executable, "-c", FAKE_JOB, str(checkout), *how], start_new_session=True
     )
     wait_until(lambda: (checkout / "job-ready").exists(), "the fake job holds the lock")
     with owning(checkout, "serve", "cpu") as owner:
@@ -50,6 +51,17 @@ def running_job(checkout: Path):
     if job.poll() is None:
         job.kill()
     job.wait()
+
+
+@pytest.fixture
+def running_job(checkout: Path):
+    yield from run_job(checkout)
+
+
+@pytest.fixture
+def stubborn_job(checkout: Path):
+    """A running job that ignores SIGTERM: the pause waits out its grace period."""
+    yield from run_job(checkout, "stubborn")
 
 
 def options(checkout: Path, sandcastle: FakeSandcastle) -> list[str]:
@@ -332,3 +344,104 @@ def test_a_missing_runner_checkout_fails_the_runner_only(tmp_path, sandcastle):
     assert states(reply) == {"runner": "failed", "sandcastle": "acquired"}
     assert "no job runner checkout" in reply["workers"]["runner"]["reason"]
     assert not missing.exists()
+
+
+def test_a_resume_during_a_pause_still_waiting_on_sandcastle_ends_the_session(
+    checkout, running_job, sandcastle
+):
+    sandcastle.ticket(3.0)
+    sandcastle.start()
+    wait_until(lambda: sandcastle.activity == "working", "a ticket is being worked")
+    path = sandcastle.root / RECORDS / "s1.json"
+
+    process = subprocess.Popen(
+        [sys.executable, "-m", "speaker_correction.cli", "desktop", "pause",
+         "--session", "s1", *options(checkout, sandcastle), "--wait", "10"],
+        cwd=sandcastle.root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    def asked_sandcastle() -> bool:
+        if not path.exists():
+            return False
+        workers = json.loads(path.read_text())["workers"]
+        return workers.get("sandcastle", {}).get("state") == "requested"
+
+    wait_until(asked_sandcastle, "the pause has reached Sandcastle")
+    # The MacBook gives up on the pause and ends the session.
+    code, reply, done = desktop("resume", "s1", checkout, sandcastle)
+    out, err = process.communicate(timeout=60)
+
+    assert code == 0, done.stderr
+    assert states(reply) == {"runner": "resumed", "sandcastle": "resumed"}
+    pause_reply = json.loads(out)
+    assert process.returncode == 1, err
+    assert pause_reply["workers"]["sandcastle"]["state"] == "failed"
+    assert "resume" in pause_reply["workers"]["sandcastle"]["reason"]
+    # Nothing stays paused, and the record says so.
+    assert holders(checkout) == []
+    assert not sandcastle.requested
+    record = json.loads(path.read_text())
+    assert record["released"] is True
+    assert not any(worker["held"] for worker in record["workers"].values())
+
+    code, reply, done = desktop("resume", "s1", checkout, sandcastle)
+
+    assert code == 0, done.stderr
+    assert states(reply) == {"runner": "not_held", "sandcastle": "not_held"}
+
+
+def test_a_pause_after_the_sessions_resume_pauses_nothing(checkout, sandcastle):
+    sandcastle.start()
+    assert desktop("pause", "s1", checkout, sandcastle)[0] == 0
+    assert desktop("resume", "s1", checkout, sandcastle)[0] == 0
+
+    code, reply, done = desktop("pause", "s1", checkout, sandcastle)
+
+    assert code == 1
+    assert states(reply) == {"runner": "failed", "sandcastle": "failed"}
+    assert "already resumed" in reply["workers"]["runner"]["reason"]
+    assert holders(checkout) == [] and not sandcastle.requested
+
+
+def test_a_runner_hold_already_gone_is_not_held_on_resume(checkout, sandcastle):
+    sandcastle.start()
+    assert desktop("pause", "s1", checkout, sandcastle)[0] == 0
+    # The record says the session holds the runner, but its hold is gone.
+    release_pause(checkout, "s1")
+
+    code, reply, done = desktop("resume", "s1", checkout, sandcastle)
+
+    assert code == 0, done.stderr
+    assert states(reply) == {"runner": "not_held", "sandcastle": "resumed"}
+    assert "s1 held no pause" in reply["workers"]["runner"]["detail"]
+
+
+def test_a_resume_while_the_runner_is_being_stopped_keeps_sandcastle_unasked(
+    checkout, stubborn_job, sandcastle
+):
+    sandcastle.start()
+    process = subprocess.Popen(
+        [sys.executable, "-m", "speaker_correction.cli", "desktop", "pause",
+         "--session", "s1", *options(checkout, sandcastle)],
+        cwd=sandcastle.root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    # The pause has taken its hold and waits for the job, which ignores SIGTERM.
+    wait_until(lambda: holders(checkout) == ["s1"], "the pause holds the runner")
+
+    code, reply, done = desktop("resume", "s1", checkout, sandcastle)
+    out, err = process.communicate(timeout=20)
+
+    assert code == 0, done.stderr
+    assert states(reply) == {"runner": "resumed", "sandcastle": "not_held"}
+    pause_reply = json.loads(out)
+    assert states(pause_reply) == {"runner": "failed", "sandcastle": "failed"}
+    # The pause asked Sandcastle nothing after the resume: nothing stays paused.
+    assert holders(checkout) == []
+    assert not sandcastle.requested
+    assert sandcastle.activity == "working"

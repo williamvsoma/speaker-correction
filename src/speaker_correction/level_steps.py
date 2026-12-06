@@ -38,11 +38,13 @@ playback gain lost). A step whose shortfall exceeds `tolerance_db` is not in ste
 the first such step is the series' first shortfall, the first sign of limiting.
 
 A step is only compared like for like: the same stimulus at another level. A burst
-step must have the series' first step's frequency, burst length, fade, count, rest
-and speakers; a noise step its duration, band, fade, seed, speakers and settling,
+step must have the frequency, burst length, fade, count, rest and speakers of the
+step it is compared with (the last usable step, or the series' first step read as
+measured while there is none yet: a step that is not usable is never the
+reference); a noise step its duration, band, fade, seed, speakers and settling,
 with the band above the crossover. The capture is fixed gain: the pressure in
-pascals with the series' first step's pascals of full scale and the same value of
-each capture entry naming a gain. A step that is not, or whose pressure is not the
+pascals with that step's pascals of full scale and the same value of each capture
+entry naming a gain. A step that is not, or whose pressure is not the
 take's own on the playback grid, is `unusable`. A step with any window frame the
 grid take or the pressure's usable span lacks, a pressure that is not finite there,
 or a drive that did not play through it is `missing`. A step whose recording is on
@@ -50,6 +52,11 @@ its rail anywhere it is read is `clipped`. None of them has a change, and none i
 a shortfall: an unusable capture is told apart from a measured one. Step numbers a
 series skips are its missing steps, and steps played out of their numbered order
 are named.
+
+A series is "in step throughout" only when every step after its first usable one
+was compared and in step. Otherwise its verdict claims no more than was measured:
+the highest step read in step (`in_step_through`) and the steps not read, or that
+no step was compared.
 """
 
 import math
@@ -221,6 +228,52 @@ class LevelStepSeries:
         """The first step in playback order that is not in step."""
         return next((s for s in self.steps if s.in_step is False), None)
 
+    @property
+    def in_step_through(self) -> LevelStep | None:
+        """The last step in playback order compared and in step before any
+        shortfall: how far the series was read in step. None when no step was
+        compared (none usable, or only one) or the first compared fell short."""
+        through = None
+        for s in self.steps:
+            if s.in_step is False:
+                break
+            if s.in_step:
+                through = s
+        return through
+
+    @property
+    def not_read(self) -> tuple[LevelStep, ...]:
+        """The steps after the first usable one that were not compared: unusable,
+        missing or clipped."""
+        first = next((i for i, s in enumerate(self.steps) if s.usable), len(self.steps))
+        return tuple(s for s in self.steps[first + 1 :] if s.in_step is None)
+
+    @property
+    def in_step_throughout(self) -> bool:
+        """Every step after the first usable one was measured, compared and in
+        step: only then is the series clean up to its top step."""
+        return (
+            self.first_shortfall is None
+            and self.in_step_through is not None
+            and not self.not_read
+        )
+
+    def verdict(self) -> str:
+        """The series' level-check verdict, claiming no more than was measured."""
+        shortfall = self.first_shortfall
+        if shortfall is not None:
+            return f"first shortfall: step {shortfall.step} ({shortfall.take_id})"
+        if self.in_step_throughout:
+            return "in step throughout"
+        through = self.in_step_through
+        if through is None:
+            return "no step compared"
+        skipped = [str(s.step) if s.step is not None else s.take_id for s in self.not_read]
+        return (
+            f"in step up to step {through.step} ({through.take_id}); "
+            f"step{'s' if len(skipped) > 1 else ''} {', '.join(skipped)} not read"
+        )
+
     def describe(self) -> str:
         what = (
             f"{self.frequency_hz:g} Hz bursts"
@@ -252,16 +305,12 @@ class LevelStepSeries:
         if self.missing_steps:
             lines.append(f"  missing steps: {', '.join(map(str, self.missing_steps))}")
         lines += [f"  {p}" for p in self.problems]
-        shortfall = self.first_shortfall
-        lines.append(
-            "  in step throughout"
-            if shortfall is None
-            else f"  first shortfall: step {shortfall.step} ({shortfall.take_id})"
-        )
+        lines.append(f"  {self.verdict()}")
         return "\n".join(lines)
 
     def result(self) -> dict[str, Any]:
         shortfall = self.first_shortfall
+        through = self.in_step_through
         return {
             "kind": self.kind,
             "series": self.series,
@@ -271,6 +320,10 @@ class LevelStepSeries:
             "missing_steps": list(self.missing_steps),
             "problems": list(self.problems),
             "first_shortfall": None if shortfall is None else shortfall.take_id,
+            "in_step_through": None if through is None else through.take_id,
+            "in_step_throughout": self.in_step_throughout,
+            "not_read": [s.take_id for s in self.not_read],
+            "verdict": self.verdict(),
             "steps": [s.result() for s in self.steps],
         }
 
@@ -369,29 +422,36 @@ def measure_level_steps(
 
 
 def _compare(members: list[LevelStep], tolerance_db: float) -> list[LevelStep]:
-    """The series' steps with like-for-like and fixed-gain checked against its first
-    step, and each usable step's changes from the last usable one before it."""
-    first = members[0]
+    """The series' steps with like-for-like and fixed-gain checked against the step
+    each is compared with, and each usable step's changes from it: the last usable
+    step before it, or the series' first step read as measured while there is none
+    yet. A step that is not usable is never the reference."""
     out = []
     last: LevelStep | None = None
     for step in members:
+        reference = last or next((s for s in members if s.status == MEASURED), None)
         problems = []
-        if step.shape is not None and first.shape is not None and step.shape != first.shape:
+        if reference is None or reference is step:
+            out.append(step)
+            if step.status == MEASURED:
+                last = step
+            continue
+        if step.shape is not None and reference.shape is not None and step.shape != reference.shape:
             problems.append(
-                f"not like for like with step {first.step} ({first.take_id}): "
-                + _shape_difference(step, first)
+                f"not like for like with step {reference.step} ({reference.take_id}): "
+                + _shape_difference(step, reference)
             )
-        if step.pa_per_full_scale is not None and first.pa_per_full_scale is not None:
-            if not math.isclose(step.pa_per_full_scale, first.pa_per_full_scale, rel_tol=1e-9):
+        if step.pa_per_full_scale is not None and reference.pa_per_full_scale is not None:
+            if not math.isclose(step.pa_per_full_scale, reference.pa_per_full_scale, rel_tol=1e-9):
                 problems.append(
                     f"its pressure has {step.pa_per_full_scale:.6g} pascals of full scale, step "
-                    f"{first.step}'s {first.pa_per_full_scale:.6g}: the gain is not fixed"
+                    f"{reference.step}'s {reference.pa_per_full_scale:.6g}: the gain is not fixed"
                 )
-        for key in sorted(set(step.gains) | set(first.gains)):
-            if step.gains.get(key) != first.gains.get(key):
+        for key in sorted(set(step.gains) | set(reference.gains)):
+            if step.gains.get(key) != reference.gains.get(key):
                 problems.append(
-                    f"capture {key} {step.gains.get(key)!r}, step {first.step}'s "
-                    f"{first.gains.get(key)!r}: the gain is not fixed"
+                    f"capture {key} {step.gains.get(key)!r}, step {reference.step}'s "
+                    f"{reference.gains.get(key)!r}: the gain is not fixed"
                 )
         if problems and step.status == MEASURED:
             step = _with(step, status=UNUSABLE, problems=(*problems, *step.problems))

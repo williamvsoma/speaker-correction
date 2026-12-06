@@ -47,6 +47,7 @@ from speaker_correction.measurement import xlr_setup
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.playback_grid import prepare_playback_grid_take
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS, cold_state
+from speaker_correction.repeat_difference import GAIN_KEY
 from speaker_correction.takes import load_take, write_take
 from speaker_correction.tone_burst import ToneBurst
 from speaker_correction.umik_take import CalibratedUmikTake
@@ -466,3 +467,117 @@ def test_the_report_describes_each_series_and_gives_a_result(folders):
     [series] = result["series"]
     assert series["first_shortfall"] == "b3"
     assert series["steps"][2]["shortfall_db"] == pytest.approx(2.0, abs=0.02)
+
+
+def gained_copy(folders, source, take_id, gain):
+    """Take `source` written again as `take_id` with a capture entry naming the
+    mic's gain, as a manifest records it (`repeat_difference.GAIN_KEY`)."""
+    data, manifest = folders
+    take = load_take(source, manifest=manifest, data_folder=data)
+    write_take(
+        take_id,
+        position=take.position,
+        level=take.level,
+        day=take.day,
+        stimulus=take.stimulus,
+        portion=take.portion.value,
+        capture={**take.capture, GAIN_KEY: gain},
+        inputs=list(take.inputs),
+        drive=take.drive,
+        manifest=manifest,
+        data_folder=data,
+    )
+    return take_id
+
+
+def test_an_unusable_first_step_is_never_the_reference_for_like_for_like_or_fixed_gain(
+    folders,
+):
+    data, manifest = folders
+    ids = [
+        gained_copy(folders, source, f"g{n}", "18 dB")
+        for n, source in enumerate(burst_series(folders), start=1)
+    ]
+    takes = [calibrated(folders, ids[0], units="relative")]
+    takes += [calibrated(folders, t) for t in ids[1:]]
+
+    report = measure_level_steps(takes, delay_frames=DELAY, manifest=manifest, data_folder=data)
+
+    [series] = report.series
+    one, two, three, four = series.steps
+    assert one.status == UNUSABLE and "pascals" in one.problems[0]
+    assert two.status == MEASURED and two.against is None
+    for previous, step in ((two, three), (three, four)):
+        assert step.status == MEASURED, step.problems
+        assert step.against == previous.take_id
+        assert step.input_change_db == pytest.approx(3.0, abs=0.01)
+        assert step.in_step
+    assert series.in_step_through is four
+    assert series.in_step_throughout
+    assert series.describe().endswith("  in step throughout")
+
+
+def test_a_gain_changed_after_an_unusable_first_step_is_still_not_fixed_gain(folders):
+    data, manifest = folders
+    sources = burst_series(folders)
+    gains = ("18 dB", "18 dB", "18 dB", "24 dB")
+    ids = [
+        gained_copy(folders, source, f"g{n}", gain)
+        for n, (source, gain) in enumerate(zip(sources, gains, strict=True), start=1)
+    ]
+    takes = [calibrated(folders, ids[0], units="relative")]
+    takes += [calibrated(folders, t) for t in ids[1:]]
+
+    report = measure_level_steps(takes, delay_frames=DELAY, manifest=manifest, data_folder=data)
+
+    four = report.series[0].steps[3]
+    assert four.status == UNUSABLE
+    assert "capture gain '24 dB', step 3's '18 dB'" in four.problems[0]
+
+
+def test_a_series_whose_last_step_is_clipped_is_in_step_only_up_to_the_step_before(folders):
+    ids = [
+        burst_take(folders, "b1", 1, -30.0),
+        burst_take(folders, "b2", 2, -27.0),
+        clipped_copy(folders, burst_take(folders, "b3-clean", 3, -24.0), "b3"),
+    ]
+
+    report = measure(folders, ids)
+
+    [series] = report.series
+    assert series.first_shortfall is None
+    assert series.in_step_through is series.steps[1]
+    assert not series.in_step_throughout
+    text = series.describe()
+    assert "in step throughout" not in text
+    assert text.endswith("  in step up to step 2 (b2); step 3 not read")
+    [result] = report.result()["series"]
+    assert result["in_step_through"] == "b2"
+    assert result["in_step_throughout"] is False
+
+
+def test_a_series_with_no_usable_step_compares_no_step(folders):
+    data, manifest = folders
+    ids = burst_series(folders)[:3]
+    takes = [calibrated(folders, t, units="relative") for t in ids]
+
+    report = measure_level_steps(takes, delay_frames=DELAY, manifest=manifest, data_folder=data)
+
+    [series] = report.series
+    assert all(s.status == UNUSABLE for s in series.steps)
+    assert series.first_shortfall is None
+    assert series.in_step_through is None
+    assert not series.in_step_throughout
+    assert series.describe().endswith("  no step compared")
+    [result] = report.result()["series"]
+    assert result["in_step_through"] is None
+    assert result["in_step_throughout"] is False
+
+
+def test_a_series_of_one_usable_step_compares_no_step(folders):
+    report = measure(folders, [burst_take(folders, "b1", 1, -30.0)])
+
+    [series] = report.series
+    assert series.in_step_through is None
+    assert not series.in_step_throughout
+    assert series.describe().endswith("  no step compared")

@@ -21,6 +21,7 @@ mod residual;
 mod sha256;
 mod stereo;
 mod sustained;
+mod true_peak;
 
 pub use corrector::{Corrector, OutputFault};
 pub use export::{
@@ -37,6 +38,7 @@ pub use sustained::{
     NotAdmitted, PlaybackHistory, RINGING_S, SLOW_TIME_CONSTANT_S, SpeakerHistory, SustainedCheck,
     SustainedLimits, SustainedVerdict,
 };
+pub use true_peak::{TRUE_PEAK_DELAY, TruePeakCheck};
 
 /// Bypass: the corrector switched out. The output is the input, sample for
 /// sample: off means bypass, not silence (ADR 0002).

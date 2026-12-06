@@ -31,6 +31,21 @@ speaker-correction jobs resume --holder <id>
     quiet is not confirmed (the hold stays). resume releases only this holder's
     hold and is safe to repeat. A hold never expires.
 
+speaker-correction desktop pause --session <id> [--runner <checkout>] [--sandcastle <checkout>]
+        [--timeout <seconds>] [--wait <seconds>]
+speaker-correction desktop resume --session <id> [--state -] [--runner <checkout>]
+        [--sandcastle <checkout>]
+    Run on the desktop over SSH by the collection program (ADR 0004, Quiet):
+    pause the job runner and then Sandcastle for a collection session, or
+    release what the session holds on them (desktop.py). Each prints one JSON
+    object on standard output giving each worker's state: for pause acquired,
+    already_paused or failed with the reason; for resume resumed, left_paused,
+    not_held or failed. pause exits 0 once both are confirmed paused with no
+    work of either running, 3 when every pause stands but one is not confirmed
+    yet, 1 otherwise; resume exits 1 when a worker fails to resume. Nothing is
+    rolled back on a failure, a dropped connection leaves the pause held, and
+    resume is safe to repeat. --state - reads the pause reply on standard input.
+
 speaker-correction jobs list [--data-root <folder>]
     The job runner owning this checkout, if any, and every job declared by
     experiments/<name>/job.toml, in name order, with its state: pending,
@@ -127,6 +142,7 @@ speaker-correction bass-rolloff [--data-root <folder>] [--output-dir <folder>]
 """
 
 import argparse
+import json
 import signal
 import sys
 from pathlib import Path
@@ -149,6 +165,21 @@ from speaker_correction.collection import (
     collect,
     plan_status,
     read_plan,
+)
+from speaker_correction.desktop import (
+    DEFAULT_RUNNER,
+    DEFAULT_SANDCASTLE,
+    RECORDS,
+    SANDCASTLE_WAIT_SECONDS,
+    Desktop,
+    DesktopRefused,
+    emit,
+    pause_desktop,
+    pause_exit,
+    read_state,
+    resume_desktop,
+    resume_exit,
+    summary,
 )
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
@@ -303,6 +334,46 @@ def main(argv: list[str] | None = None) -> int:
     )
     list_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
 
+    desktop = commands.add_parser(
+        "desktop", help="pause or resume the desktop's job runner and Sandcastle for a session"
+    )
+    desktop_commands = desktop.add_subparsers(dest="desktop_command", required=True)
+    desktop_pause = desktop_commands.add_parser(
+        "pause", help="pause the job runner and Sandcastle and confirm both"
+    )
+    desktop_resume = desktop_commands.add_parser(
+        "resume", help="release what this session holds on the job runner and Sandcastle"
+    )
+    for desktop_parser in (desktop_pause, desktop_resume):
+        desktop_parser.add_argument("--session", required=True, help="the collection session's id")
+        desktop_parser.add_argument(
+            "--runner", type=Path, default=DEFAULT_RUNNER, help=f"default {DEFAULT_RUNNER}"
+        )
+        desktop_parser.add_argument(
+            "--sandcastle",
+            type=Path,
+            default=DEFAULT_SANDCASTLE,
+            help=f"default {DEFAULT_SANDCASTLE}",
+        )
+    desktop_pause.add_argument(
+        "--timeout",
+        type=float,
+        default=CONFIRM_TIMEOUT_SECONDS,
+        help=f"seconds for the runner's job to end (default {CONFIRM_TIMEOUT_SECONDS:g})",
+    )
+    desktop_pause.add_argument(
+        "--wait",
+        type=float,
+        default=SANDCASTLE_WAIT_SECONDS,
+        help="seconds for Sandcastle to finish the work it has started "
+        f"(default {SANDCASTLE_WAIT_SECONDS:g})",
+    )
+    desktop_resume.add_argument(
+        "--state",
+        choices=["-"],
+        help="read the pause's reply on standard input; used where the desktop has no record",
+    )
+
     simulate_parser = commands.add_parser(
         "simulate",
         help="fit a linear corrector to a simulated room and print its held-out error",
@@ -444,6 +515,13 @@ def main(argv: list[str] | None = None) -> int:
             collect_parser.error("a run needs --position, the mic position the mics are at now")
         return collect_command(arguments)
 
+    if arguments.command == "desktop":
+        for option in ("timeout", "wait"):
+            value = getattr(arguments, option, 0.0)
+            if not 0 <= value < float("inf"):
+                desktop_pause.error(f"--{option} must be 0 or more, not {value}")
+        return desktop_command(arguments)
+
     if arguments.command == "stop":
         if arguments.stop_command == "clear" and not (arguments.reason or "").strip():
             stop_clear.error("a stop is cleared with --reason, for the log and the manifest")
@@ -578,6 +656,43 @@ def main(argv: list[str] | None = None) -> int:
         print("speaker-correction: stopped; no result collected", file=sys.stderr)
         return 130
     return 0
+
+
+def desktop_command(arguments: argparse.Namespace) -> int:
+    """`desktop pause` and `desktop resume`, run on the desktop over SSH."""
+    # A dropped SSH connection hangs up on the command: it goes on to the end,
+    # so the pause it took is recorded, and nothing is undone.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        root = checkout_root(Path.cwd())
+    except JobFailed as error:
+        emit(f"speaker-correction: run it in the desktop checkout: {error}", sys.stderr)
+        return 1
+    desktop = Desktop(
+        runner=arguments.runner.expanduser().resolve(),
+        sandcastle=arguments.sandcastle.expanduser().resolve(),
+        records=root / RECORDS,
+        runner_timeout=getattr(arguments, "timeout", 0.0),
+        sandcastle_wait=getattr(arguments, "wait", 0.0),
+    )
+
+    def say(text: str) -> None:
+        emit(text, sys.stderr)
+
+    try:
+        if arguments.desktop_command == "pause":
+            reply = pause_desktop(arguments.session, desktop, say)
+            code = pause_exit(reply)
+        else:
+            state = read_state(sys.stdin.read()) if arguments.state == "-" else None
+            reply = resume_desktop(arguments.session, desktop, state, say)
+            code = resume_exit(reply)
+    except DesktopRefused as error:
+        emit(f"speaker-correction: {error}", sys.stderr)
+        return 1
+    emit(summary(reply), sys.stderr)
+    emit(json.dumps(reply))
+    return code
 
 
 def collect_command(arguments: argparse.Namespace) -> int:

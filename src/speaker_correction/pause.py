@@ -65,6 +65,11 @@ class Paused:
     stopped: str | None
     """The job the pause stopped; it stays pending. None when none ran."""
 
+    @property
+    def held_by_others(self) -> tuple[str, ...]:
+        """What kept the runner quiet before, less this holder's own earlier hold."""
+        return tuple(what for what in self.already if what != f"paused by {self.holder}")
+
     def report(self) -> str:
         if self.acquired:
             said = f"paused for {self.holder}"

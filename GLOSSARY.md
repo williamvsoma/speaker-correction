@@ -293,6 +293,10 @@ What a collection session holds on the MacBook so that nothing trains while a ta
 
 What a collection session holds on the desktop so that the [job runner](#job-runner) trains nothing while a take is recorded. Taking it stops the job running, which stays pending, and succeeds only once no experiment runs. Several sessions can hold it at once; each releases only its own hold, and it never expires. See [the job runner doc](docs/agents/job-runner.md#pausing-the-runner-for-a-collection-session).
 
+## Desktop pause
+
+What a collection session holds on the desktop as a whole: the [runner pause](#runner-pause) and Sandcastle's pause, taken by one command over SSH and released by one. It succeeds only once both are confirmed, and reports each worker as acquired (paused by this session), already paused or failed. The release undoes only what the session acquired. See [the Sandcastle doc](docs/agents/sandcastle.md#pausing-the-whole-desktop).
+
 ## Playback gain
 
 How loud the mic hears what is played: the mic's calibrated level in dB [SPL](#spl) minus the level of the signal sent to the speakers in [dBFS](#dbfs), over the same stretch of time. It is the sound level the same signal would make at 0 dBFS, so it stays put when the playback level changes, as long as the speakers stay below their [limiter](#limiter). The stop rule's expected ranges are ranges of it. See [the stop rule](rig/stop-rule.md).

@@ -8,7 +8,7 @@ D-11 puts the corrector on the connected computer. Stage 6 of the roadmap runs i
 
 ## Decision
 
-The corrector that runs while music plays is written in Rust. It holds only what runs at listening time: the four linear filters, the chosen network, the output check (P-22) and bypass. Training and fitting stay in Python ([0001](0001-building-starts-with-an-offline-python-system.md)).
+The corrector that runs while music plays is written in Rust. It holds only what runs at listening time: the four linear filters, the chosen network, the output check (P-22) and bypass. The true-peak pre-check on the live path is proposed as P-42 ([decisions](decisions.md#waiting-for-discussion)) and built in the core pending William's confirmation. Training and fitting stay in Python ([0001](0001-building-starts-with-an-offline-python-system.md)).
 
 Each Rust part is tested against files of the Python system's output for the same input, sample for sample, within a stated tolerance. The Python system stays the reference.
 

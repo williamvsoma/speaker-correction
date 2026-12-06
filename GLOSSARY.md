@@ -305,6 +305,14 @@ What a collection session holds on the desktop so that the [job runner](#job-run
 
 What a collection session holds on the desktop as a whole: the [runner pause](#runner-pause) and Sandcastle's pause, taken by one command over SSH and released by one. It succeeds only once both are confirmed, and reports each worker as acquired (paused by this session), already paused or failed. The release undoes only what the session acquired. See [the Sandcastle doc](docs/agents/sandcastle.md#pausing-the-whole-desktop).
 
+## Session admission
+
+The check a collection session passes before its first take, supervised or unattended: it takes the MacBook's [quiet reservation](#quiet-reservation) and the [desktop pause](#desktop-pause), and records each worker's state. Nothing plays until both desktop workers are confirmed paused, or William explicitly verifies desktop quiet; otherwise the agent asks William a question naming each unconfirmed service. See [unattended collection](03-architecture/measurement.md#moving-the-mics-p-25).
+
+## Session end
+
+How a collection session lets both machines go back to work once playback and capture have ended: the [desktop pause](#desktop-pause) is resumed for what the session holds, and the MacBook's [quiet reservation](#quiet-reservation) is released. A session ends completed (its plan done), cancelled or failed; a mic move or a latched stop does not end it. A worker paused before the session stays paused. A worker that does not resume is named and stays recorded as held, and the end is run again once it is fixed. See [unattended collection](03-architecture/measurement.md#moving-the-mics-p-25).
+
 ## Playback gain
 
 How loud the mic hears what is played: the mic's calibrated level in dB [SPL](#spl) minus the level of the signal sent to the speakers in [dBFS](#dbfs), over the same stretch of time. It is the sound level the same signal would make at 0 dBFS, so it stays put when the playback level changes, as long as the speakers stay below their [limiter](#limiter). The stop rule's expected ranges are ranges of it. See [the stop rule](rig/stop-rule.md).

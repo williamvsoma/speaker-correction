@@ -64,10 +64,12 @@ speaker-correction stop clear --by William|agent --reason <why> [--data-root <fo
     collection agent, with a reason for the log and the next take's manifest.
     A clear plays nothing; the next take is asked for separately.
 
-speaker-correction collect <plan.toml> --position <position> [--resume]
+speaker-correction collect <plan.toml> --position <position> --session <id> [--resume]
+        [--desktop-host <host>] [--desktop-verified <answer>]
         [--data-root <folder>] [--manifest <rig/takes.toml>]
-speaker-correction collect <plan.toml> --position <position> --resume
+speaker-correction collect <plan.toml> --position <position> --session <id> --resume
         --mics-moved --out-of-room --reply <William's reply>
+        [--desktop-host <host>] [--desktop-verified <answer>]
         [--data-root <folder>] [--manifest <rig/takes.toml>]
 speaker-correction collect <plan.toml> --status
         [--data-root <folder>] [--manifest <rig/takes.toml>]
@@ -80,7 +82,15 @@ speaker-correction collect <plan.toml> --status
     (exit 3), or at a take that failed: refused, guard refused, wake settings
     missing, a speaker asleep, not saved, a latched stop (exit 1, naming the
     take and the stage). A started plan runs again only with --resume, from its
-    first unfinished take. At a mic move the device is stopped, the plan is
+    first unfinished take. Before the first take the session is admitted
+    (admission.py, ADR 0004): the MacBook's quiet reservation and the desktop
+    pause over SSH. Unless both desktop workers are confirmed paused, or
+    --desktop-verified gives William's answer 'desktop quiet verified:
+    <services>' naming each unconfirmed one, it prints a question for William
+    and exits 4, playing nothing. An answer counts once, for the question it
+    answers. Once the plan is complete the session ends (session end, below):
+    exit 0 when everything is released, 5 when something is still held, named.
+    At a mic move the device is stopped, the plan is
     kept waiting for the move, and the report ends with the question the agent
     asks William. While it waits, every run is refused before a session opens
     until William's reply is given: the second form, at the awaited position,
@@ -90,6 +100,19 @@ speaker-correction collect <plan.toml> --status
     get the UMIK-1 calibration and device latency the level guard needs, and no
     audio device adapter is built, so a run refuses before a session opens and
     plays nothing.
+
+speaker-correction session end --session <id> --outcome completed|cancelled|failed
+        [--desktop-host <host>] [--data-root <folder>]
+    End a collection session once playback and capture have ended
+    (session_end.py, ADR 0004): run `desktop resume` over SSH for what the
+    session's record (sessions/<id>.json) says it may hold on the desktop, and
+    release its quiet reservation in this checkout. collect ends a completed
+    plan's session itself; a mic move or a latched stop keeps everything held.
+    The agent ends a cancelled session, and a failed one, a start never
+    admitted among them. Prints each worker resumed, left_paused, not_held, or
+    failed / unreachable / ambiguous and still held, named with the reason;
+    exits 1 while anything is held. Safe to repeat: it asks the desktop again
+    only for what is still held. An ended session is not admitted again.
 
 speaker-correction neighbour-check <take-id> --criteria <file> [--role <role>]
         [--output-dir <folder>] [--data-root <folder>] [--manifest <file>]
@@ -124,6 +147,10 @@ speaker-correction runtime-reference [--output-dir <folder>]
     uncorrected, the corrector rerun from its reset state after it.
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
+    precheck/true-peak/ holds a safe signal, one with a stored sample above
+    full scale, one with an overshoot between the frames either side of a
+    block boundary and a loud tone refused where a cut would overshoot, with
+    Python's true peak and verdict per channel (P-35).
     precheck/sustained/ holds candidate spans and rests with the Python
     playback check's verdict, each speaker's four maxima and the playback
     history after each, against fixture limits.
@@ -173,7 +200,7 @@ from pathlib import Path
 
 import numpy
 
-from speaker_correction import collection
+from speaker_correction import admission, collection
 from speaker_correction.bass_rolloff import (
     MissingCloseUpPath,
     estimate_bass_rolloff,
@@ -249,6 +276,14 @@ from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
 from speaker_correction.runtime_sustained import write_sustained_reference
 from speaker_correction.runtime_timing import write_timing_reference
+from speaker_correction.runtime_true_peak import write_true_peak_reference
+from speaker_correction.session_end import (
+    COMPLETED,
+    OUTCOMES,
+    SessionBusy,
+    collecting,
+    end_session,
+)
 from speaker_correction.simulation import (
     PATHS,
     SAMPLE_RATE,
@@ -272,6 +307,11 @@ from speaker_correction.takes import DATA_FOLDER, MANIFEST_PATH, TakeError
 BASS_ROLLOFF_FOLDER = Path("results") / "real-bass-rolloff"
 """Where `bass-rolloff` writes result.json and target.npz, under the checkout."""
 NEIGHBOUR_CHECK = Path("results") / "neighbour-check"
+WAITING_FOR_WILLIAM = 4
+"""collect's exit status when the session is not admitted: it waits on William's answer."""
+SESSION_NOT_RELEASED = 5
+"""collect's exit status when the plan is complete but the session's end left
+something held: a desktop worker not resumed, or the MacBook's reservation."""
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
 DATA_ROOT_HELP = "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
@@ -535,10 +575,40 @@ def main(argv: list[str] | None = None) -> int:
     collect_parser.add_argument(
         "--status", action="store_true", help="print each planned take's status; play nothing"
     )
+    collect_parser.add_argument(
+        "--session", help="the collection session's id: its quiet reservation and desktop pause"
+    )
+    collect_parser.add_argument(
+        "--desktop-host", default="desktop", help="the desktop's SSH host (default desktop)"
+    )
+    collect_parser.add_argument(
+        "--desktop-verified",
+        metavar="ANSWER",
+        help="William's answer to the admission question, given word for word",
+    )
     collect_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
     collect_parser.add_argument(
         "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
     )
+
+    session_parser = commands.add_parser(
+        "session", help="end a collection session: resume the desktop, release quiet"
+    )
+    session_commands = session_parser.add_subparsers(dest="session_command", required=True)
+    session_end = session_commands.add_parser(
+        "end", help="resume what the session paused on the desktop and release its quiet"
+    )
+    session_end.add_argument("--session", required=True, help="the collection session's id")
+    session_end.add_argument(
+        "--outcome",
+        required=True,
+        choices=OUTCOMES,
+        help="how it ends: completed, cancelled, or failed (a start never admitted among them)",
+    )
+    session_end.add_argument(
+        "--desktop-host", default="desktop", help="the desktop's SSH host (default desktop)"
+    )
+    session_end.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
 
     rolloff_parser = commands.add_parser(
         "bass-rolloff",
@@ -565,7 +635,12 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.command == "collect":
         if not arguments.status and not arguments.position:
             collect_parser.error("a run needs --position, the mic position the mics are at now")
+        if not arguments.status and not arguments.session:
+            collect_parser.error("a run needs --session, the collection session's id")
         return collect_command(arguments)
+
+    if arguments.command == "session":
+        return session_command(arguments)
 
     if arguments.command == "desktop":
         for option in ("timeout", "wait"):
@@ -613,6 +688,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_recent_power_reference(folder / "recent-power"),
             *write_output_check_reference(folder / "output-check" / "nonfinite"),
             *write_export_reference(folder / "export-linear"),
+            *write_true_peak_reference(folder / "precheck" / "true-peak"),
             *write_sustained_reference(folder / "precheck" / "sustained"),
         ]:
             print(f"written: {path}")
@@ -800,11 +876,32 @@ def collect_command(arguments: argparse.Namespace) -> int:
         )
         guard = collection.command_guard()
         wake = collection.command_wake()
+        session = collection.open_session()
+        # Under the session's lock, so an end of it never writes the record at once.
+        try:
+            with collecting(arguments.session, data_root):
+                admitted = admission.admit(
+                    arguments.session,
+                    checkout=_root(),
+                    data_folder=data_root,
+                    link=admission.DesktopLink(host=arguments.desktop_host, ssh=admission.SSH),
+                    verification=arguments.desktop_verified,
+                    say=lambda line: print(line, file=sys.stderr),
+                )
+        except SessionBusy as error:
+            raise CollectionRefused(
+                f"session {arguments.session} is busy: another collect run of it, or its "
+                f"end, is still running; nothing was admitted and nothing played"
+            ) from error
+        if not admitted.admitted:
+            print(admitted.question)
+            return WAITING_FOR_WILLIAM
         report = collect(
             plan,
             position=arguments.position,
-            session=collection.open_session(),
+            session=session,
             guard=guard,
+            admission=admitted,
             wake=wake,
             resume=arguments.resume,
             moved=moved,
@@ -812,7 +909,9 @@ def collect_command(arguments: argparse.Namespace) -> int:
             data_folder=data_root,
             progress=print,
         )
-    except (PlanError, CollectionRefused, NoLevelGuard, NoAudioDevice) as error:
+    except (
+        PlanError, CollectionRefused, NoLevelGuard, NoAudioDevice, DesktopRefused
+    ) as error:
         print(f"speaker-correction: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
@@ -821,7 +920,42 @@ def collect_command(arguments: argparse.Namespace) -> int:
     print(report.summary())
     if report.outcome == STOPPED:
         return 1
-    return 3 if report.outcome == MOVE else 0
+    if report.outcome == MOVE:
+        return 3
+    # The plan is complete: playback and capture have ended, and so does the
+    # session. A mic move or a stop keeps everything held for the next take.
+    try:
+        ended = end_session(
+            admitted.session,
+            outcome=COMPLETED,
+            checkout=admitted.checkout,
+            data_folder=data_root,
+            link=admission.DesktopLink(host=arguments.desktop_host, ssh=admission.SSH),
+            say=lambda line: print(line, file=sys.stderr),
+        )
+    except (SessionBusy, DesktopRefused) as error:
+        print(f"speaker-correction: the session did not end: {error}", file=sys.stderr)
+        return SESSION_NOT_RELEASED
+    print(ended.summary())
+    return 0 if ended.released else SESSION_NOT_RELEASED
+
+
+def session_command(arguments: argparse.Namespace) -> int:
+    """`session end`: resume the desktop and release quiet for a session."""
+    try:
+        ended = end_session(
+            arguments.session,
+            outcome=arguments.outcome,
+            checkout=_root(),
+            data_folder=arguments.data_root or DATA_FOLDER,
+            link=admission.DesktopLink(host=arguments.desktop_host, ssh=admission.SSH),
+            say=lambda line: print(line, file=sys.stderr),
+        )
+    except (SessionBusy, DesktopRefused) as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    print(ended.summary())
+    return 0 if ended.released else 1
 
 
 def stop_command(arguments: argparse.Namespace) -> int:

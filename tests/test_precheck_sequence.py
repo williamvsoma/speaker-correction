@@ -11,11 +11,11 @@ import pytest
 from speaker_correction import precheck as precheck_module
 from speaker_correction.precheck import (
     TWEETER_SLOW_LIMIT_DBFS,
+    advance_silence,
     cold_state,
     main,
     played,
     precheck,
-    rested,
 )
 from speaker_correction.sustained import (
     SustainedLevels,
@@ -121,10 +121,10 @@ def test_a_rest_long_enough_lets_the_repeated_sound_play_again():
     after = precheck(numpy.column_stack([REPEATED, QUIET]), SAMPLE_RATE).projected
 
     assert not precheck(
-        numpy.column_stack([REPEATED, QUIET]), SAMPLE_RATE, state=rested(after, 5)
+        numpy.column_stack([REPEATED, QUIET]), SAMPLE_RATE, state=advance_silence(after, 5)
     ).plays
     assert precheck(
-        numpy.column_stack([REPEATED, QUIET]), SAMPLE_RATE, state=rested(after, 60)
+        numpy.column_stack([REPEATED, QUIET]), SAMPLE_RATE, state=advance_silence(after, 60)
     ).plays
 
 
@@ -298,7 +298,7 @@ def test_the_command_refuses_an_infinite_rest(tmp_path, capsys):
 @pytest.mark.parametrize("seconds", [math.inf, math.nan, -1.0])
 def test_a_rest_is_a_finite_number_of_seconds(seconds):
     with pytest.raises(ValueError, match="a rest is a finite number of seconds, 0 or more"):
-        rested(cold_state(SAMPLE_RATE), seconds)
+        advance_silence(cold_state(SAMPLE_RATE), seconds)
 
 
 @pytest.mark.parametrize(

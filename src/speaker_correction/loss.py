@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy
+import scipy.fft
 import scipy.optimize
 import scipy.signal
 
@@ -327,12 +328,23 @@ def _torch_if(*signals: Any) -> Any:
     return None
 
 
+_DIRECT_TAPS = 64
+"""Filters up to this many taps are applied by direct convolution; longer ones
+(the ISO 226 filter, the gammatone bank) by FFT, which gives the same samples
+to rounding in a fraction of the time on a long signal."""
+
+
 def _torch_filter(torch: Any, signal: Any, filters: numpy.ndarray) -> Any:
     """Each row of `signal` through each filter, causal from rest: (rows, bands, frames)."""
     kernel = torch.tensor(filters, dtype=signal.dtype, device=signal.device)
-    rows = signal.reshape(-1, 1, signal.shape[-1])
-    padded = torch.nn.functional.pad(rows, (kernel.shape[-1] - 1, 0))
-    return torch.nn.functional.conv1d(padded, kernel.flip(-1).unsqueeze(1))
+    frames = signal.shape[-1]
+    rows = signal.reshape(-1, 1, frames)
+    if kernel.shape[-1] <= _DIRECT_TAPS:
+        padded = torch.nn.functional.pad(rows, (kernel.shape[-1] - 1, 0))
+        return torch.nn.functional.conv1d(padded, kernel.flip(-1).unsqueeze(1))
+    size = scipy.fft.next_fast_len(frames + kernel.shape[-1] - 1, real=True)
+    spectra = torch.fft.rfft(rows, size) * torch.fft.rfft(kernel, size).unsqueeze(0)
+    return torch.fft.irfft(spectra, size)[..., :frames]
 
 
 def _torch_filtered_mean_square(torch: Any, signal: Any, taps: numpy.ndarray) -> Any:

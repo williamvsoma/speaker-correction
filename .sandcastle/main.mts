@@ -40,7 +40,9 @@
 // picked up. The run keeps going until it is stopped with Ctrl+C. With nothing
 // to do it waits, looking at GitHub now and then without an agent, and starts
 // a cycle when something there could give it work; with too little usage left
-// it waits until enough is left again (waiting.mts).
+// it waits until enough is left again (waiting.mts). Paused for a collection
+// session (collection-control.sh), it starts nothing until resumed
+// (pausing.mts).
 //
 // Run it from the branch the work should land on:
 //   npm run sandcastle
@@ -52,6 +54,7 @@ import { z } from "zod";
 import { CLAIM_PREFIX, claims, runnerName, type ClaimEvent } from "./claims.mts";
 import { withAsk } from "./description.mts";
 import { takeRunLock } from "./lock.mts";
+import { pauseRequested, sayActivity } from "./pausing.mts";
 import { withSecondTries } from "./order.mts";
 import { keepRunLog } from "./runlog.mts";
 import { restarting } from "./retry.mts";
@@ -134,6 +137,11 @@ const MERGE_RETRY_MS = 5000;
 // (runlog.mts).
 const RUN_LOG = ".sandcastle/logs/run.log";
 const RUN_LOCK = ".sandcastle/run.lock";
+// Where the pause request and the run's activity are kept (pausing.mts); the
+// run lock above must be in the same folder.
+const PAUSE_STATE = ".sandcastle";
+// A paused run looks this often whether it has been resumed.
+const HOLD_EVERY_MS = 10_000;
 
 // One model for every phase; change it here.
 const MODEL = "claude-opus-5-5";
@@ -859,6 +867,16 @@ await keepGoing({
     return [...claimed, ...later];
   },
   work,
+  pauseRequested: () => pauseRequested(PAUSE_STATE),
+  activity: (activity) => {
+    try {
+      sayActivity(PAUSE_STATE, activity);
+    } catch (error) {
+      // The pause then stays pending, which the collection program reports.
+      console.error(`  Could not say the run is ${activity}: ${String(error)}`);
+    }
+  },
+  holdEveryMs: HOLD_EVERY_MS,
   pause: (ms) => sleep(ms),
   say: (line) => console.log(line),
   report,

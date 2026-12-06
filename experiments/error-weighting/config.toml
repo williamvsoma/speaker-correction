@@ -1,0 +1,75 @@
+# The error-weighting comparison (Q-10, P-02): one small TCN corrector trained
+# with each weighting, scored on the same validation takes with every measure.
+# Every setting below is shared by every fit; only the objective differs.
+
+seed = 1
+# 16 kHz keeps the auditory bands (32, up to 7.2 kHz) and the positions'
+# disagreement in the treble, at a cost the job runner's CPU can carry: the
+# least-squares start under the band weighting solves one system per band and
+# position (about 5 minutes and some 6 GB for this training input, 17 s at
+# five positions, on a laptop CPU).
+sample_rate = 16000
+weightings = ["none", "iso226", "erb"]
+
+# The ISO 226 weighting's listening level. Synthetic: the rig's level is not
+# calibrated yet, so simulation supplies it (training.md, How the weighting is
+# built). 75 phon is a loud home listening level, near the 78 dB SPL the
+# at-home checklist's example gives for noise at -22 dBFS RMS.
+listening_level_phon = 75.0
+
+# The auditory bands' floor: a numerical safeguard, not a hearing threshold.
+band_floor_db = -60.0
+
+[volume]
+seed = 7
+length_s = 0.05
+reflections = 12
+
+# Training positions spread over the 30 cm cube, so they disagree in the
+# treble; validation positions between them, never trained at (D-31, Q-04).
+[positions]
+long = ["T0"]
+
+[positions.training]
+T0 = [0.0, 0.0, 0.0]
+T1 = [0.15, 0.15, 0.15]
+T2 = [-0.15, -0.15, 0.15]
+T3 = [0.15, -0.15, -0.15]
+T4 = [-0.15, 0.15, -0.15]
+
+[positions.validation]
+H1 = [0.075, 0.075, 0.0]
+H2 = [-0.075, 0.0, -0.075]
+H3 = [0.0, -0.075, 0.075]
+
+[speakers]
+distortion_left = [0.3, 0.15]
+distortion_right = [-0.2]
+bass_rolloff_hz = 45.0
+
+[takes]
+levels = { "L-26" = 0.05, "L-14" = 0.2 }
+long_samples = 16000
+short_samples = 4000
+
+[forward_model]
+room_taps = 1600
+driver_order = 3
+iterations = 30
+
+# The constrained setting: 1 ms of lookahead, 8 ms of lookback and an effort
+# penalty capping boost near +14 dB, so the fits must trade errors off.
+[corrector]
+lookahead_ms = 1.0
+lookback_ms = 8.0
+linear_regularization = 1e-6
+effort_lambda = 0.01
+context_samples = 64
+channels = 8
+residual_seed = 0
+
+[training]
+steps = 300
+linear_learning_rate = 1e-5
+residual_learning_rate = 1e-3
+gain_learning_rate = 1e-3

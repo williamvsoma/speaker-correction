@@ -138,14 +138,15 @@ def analyse(f, h, noise, resolved):
 
 
 def band_rows(first, repeat):
-    """Per band: worst signed deviation of the first take, its noise bias bound, the
-    repeats' disagreement and the band's status."""
+    """Per band: worst signed deviation of the mean of the two repeat takes, the first
+    take's noise bias bound, the repeats' disagreement and the band's status."""
     points, dev, _, ok, bias = first
     _, dev2, _, ok2, _ = repeat
     rows = []
     for (low, high), tol in zip(BANDS, TOLERANCES, strict=True):
         sel = (points >= low) & (points <= high)
-        worst = float(dev[sel][np.argmax(np.abs(dev[sel]))])
+        mean = (dev[sel] + dev2[sel]) / 2
+        worst = float(mean[np.argmax(np.abs(mean))])
         noise = float(np.max(bias[sel]))
         spread = float(np.max(np.abs(dev[sel] - dev2[sel])))
         if not (ok[sel].all() and ok2[sel].all()):

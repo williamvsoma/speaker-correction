@@ -55,7 +55,7 @@ The loopback measures the AudioBox's output converter (DAC), its output stage, t
 **±0.5 dB in 20 to 44.2 Hz and 11.3 to 20 kHz.**
 
 - *The converters depart from flat at the ends.* Coupling capacitors at the bottom and the anti-alias and reconstruction filters at the top act there, each on both converters of the loopback.
-- *Less rides on the bottom band.* The Rokit is −10 dB at 45 Hz ([hardware on hand](../06-research/hardware-on-hand.md#krk-rokit-5-g3-rp5g3)), and held tones below 45 Hz are refused (P-28). At the top, the UMIK-1's file and its 90° mounting carry larger errors than ±0.5 dB.
+- *Less rides on the bottom band.* The Rokit is −10 dB at 45 Hz ([hardware on hand](../06-research/hardware-on-hand.md#krk-rokit-5-g3-rp5g3)), and held tones are kept at or above 45 Hz (P-28). At the top, the UMIK-1's file and its 90° mounting carry larger errors than ±0.5 dB.
 - *Still half the mic's tolerance.*
 - *What it passes and fails* (item 3). Two coupling stages at 5 Hz read −0.53 dB at 20 Hz and fail the lowest band by 0.03 dB; at 3 Hz they pass. A first-order pole at 22 kHz reads −1.01 dB in the top band (−0.94 dB at 20 kHz) and fails it.
 
@@ -68,7 +68,7 @@ The loopback measures the AudioBox's output converter (DAC), its output stage, t
 A band is **unassessed**, and gives no verdict, in the first of these that applies:
 
 1. **Not resolved by the sweep.** Some frequency in the smoothing window of one of its points is one the sweep does not resolve (`sweep_response.resolved`: its energy per octave more than 20 dB below its median). A sweep from 20 Hz to 20 kHz leaves the top band unassessed: the division ends at 20 kHz and the band reads −2.76 dB from that alone (item 5). So the plan sweeps from 10 Hz to 22 kHz, beyond both edges by more than the smoothing's half-width (a twelfth of an octave).
-2. **Noise.** The noise could raise some point by more than a quarter of the limit. The noise response is the recording's silence before the sweep, as long as the analysed span (the sweep and its tail), divided by the sweep in the same way. At each point the bound is `10 log10(1 + P_noise / P_response)` over the smoothing window. Noise only adds power, so two repeats can agree and both read high. At −84 dBFS the top band reads +0.65 dB of pure noise bias, while the repeats agree within 0.08 dB (item 2). This check is needed as well as the repeats.
+2. **Noise.** The noise could raise some point by more than a quarter of the limit. The noise response is the recording's silence before the sweep, as long as the analysed span (the sweep and its tail), divided by the sweep in the same way. At each point the bound is `10 log10(1 + P_noise / P_response)` over the smoothing window. Noise only adds power, so two repeats can agree and both read high. At −84 dBFS the top band reads +0.64 dB of pure noise bias, while the repeats agree within 0.08 dB (item 2). This check is needed as well as the repeats.
 3. **Repeats disagree.** The two repeat takes' curves differ by more than a quarter of the limit at some point of the band. This catches what changes between takes: drift, a loose cable, a stray signal.
 4. **Too few usable takes.** The route has fewer than two usable takes, so the repeats cannot be compared.
 

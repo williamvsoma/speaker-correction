@@ -74,7 +74,7 @@ Claude's note (Q-06): music peaks sit roughly 10 to 20 dB above its average leve
 
 The level check does not look for the exact threshold of the Rokit's limiter. It only checks that the speaker responds in step with the input up to the ceiling. "In step" means that 1 dB more input gives 1 dB more sound at the mic.
 
-1. Start well below the ceiling. Use short bursts at several frequencies below 2.6 kHz. In the tweeter's range above 2.6 kHz, use music-shaped noise, which spreads power across frequencies like music, in place of held tones (P-28).
+1. Start well below the ceiling. Use short bursts at several frequencies below 2.6 kHz. In the tweeter's range above 2.6 kHz, use music-shaped noise, which spreads power across frequencies like music, in place of held tones (P-28). `music_shaped_noise.generate_music_shaped_noise` makes it with the average music spectrum the [level limits](level-limits.md#step-2-how-much-of-the-power-is-in-the-tweeter-band) are read from (Elowsson and Friberg's fit, 30 Hz to 15.7 kHz). `MusicShapedNoise.tweeter_portion` keeps the part from 2.6 kHz up. The caller gives the duration and the fixed level, and the noise comes back only once the pre-check passes it. Over a minute such noise peaks about 14 dB above its RMS level, so near −14 dBFS a long stretch can be refused for its peak as well.
 2. Raise the level in small steps.
 3. Stop at the first sign of limiting or at the ceiling, whichever comes first.
 

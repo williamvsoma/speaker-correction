@@ -15,6 +15,8 @@ What the rig at home gives the code: the numbers measured there, the plans and f
 | [`sync-takes.sh`](sync-takes.sh) | Copies `~/data/speaker-correction/` between the MacBook and the desktop with `rsync` over SSH, either way. It deletes nothing and leaves `takes.toml` to Git. |
 | [`stop-rule.md`](stop-rule.md) | The stop rule's level measures, window, expected ranges, reaction time and trials (D-29, P-35). Pending until William approves it. |
 | [`stop-rule-evidence.py`](stop-rule-evidence.py) | Prints the generated evidence `stop-rule.md` cites. |
+| [`policy-interface-flatness.md`](policy-interface-flatness.md) | The analysis bands, allowed magnitude deviations and band coverage the electrical loopback is judged by (A-05), and how its report tells a flatness failure from an unusable capture and an unassessed band. Pending until William approves it, as the first step of the loopback sitting ([#194](https://github.com/williamvsoma/speaker-correction/issues/194)). |
+| [`interface-flatness-evidence.py`](interface-flatness-evidence.py) | Prints the generated evidence `policy-interface-flatness.md` cites. |
 
 ## Keys in measured.toml
 

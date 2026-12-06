@@ -19,6 +19,7 @@ mod power;
 mod residual;
 mod sha256;
 mod stereo;
+mod true_peak;
 
 pub use corrector::{Corrector, OutputFault};
 pub use export::{
@@ -30,6 +31,7 @@ pub use power::PowerHistory;
 pub use residual::{PolynomialResidual, Residual};
 pub use sha256::sha256_hex;
 pub use stereo::{LinearPaths, StereoFir};
+pub use true_peak::{TRUE_PEAK_DELAY, TruePeakCheck};
 
 /// Bypass: the corrector switched out. The output is the input, sample for
 /// sample: off means bypass, not silence (ADR 0002).

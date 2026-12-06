@@ -98,6 +98,9 @@ speaker-correction runtime-reference [--output-dir <folder>]
     uncorrected, the corrector rerun from its reset state after it.
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
+    precheck/true-peak/ holds a safe signal, one with a stored sample above
+    full scale and one with an overshoot between the frames either side of a
+    block boundary, with Python's true peak and verdict per channel (P-35).
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -190,6 +193,7 @@ from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
 from speaker_correction.runtime_timing import write_timing_reference
+from speaker_correction.runtime_true_peak import write_true_peak_reference
 from speaker_correction.simulation import (
     PATHS,
     SAMPLE_RATE,
@@ -483,6 +487,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_recent_power_reference(folder / "recent-power"),
             *write_output_check_reference(folder / "output-check" / "nonfinite"),
             *write_export_reference(folder / "export-linear"),
+            *write_true_peak_reference(folder / "precheck" / "true-peak"),
         ]:
             print(f"written: {path}")
         return 0

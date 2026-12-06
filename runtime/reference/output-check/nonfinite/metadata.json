@@ -1,0 +1,219 @@
+{
+  "about": "Nonfinite output-check reference for the Rust corrector (P-22, ADR 0002): a stand-in residual that turns NaN, +inf or -inf on either speaker, and the Python system's checked stream, each faulted block uncorrected and the corrector rerun from its reset state after it, to be matched by the Rust core. Not for playback.",
+  "regenerate": "uv run speaker-correction runtime-reference",
+  "generator": "speaker_correction.runtime_output_check",
+  "sample_format": "float32 little-endian",
+  "full_scale": 1.0,
+  "layout": "interleaved frames",
+  "channels": [
+    "left",
+    "right"
+  ],
+  "sample_rate": 48000,
+  "frames": 4800,
+  "input": "input.f32",
+  "noise_rms": 0.02,
+  "input_seeds": [
+    3480,
+    3481
+  ],
+  "spikes": [
+    {
+      "channel": "left",
+      "frame": 1100,
+      "amplitude": 0.8
+    },
+    {
+      "channel": "right",
+      "frame": 2540,
+      "amplitude": 0.8
+    },
+    {
+      "channel": "left",
+      "frame": 3900,
+      "amplitude": 0.8
+    },
+    {
+      "channel": "right",
+      "frame": 3930,
+      "amplitude": 0.8
+    }
+  ],
+  "paths": {
+    "left_to_left": "left_to_left.f32",
+    "right_to_right": "right_to_right.f32",
+    "left_to_right": "left_to_right.f32",
+    "right_to_left": "right_to_left.f32"
+  },
+  "paths_note": "the streaming reference's four paths",
+  "lookahead": 6,
+  "arrival_times": [
+    120,
+    116
+  ],
+  "alignment": [
+    0,
+    4
+  ],
+  "delays": [
+    6,
+    10
+  ],
+  "latency": 10,
+  "tail": 10,
+  "emitted": 4810,
+  "speaker_gains": [
+    1.0,
+    1.25
+  ],
+  "power_time_constant_s": 0.004,
+  "residual": {
+    "kind": "fault stand-in",
+    "coefficient": 2.0,
+    "memory_fraction": 0.01,
+    "memory_weight": 0.5,
+    "trigger": 0.4,
+    "note": "each speaker from rest: m[n] = (1 - memory_fraction) m[n-1] + memory_fraction u[n], then m[n] = the fault value where |u[n]| >= trigger; correction coefficient u p + memory_weight m, of the gain-scaled drive u with its power history p; a reset returns m and p to 0"
+  },
+  "trigger_margin": 0.05,
+  "trigger_distance": 0.126244,
+  "uncorrected": "uncorrected.f32",
+  "uncorrected_note": "the bypass: speaker s's drive frame n is input frame n - lookahead of its own channel, bit for bit, silence before",
+  "normal": "normal.f32",
+  "normal_note": "apply_corrector with the stand-in that never faults: every block finite, so the check leaves every sample as it is",
+  "block": 240,
+  "scenarios": {
+    "nan": {
+      "file": "expected-nan.f32",
+      "fault_value": "nan",
+      "faults": [
+        {
+          "block": 4,
+          "start": 960,
+          "end": 1200,
+          "nonfinite": [
+            94,
+            0
+          ],
+          "speakers": [
+            "left"
+          ]
+        },
+        {
+          "block": 10,
+          "start": 2400,
+          "end": 2640,
+          "nonfinite": [
+            0,
+            90
+          ],
+          "speakers": [
+            "right"
+          ]
+        },
+        {
+          "block": 16,
+          "start": 3840,
+          "end": 4080,
+          "nonfinite": [
+            174,
+            140
+          ],
+          "speakers": [
+            "left",
+            "right"
+          ]
+        }
+      ]
+    },
+    "inf": {
+      "file": "expected-inf.f32",
+      "fault_value": "inf",
+      "faults": [
+        {
+          "block": 4,
+          "start": 960,
+          "end": 1200,
+          "nonfinite": [
+            94,
+            0
+          ],
+          "speakers": [
+            "left"
+          ]
+        },
+        {
+          "block": 10,
+          "start": 2400,
+          "end": 2640,
+          "nonfinite": [
+            0,
+            90
+          ],
+          "speakers": [
+            "right"
+          ]
+        },
+        {
+          "block": 16,
+          "start": 3840,
+          "end": 4080,
+          "nonfinite": [
+            174,
+            140
+          ],
+          "speakers": [
+            "left",
+            "right"
+          ]
+        }
+      ]
+    },
+    "neg-inf": {
+      "file": "expected-neg-inf.f32",
+      "fault_value": "-inf",
+      "faults": [
+        {
+          "block": 4,
+          "start": 960,
+          "end": 1200,
+          "nonfinite": [
+            94,
+            0
+          ],
+          "speakers": [
+            "left"
+          ]
+        },
+        {
+          "block": 10,
+          "start": 2400,
+          "end": 2640,
+          "nonfinite": [
+            0,
+            90
+          ],
+          "speakers": [
+            "right"
+          ]
+        },
+        {
+          "block": 16,
+          "start": 3840,
+          "end": 4080,
+          "nonfinite": [
+            174,
+            140
+          ],
+          "speakers": [
+            "left",
+            "right"
+          ]
+        }
+      ]
+    }
+  },
+  "expected_note": "the stream in blocks of `block` frames from rest: a block with any sample not finite, either speaker, is the uncorrected samples on both speakers, and the residual memory and power history of both speakers reset to 0 at its end; the linear filters run on. Other blocks are the corrector rerun from its last reset, Corrector.correction of the linear drive from the reset frame on",
+  "tolerance": 1e-06,
+  "tolerance_note": "largest absolute difference allowed between a Rust corrected sample and the expected one; uncorrected blocks match bit for bit"
+}

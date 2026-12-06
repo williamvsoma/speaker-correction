@@ -168,14 +168,24 @@ impl<R: Residual> Corrector<R> {
     /// held samples. The switch stays where it is. Allocates nothing.
     pub fn reset(&mut self) {
         self.filters.reset();
+        self.reset_residuals();
+        for line in &mut self.plain {
+            line.reset();
+        }
+    }
+
+    /// Put both speakers' residuals and power histories back to rest (to
+    /// zero), as the output check does after a fault (P-22): whatever the
+    /// network holds of earlier samples, and its recent power, forgotten.
+    /// The linear filters, bypass's held samples, the position and the switch
+    /// stay as they are, so the next block follows on with no gap and its
+    /// correction starts from rest. Allocates nothing.
+    pub fn reset_residuals(&mut self) {
         for residual in &mut self.residuals {
             residual.reset();
         }
         for history in &mut self.histories {
             history.reset();
-        }
-        for line in &mut self.plain {
-            line.reset();
         }
     }
 
@@ -184,6 +194,16 @@ impl<R: Residual> Corrector<R> {
     /// and the uncorrected signal for the same drive frames into
     /// `uncorrected`, `[left, right]`, either way. Allocates nothing.
     ///
+    /// **The output check** (P-22, the nonfinite branch): when any corrected
+    /// sample of the block, either speaker, is NaN or infinite, the whole
+    /// block, both speakers, is the uncorrected signal instead, both
+    /// residuals and power histories are reset (`reset_residuals`), and the
+    /// fault is returned. The next block is corrected again, from rest. A
+    /// block whose corrected samples are all finite is left as it is,
+    /// sample for sample, and `None` is returned. The check runs on the
+    /// corrected samples in bypass too, so a fault there resets the residuals
+    /// before the correction is switched back on.
+    ///
     /// # Panics
     ///
     /// When the six slices differ in length.
@@ -191,8 +211,8 @@ impl<R: Residual> Corrector<R> {
         &mut self,
         input: [&[f32]; 2],
         output: [&mut [f32]; 2],
-        uncorrected: [&mut [f32]; 2],
-    ) {
+        mut uncorrected: [&mut [f32]; 2],
+    ) -> Option<OutputFault> {
         let length = input[0].len();
         assert!(
             input[1].len() == length
@@ -200,31 +220,56 @@ impl<R: Residual> Corrector<R> {
                 && uncorrected.iter().all(|channel| channel.len() == length),
             "a corrector needs inputs, outputs and uncorrected buffers of one length"
         );
+        let block_start = self.position();
         let [left_out, right_out] = output;
         self.filters
             .process(input, [&mut *left_out, &mut *right_out]);
-        for ((((((line, channel), plain), out), residual), history), gain) in self
-            .plain
-            .iter_mut()
-            .zip(input)
-            .zip(uncorrected)
-            .zip([left_out, right_out])
-            .zip(&mut self.residuals)
-            .zip(&mut self.histories)
-            .zip(self.gains)
-        {
+        let mut outputs = [left_out, right_out];
+        let mut nonfinite = [0; 2];
+        for (speaker, out) in outputs.iter_mut().enumerate() {
+            let gain = self.gains[speaker];
+            let residual = &mut self.residuals[speaker];
+            let history = &mut self.histories[speaker];
             for sample in out.iter_mut() {
                 let linear = f64::from(*sample);
                 let scaled = gain * linear;
                 let power = history.step(scaled * scaled);
                 let correction = residual.step(scaled, power) / gain;
                 *sample = (linear + correction) as f32;
+                nonfinite[speaker] += usize::from(!sample.is_finite());
             }
+        }
+        for ((line, channel), plain) in self.plain.iter_mut().zip(input).zip(&mut uncorrected) {
             plain.copy_from_slice(channel);
             line.process(plain);
-            if !self.on {
+        }
+        let fault = (nonfinite != [0, 0]).then_some(OutputFault::Nonfinite {
+            block_start,
+            samples: nonfinite,
+        });
+        if fault.is_some() {
+            self.reset_residuals();
+        }
+        if fault.is_some() || !self.on {
+            for (plain, out) in uncorrected.iter().zip(outputs) {
                 bypass(plain, out);
             }
         }
+        fault
     }
+}
+
+/// What the output check (P-22) found wrong with a block, and acted on: the
+/// block went out uncorrected and the residuals were reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputFault {
+    /// Some corrected sample was NaN or infinite (GLOSSARY.md, NaN and
+    /// infinity).
+    Nonfinite {
+        /// The block's first drive frame, counted from rest.
+        block_start: usize,
+        /// How many of the left then the right speaker's corrected samples in
+        /// the block were not finite.
+        samples: [usize; 2],
+    },
 }

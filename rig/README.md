@@ -15,6 +15,7 @@ What the rig at home gives the code: the numbers measured there, the plans and f
 | [`sync-takes.sh`](sync-takes.sh) | Copies `~/data/speaker-correction/` between the MacBook and the desktop with `rsync` over SSH, either way. It deletes nothing and leaves `takes.toml` to Git. |
 | [`stop-rule.md`](stop-rule.md) | The stop rule's level measures, window, expected ranges, reaction time and trials (D-29, P-35). Pending until William approves it. |
 | [`stop-rule-evidence.py`](stop-rule-evidence.py) | Prints the generated evidence `stop-rule.md` cites. |
+| [`first-tests.md`](first-tests.md) | A log of what Claude measured on the rig on 2026-12-05 and 2026-12-06 with scratch scripts: levels at the seat and the full-scale estimate, the open question about the UMIK-1's Sens Factor, timing, the UMIK-1's sample loss and a first look at repeatability. It commits no key; the sittings measure each number again. |
 
 ## Keys in measured.toml
 

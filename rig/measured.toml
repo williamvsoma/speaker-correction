@@ -29,6 +29,14 @@
 #   [alignment]
 #   mode = ...
 
+# The wake step before each take (#149, #185) goes in one table of four, from
+# commissioning (rig/policy-wake.md); until it is here unattended collection holds:
+#   [wake]
+#   stimulus = "log-sweep start_hz=... stop_hz=... duration_s=... fade_s=..."
+#   level_dbfs_rms = ...
+#   wait_s = ...
+#   awake_threshold_db_spl = ...
+
 # The UMIK-1's 90° calibration file from miniDSP, as downloaded (P-16). The serial
 # and angle keys land with the sitting that reads the serial off the mic (#42).
 [calibration]

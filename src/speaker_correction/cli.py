@@ -22,6 +22,15 @@ speaker-correction jobs serve --device <device> [--interval <seconds>] [--data-r
     results between jobs, until stopped with Ctrl-C. A job naming takes waits
     until they are in the data folder.
 
+speaker-correction jobs pause --holder <id> [--timeout <seconds>]
+speaker-correction jobs resume --holder <id>
+    A collection session pauses the job runner of this checkout (ADR 0004,
+    Quiet): no experiment starts while any hold remains, and a job running is
+    stopped and stays pending. pause exits 0 only once no experiment runs, and
+    says whether this holder paused the runner or it was already paused; 3 when
+    quiet is not confirmed (the hold stays). resume releases only this holder's
+    hold and is safe to repeat. A hold never expires.
+
 speaker-correction jobs list [--data-root <folder>]
     The job runner owning this checkout, if any, and every job declared by
     experiments/<name>/job.toml, in name order, with its state: pending,
@@ -87,6 +96,14 @@ speaker-correction speaker-timing --left <take> --right <take> [--role <role>]
     --output-dir, and print the [speaker_timing] table for rig/measured.toml.
     --role names the mic input on the playback clock to read (default
     measurement: the XLR mic; timing for the mic beside the UMIK-1).
+
+speaker-correction bass-rolloff [--data-root <folder>] [--output-dir <folder>]
+        [--manifest <takes.toml>] [--measured <measured.toml>] [--role <role>]
+    Estimate the speakers' own bass roll-off from the four close-up source
+    groups of rig/takes.toml (each speaker's woofer and port, P-07, P-41) and
+    write result.json and target.npz into results/real-bass-rolloff/ of this
+    checkout, or --output-dir. A missing group or an unusable sweep reference
+    is an error (exit 1); nothing is written then.
 """
 
 import argparse
@@ -96,12 +113,32 @@ from pathlib import Path
 
 import numpy
 
+from speaker_correction.bass_rolloff import (
+    MissingCloseUpPath,
+    estimate_bass_rolloff,
+    write_bass_rolloff,
+)
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
 from speaker_correction.jobs import JobFailed, checkout_root, run_one, serve
+from speaker_correction.pause import (
+    CONFIRM_TIMEOUT_SECONDS,
+    QUIET_UNCONFIRMED,
+    QuietUnconfirmed,
+    pause,
+    resume,
+)
 from speaker_correction.queue import INVALID, REFUSED, declared_jobs, required_takes
-from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
+from speaker_correction.quiet import (
+    QuietRefused,
+    QuietReserved,
+    RunnerPaused,
+    pause_holds,
+    release,
+    reserve,
+)
 from speaker_correction.readiness import resolve_data_root
+from speaker_correction.rig import MEASURED_PATH, MissingMeasurement
 from speaker_correction.runner import RunnerBusy, runner_status
 from speaker_correction.runtime_bypass import write_bypass_reference
 from speaker_correction.runtime_export import (
@@ -138,8 +175,10 @@ from speaker_correction.stop_latch import (
     StopLatched,
 )
 from speaker_correction.sweep_spacing import check_long_take_neighbours, read_spacing_criteria
-from speaker_correction.takes import DATA_FOLDER
+from speaker_correction.takes import DATA_FOLDER, MANIFEST_PATH, TakeError
 
+BASS_ROLLOFF_FOLDER = Path("results") / "real-bass-rolloff"
+"""Where `bass-rolloff` writes result.json and target.npz, under the checkout."""
 NEIGHBOUR_CHECK = Path("results") / "neighbour-check"
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
@@ -211,6 +250,21 @@ def main(argv: list[str] | None = None) -> int:
         help="seconds between looks at the tracked branch while no job is pending (default 60)",
     )
     serve_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    pause_parser = job_commands.add_parser(
+        "pause", help="pause the runner for a collection session and confirm quiet"
+    )
+    pause_parser.add_argument("--holder", required=True, help="the collection session's id")
+    pause_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=CONFIRM_TIMEOUT_SECONDS,
+        help="seconds to wait for a running experiment to end (default "
+        f"{CONFIRM_TIMEOUT_SECONDS:g}); then exit {QUIET_UNCONFIRMED}",
+    )
+    resume_parser = job_commands.add_parser(
+        "resume", help="release this holder's pause of the runner"
+    )
+    resume_parser.add_argument("--holder", required=True, help="the collection session's id")
     list_parser = job_commands.add_parser(
         "list", help="list the runner, the declared jobs and their states"
     )
@@ -311,12 +365,35 @@ def main(argv: list[str] | None = None) -> int:
     stop_clear.add_argument("--reason", help="why, for the log and the next take's manifest")
     stop_clear.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
 
+    rolloff_parser = commands.add_parser(
+        "bass-rolloff",
+        help="estimate the speakers' bass roll-off from the close-up woofer and port sweeps",
+    )
+    rolloff_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    rolloff_parser.add_argument(
+        "--output-dir", type=Path, help=f"default {BASS_ROLLOFF_FOLDER}/ of this checkout"
+    )
+    rolloff_parser.add_argument(
+        "--manifest", type=Path, default=MANIFEST_PATH, help="default rig/takes.toml"
+    )
+    rolloff_parser.add_argument(
+        "--measured", type=Path, default=MEASURED_PATH, help="default rig/measured.toml"
+    )
+    rolloff_parser.add_argument(
+        "--role",
+        help="the input to read in every take (default: the measurement input if it is on "
+        "the playback clock, else the timing input)",
+    )
+
     arguments = parser.parse_args(argv)
 
     if arguments.command == "stop":
         if arguments.stop_command == "clear" and not (arguments.reason or "").strip():
             stop_clear.error("a stop is cleared with --reason, for the log and the manifest")
         return stop_command(arguments)
+
+    if arguments.command == "bass-rolloff":
+        return bass_rolloff(arguments)
 
     if arguments.command == "speaker-timing":
         return speaker_timing(arguments)
@@ -397,6 +474,19 @@ def main(argv: list[str] | None = None) -> int:
                 data_root=resolve_data_root(arguments.data_root) if reads_takes else None,
             )
             print(f"result written: {result}")
+        elif arguments.job_command == "pause":
+            if not 0 <= arguments.timeout < float("inf"):
+                pause_parser.error(f"--timeout must be 0 or more, not {arguments.timeout}")
+            try:
+                paused = pause(
+                    checkout_root(Path.cwd()), arguments.holder, timeout=arguments.timeout
+                )
+            except QuietUnconfirmed as error:
+                print(f"speaker-correction: {error}", file=sys.stderr)
+                return QUIET_UNCONFIRMED
+            print(paused.report())
+        elif arguments.job_command == "resume":
+            print(resume(checkout_root(Path.cwd()), arguments.holder).report())
         elif arguments.job_command == "list":
             return list_jobs(checkout_root(Path.cwd()), data_root=arguments.data_root)
         elif arguments.job_command == "serve":
@@ -421,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         DeviceUnavailable,
         QuietReserved,
         QuietRefused,
+        RunnerPaused,
         RunnerBusy,
     ) as error:
         print(f"speaker-correction: {error}", file=sys.stderr)
@@ -455,6 +546,44 @@ def stop_command(arguments: argparse.Namespace) -> int:
         f"cleared by {clearance.by} ({clearance.reason}): {clearance.stop}. Nothing plays "
         f"until the next take is asked for."
     )
+    return 0
+
+
+def bass_rolloff(arguments: argparse.Namespace) -> int:
+    """Estimate the bass roll-off, write its two files and print a summary."""
+    try:
+        estimate = estimate_bass_rolloff(
+            manifest=arguments.manifest,
+            data_folder=resolve_data_root(arguments.data_root),
+            measured=arguments.measured,
+            role=arguments.role,
+        )
+    except (MissingCloseUpPath, MissingMeasurement, TakeError, ValueError) as error:
+        print(f"speaker-correction: bass-rolloff: {error}", file=sys.stderr)
+        return 1
+    folder = arguments.output_dir or _root() / BASS_ROLLOFF_FOLDER
+    result, target = write_bass_rolloff(estimate, folder)
+    for name, speaker in estimate.speakers.items():
+        marks = ", ".join(
+            f"{label} at {value:.1f} Hz" if value is not None else f"{label} not reached"
+            for label, value in (
+                ("-3 dB", speaker.minus_3_db_hz),
+                ("-6 dB", speaker.minus_6_db_hz),
+                ("-10 dB", speaker.minus_10_db_hz),
+            )
+        )
+        print(f"{name}: {marks} (port weight {speaker.port_weight:.3f})")
+    f = estimate.frequencies_hz
+    fade = estimate.upper_fade
+    print(
+        f"common: the fade ends at {estimate.fade_top_hz:.1f} Hz, -3 dB at "
+        f"{estimate.target.corner_hz:.1f} Hz; {f[0]:.1f} Hz is {-estimate.common_db[0]:.1f} dB "
+        f"down; the speakers differ by up to "
+        f"±{numpy.max(estimate.between_speakers_db[fade]):.2f} dB in the fade's top 20 dB; "
+        f"±25 % port weight moves it {estimate.area_sensitivity_db:.2f} dB"
+    )
+    print(f"written: {result}")
+    print(f"written: {target}")
     return 0
 
 
@@ -589,6 +718,13 @@ def list_jobs(root: Path, data_root: Path | None = None) -> int:
             f"runner: jobs {runner.command} on {runner.device}, process {runner.pid}, "
             f"since {runner.started_at}, {doing}"
         )
+    try:
+        holds = pause_holds(root)
+    except QuietRefused as error:
+        print(f"paused: {error}")
+    else:
+        for hold in holds:
+            print(f"paused by {hold.holder} since {hold.paused_at}")
     jobs = declared_jobs(root, data_folder=resolve_data_root(data_root))
     if not jobs:
         print("no jobs declared: no experiments/<name>/job.toml")

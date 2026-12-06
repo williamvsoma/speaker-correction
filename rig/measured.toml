@@ -13,6 +13,20 @@
 #   woofer_slow_dbfs = ...
 #   tweeter_fast_dbfs = ...
 #   tweeter_slow_dbfs = ...
+#
+# The radiating areas of a Rokit's woofer and port (the same for both speakers),
+# in cm², weight the port against the woofer in the bass roll-off
+# (speaker-correction bass-rolloff, P-07, P-41); until they are here it refuses:
+#   [near_field]
+#   woofer_area_cm2 = ...
+#   port_area_cm2 = ...
+
+# How the measurement mic is put on the playback grid for the fits (D-19, P-34):
+# "two-mic" (the UMIK-1 resampled by each take's clock map) or "shared-clock" (the
+# XLR mic through the interface). It lands with the long alignment check (Q-14);
+# until it is here speaker_correction.recorded_takes.load_recorded_takes refuses:
+#   [alignment]
+#   mode = ...
 
 # The UMIK-1's 90° calibration file from miniDSP, as downloaded (P-16). The serial
 # and angle keys land with the sitting that reads the serial off the mic (#42).

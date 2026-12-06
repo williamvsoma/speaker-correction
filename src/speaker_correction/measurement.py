@@ -472,6 +472,7 @@ def record_take(
     stimulus_frames: Mapping[str, tuple[int, int]] | None = None,
     markers: Mapping[str, Scalar] | None = None,
     stop_latch: StopLatch | None = None,
+    drive_level: Mapping[str, Scalar] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -493,7 +494,10 @@ def record_take(
     (the sweep of a sweep take, `sweep_stimulus`); the drive's playback table holds
     each as `<name>_start_frame` and `<name>_end_frame` on the playback clock.
     `markers` goes to the manifest as the take's `[take.markers]` table (the sweep
-    markers of a long take, `long_take`).
+    markers of a long take, `long_take`). `drive_level` adds entries to the drive's
+    level table beside the levels it is checked at (the steady window's RMS of a
+    pink-noise take, `noise_stimulus`); an entry that would replace one of those is
+    refused as `TakeFailed('drive', ...)` before anything opens.
 
     A take ID already listed, a portion not spelled as the manifest spells it, a
     drive that is not (frames, channels) with at least one frame and exactly the
@@ -539,6 +543,15 @@ def record_take(
     except ValueError as error:
         raise TakeFailed("drive", f"take {take_id!r}: {error}") from error
     played = grid / DRIVE_FULL_SCALE
+    drive_levels = dict(_checked_level(played, session))
+    taken = sorted(set(drive_levels) & set(drive_level or {}))
+    if taken:
+        raise TakeFailed(
+            "drive",
+            f"take {take_id!r}: the drive level entries {taken} would replace the levels "
+            "the drive is checked at",
+        )
+    drive_levels.update(drive_level or {})
     if guard is not None:
         try:
             guard.admit(played, position)
@@ -596,7 +609,7 @@ def record_take(
                     **(clearance.manifest_entries() if clearance is not None else {}),
                 },
                 inputs=_mic_inputs(capture),
-                drive=_played_drive(grid, played, capture, session, frames, parts),
+                drive=_played_drive(grid, played, capture, session, frames, parts, drive_levels),
                 markers=markers,
                 sum_test=sum_test,
                 manifest=manifest,
@@ -727,6 +740,7 @@ def _played_drive(
     session: PlaybackSession,
     frames: int,
     parts: Mapping[str, tuple[int, int]],
+    level: Mapping[str, Scalar],
 ) -> Drive:
     start = capture.playback
     frames_played = min(len(played), frames)
@@ -745,7 +759,7 @@ def _played_drive(
         sample_rate=session.device.sample_rate,
         routing={SPEAKERS[channel]: channel for channel in range(played.shape[1])},
         playback=playback,
-        level=_checked_level(played, session),
+        level=level,
     )
 
 

@@ -265,6 +265,10 @@ One of the overlapping frequency bands the ear resolves sound into. Its width is
 
 A loud sound can hide a quieter sound close to it in frequency and time. A small playback error may be inaudible during a cymbal crash and audible under a solo flute.
 
+## Bass roll-off
+
+How a speaker's level falls below the lowest frequencies it can make, over about an octave for the Rokits. The target follows the speakers' own roll-off, measured from the close-up recordings of each woofer and port, and is flat above it (P-41, D-03). In code, a `BassRolloff`: a minimum-phase filter with that level. See [near-field measurement](03-architecture/measurement.md#near-field-measurement).
+
 ## Repeatability floor
 
 The difference between two recordings of the same signal with nothing changed. It comes from noise and room drift and shows how well the recordings can resolve a change under those conditions.
@@ -280,6 +284,10 @@ A small program on the Linux desktop that serves the queue of training and simul
 ## Quiet reservation
 
 What a collection session holds on the MacBook so that nothing trains while a take is recorded. While it is held no experiment starts, and it cannot be taken while one runs. Only the session's own release ends it. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md) and [the job runner doc](docs/agents/job-runner.md#quiet-during-a-collection-session).
+
+## Runner pause
+
+What a collection session holds on the desktop so that the [job runner](#job-runner) trains nothing while a take is recorded. Taking it stops the job running, which stays pending, and succeeds only once no experiment runs. Several sessions can hold it at once; each releases only its own hold, and it never expires. See [the job runner doc](docs/agents/job-runner.md#pausing-the-runner-for-a-collection-session).
 
 ## Playback gain
 

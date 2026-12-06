@@ -8,41 +8,17 @@ import json
 import shutil
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 import numpy as np
 import pytest
+from serving import SERIAL, declare, log_of, run_git
 
 from speaker_correction.cli import main
 from speaker_correction.jobs import run_one, serve
 from speaker_correction.queue import declared_jobs, pending_jobs
 from speaker_correction.runner import RunnerBusy, runner_status
 from speaker_correction.takes import MicInput, write_take
-
-# Notes its start and end in .runs/serial.log; with .runs/hold present it holds
-# on after starting until the file is removed.
-SERIAL = """\
-import argparse, json, pathlib, sys, time, tomllib
-parser = argparse.ArgumentParser()
-for option in ("--config", "--output-dir", "--device"):
-    parser.add_argument(option)
-arguments = parser.parse_args()
-name = tomllib.loads(pathlib.Path(arguments.config).read_text())["name"]
-log = pathlib.Path(".runs/serial.log")
-with log.open("a") as file:
-    file.write(f"start {name}\\n")
-deadline = time.monotonic() + 30
-while pathlib.Path(".runs/hold").exists():
-    if time.monotonic() > deadline:
-        sys.exit("held too long")
-    time.sleep(0.01)
-time.sleep(0.2)
-output = pathlib.Path(arguments.output_dir)
-(output / "result.json").write_text(json.dumps({"name": name, "metrics": {}}))
-with log.open("a") as file:
-    file.write(f"end {name}\\n")
-"""
 
 # Notes its start in .runs/serial.log and exits with status 3.
 CRASHES = """\
@@ -57,98 +33,6 @@ with pathlib.Path(".runs/serial.log").open("a") as file:
 sys.exit(3)
 """
 
-
-
-def run_git(root: Path, *arguments: str) -> str:
-    return subprocess.run(
-        ["git", *arguments], cwd=root, check=True, capture_output=True, text=True
-    ).stdout.strip()
-
-
-@pytest.fixture
-def origin(tmp_path: Path) -> Path:
-    remote = tmp_path / "origin.git"
-    run_git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(remote))
-    return remote
-
-
-@pytest.fixture
-def host(checkout: Path, origin: Path) -> Path:
-    """The runner's checkout: `checkout` with its main pushed to and tracking `origin`."""
-    (checkout / ".runs").mkdir()
-    run_git(checkout, "remote", "add", "origin", str(origin))
-    run_git(checkout, "push", "--quiet", "--set-upstream", "origin", "main")
-    return checkout
-
-
-def declare(root: Path, name: str, script: str = SERIAL) -> None:
-    folder = root / "experiments" / name
-    folder.mkdir(parents=True)
-    (folder / "run.py").write_text(script)
-    (folder / "config.toml").write_text(f"name = \"{name}\"\n")
-    (folder / "job.toml").write_text("queued = true\n")
-    run_git(root, "add", f"experiments/{name}")
-    run_git(root, "commit", "--quiet", "-m", f"Queue {name}")
-    # A declaration reaches the runner through the tracked branch, as on main.
-    run_git(root, "push", "--quiet", "origin", "main")
-
-
-class Serving:
-    """`serve` running in a thread, as `jobs serve` runs in its terminal."""
-
-    def __init__(self, root: Path, data_root: Path | None = None):
-        self.root = root
-        self.data_root = data_root
-        self.stop = threading.Event()
-        self.messages: list[str] = []
-        self.errors: list[BaseException] = []
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
-
-    def _serve(self) -> None:
-        try:
-            serve(
-                "cpu",
-                root=self.root,
-                interval=0.05,
-                data_root=self.data_root,
-                stop=self.stop,
-                log=self.messages.append,
-            )
-        except BaseException as error:
-            self.errors.append(error)
-
-    def until(self, condition, what: str, timeout: float = 60.0) -> None:
-        deadline = time.monotonic() + timeout
-        while not condition():
-            assert not self.errors, self.errors
-            assert time.monotonic() < deadline, f"{what}; runner said: {self.messages}"
-            time.sleep(0.02)
-
-    def close(self) -> None:
-        self.stop.set()
-        self.thread.join(timeout=60)
-        assert not self.thread.is_alive()
-        assert not self.errors, self.errors
-
-
-@pytest.fixture
-def serving():
-    started: list[Serving] = []
-
-    def start(root: Path, data_root: Path | None = None) -> Serving:
-        started.append(Serving(root, data_root))
-        return started[-1]
-
-    yield start
-    for running in started:
-        running.stop.set()
-        running.thread.join(timeout=60)
-
-
-def log_of(root: Path) -> list[str]:
-    path = root / ".runs" / "serial.log"
-    return path.read_text().splitlines() if path.exists() else []
 
 
 def complete(root: Path, *names: str):

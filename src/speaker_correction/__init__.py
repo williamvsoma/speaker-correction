@@ -6,6 +6,7 @@ from speaker_correction.accepted_stretches import load_accepted_stretches
 from speaker_correction.alignment import align_speakers, estimate_arrival_times
 from speaker_correction.boost import BoostResponse, boost_response
 from speaker_correction.cross_feed_constraint import constrain_cross_feed
+from speaker_correction.cross_feed_measurement import measure_cross_feed
 from speaker_correction.drift_check import predict_neighbour_sweeps
 from speaker_correction.forward_model import fit_forward_model, predict_mics
 from speaker_correction.linear_baseline import (
@@ -22,6 +23,7 @@ from speaker_correction.loss import (
 )
 from speaker_correction.pink_noise import PinkNoise, generate_pink_noise
 from speaker_correction.processed_output import check_processed_output
+from speaker_correction.repeat_difference import measure_repeat_difference
 from speaker_correction.room_stretch import estimate_room_stretch
 from speaker_correction.shared_target import (
     score_predictions,
@@ -82,6 +84,8 @@ __all__ = [
     "held_out_error_by_position",
     "iso226_weighting",
     "load_accepted_stretches",
+    "measure_cross_feed",
+    "measure_repeat_difference",
     "predict_mics",
     "predict_neighbour_sweeps",
     "read_umik_90_calibration",

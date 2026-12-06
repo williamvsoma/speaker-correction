@@ -99,8 +99,9 @@ speaker-correction runtime-reference [--output-dir <folder>]
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
     precheck/true-peak/ holds a safe signal, one with a stored sample above
-    full scale and one with an overshoot between the frames either side of a
-    block boundary, with Python's true peak and verdict per channel (P-35).
+    full scale, one with an overshoot between the frames either side of a
+    block boundary and a loud tone refused where a cut would overshoot, with
+    Python's true peak and verdict per channel (P-35).
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]

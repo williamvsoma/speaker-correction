@@ -19,6 +19,9 @@ const KAISER_BETA: f64 = 10.0;
 /// The samples one point between two frames is computed from.
 const WIDTH: usize = 2 * HALF_LENGTH;
 
+/// The points read between two frames.
+const BETWEEN: usize = OVERSAMPLING - 1;
+
 /// Digital full scale (D-27).
 const FULL_SCALE: f64 = 1.0;
 
@@ -44,12 +47,22 @@ pub const TRUE_PEAK_DELAY: usize = HALF_LENGTH;
 /// stream. When frame n leaves, frame n + 64 has arrived, so every point of
 /// the waveform up to frame n + 1, and the ringing before the stream, has
 /// been read: frame n is **verified** (`verified()` counts them). It
-/// **passes** when no point read so far, up to frame n + 1, on either
-/// channel, is above full scale or not a number. Only passed frames leave as
-/// they came, bit for bit; from the first frame refused on either channel
-/// on, both channels leave as silence, and stay so until `reset`. A span is
-/// never available for playback before it has passed. What plays instead of
-/// a refused stream is the Core Audio layer's to decide.
+/// **passes** when, on either channel, no point read so far up to frame
+/// n + 1 is above full scale or not a number, and no point of the waveform
+/// of the frames up to n followed by silence is either. Only passed frames
+/// leave as they came, bit for bit; from the first frame refused on either
+/// channel on, both channels leave as silence, and stay so until `reset`. A
+/// span is never available for playback before it has passed. What plays
+/// instead of a refused stream is the Core Audio layer's to decide.
+///
+/// **The cut.** What leaves is the passed frames followed by silence, and
+/// the converter rings after the last of them: a hard cut at a crest of a
+/// loud tone overshoots though the tone does not. Frame n passes only if
+/// that cut, right after it, stays at or below full scale; so the cut at the
+/// first refused frame, whenever it comes, does too, and no stream the check
+/// lets out has a true peak above full scale. The cost: a signal whose
+/// waveform stays below full scale may still be refused when it is loud
+/// enough that a cut would ring above it.
 ///
 /// It allocates when built, never while it runs. Blocks may be of any
 /// length.
@@ -58,10 +71,19 @@ pub struct TruePeakCheck {
     /// For each sixteenth f from 1/16 to 15/16, the sinc taps that give the
     /// waveform at n + f from frames n − 63 to n + 64, oldest first.
     taps: Vec<[f64; WIDTH]>,
+    /// The same taps by the interval a frame meets: at `i * BETWEEN + f`,
+    /// the tap that gives sixteenth f + 1 of interval n − 64 + i from frame
+    /// n.
+    cut_taps: Vec<f64>,
     /// Each channel's last `WIDTH` samples, twice over so they read in
     /// order from `cursor + 1`.
     held: [Vec<f64>; 2],
     cursor: usize,
+    /// Each channel's waveform of the frames received so far followed by
+    /// silence, at each sixteenth from 1/16 to 15/16, in the intervals from
+    /// frame `received` − 64 to frame `received` + 63; sixteenth f + 1 of
+    /// interval k at `((k + 64) % WIDTH) * BETWEEN + f`.
+    cut: [Vec<f64>; 2],
     received: usize,
     peaks: [f64; 2],
     refused: [Option<usize>; 2],
@@ -77,13 +99,18 @@ impl TruePeakCheck {
     /// The check at rest: silence before the stream, nothing received.
     #[must_use]
     pub fn new() -> Self {
-        let taps = (1..OVERSAMPLING)
+        let taps: Vec<[f64; WIDTH]> = (1..OVERSAMPLING)
             .map(|step| interpolator(step as f64 / OVERSAMPLING as f64))
+            .collect();
+        let cut_taps = (0..WIDTH)
+            .flat_map(|i| taps.iter().map(move |taps| taps[WIDTH - 1 - i]))
             .collect();
         Self {
             taps,
+            cut_taps,
             held: [vec![0.0; 2 * WIDTH], vec![0.0; 2 * WIDTH]],
             cursor: WIDTH - 1,
+            cut: [vec![0.0; WIDTH * BETWEEN], vec![0.0; WIDTH * BETWEEN]],
             received: 0,
             peaks: [0.0; 2],
             refused: [None; 2],
@@ -121,7 +148,8 @@ impl TruePeakCheck {
 
     /// The left then the right channel's first refused frame: the first
     /// whose waveform up to the next frame passes full scale (0 when the
-    /// ringing before the stream does), or `None` while none has.
+    /// ringing before the stream does), or after which a cut to silence
+    /// would, or `None` while none has.
     #[must_use]
     pub fn refused(&self) -> [Option<usize>; 2] {
         self.refused
@@ -139,6 +167,9 @@ impl TruePeakCheck {
     pub fn reset(&mut self) {
         for held in &mut self.held {
             held.fill(0.0);
+        }
+        for cut in &mut self.cut {
+            cut.fill(0.0);
         }
         self.cursor = WIDTH - 1;
         self.received = 0;
@@ -167,7 +198,8 @@ impl TruePeakCheck {
             // −HALF_LENGTH before the stream.
             let verified = self.received as isize - HALF_LENGTH as isize;
             let mut leaving = [0.0; 2];
-            for (channel, held) in self.held.iter_mut().enumerate() {
+            for channel in 0..2 {
+                let held = &mut self.held[channel];
                 let sample = f64::from(input[channel][frame]);
                 held[self.cursor] = sample;
                 held[self.cursor + WIDTH] = sample;
@@ -194,8 +226,11 @@ impl TruePeakCheck {
                     f64::INFINITY
                 };
                 self.peaks[channel] = self.peaks[channel].max(reading);
-                if reading > FULL_SCALE && self.refused[channel].is_none() {
-                    self.refused[channel] = Some(verified.max(0) as usize);
+                if reading > FULL_SCALE {
+                    self.refuse(channel, verified.max(0) as usize);
+                }
+                if !self.cut_holds(channel, sample) {
+                    self.refuse(channel, self.received);
                 }
             }
             self.received += 1;
@@ -204,6 +239,39 @@ impl TruePeakCheck {
                 out[frame] = if passes { sample as f32 } else { 0.0 };
             }
         }
+    }
+
+    /// Frame `received` of `channel`, of value `sample`, into the waveform
+    /// of the frames so far followed by silence. Whether that waveform stays
+    /// at or below full scale where the cut after the frame changes it, from
+    /// frame `received` − 63 to frame `received` + 64, its own sample
+    /// included. Before that it is the stream's own, which the hold reads.
+    fn cut_holds(&mut self, channel: usize, sample: f64) -> bool {
+        let cut = &mut self.cut[channel];
+        // Interval received − 64 + i sits at slot (first + i) % WIDTH. The
+        // frame's last interval, i = 0, is final: the hold reads it, and
+        // its slot is next interval received + 64's.
+        let first = self.received % WIDTH;
+        let (wrapped, rest) = cut.split_at_mut((first + 1) * BETWEEN);
+        let (taps_rest, taps_wrapped) = self.cut_taps[BETWEEN..].split_at(rest.len());
+        let mut holds = sample.abs() <= FULL_SCALE;
+        for (points, taps) in [
+            (rest, taps_rest),
+            (&mut wrapped[..first * BETWEEN], taps_wrapped),
+        ] {
+            for (point, tap) in points.iter_mut().zip(taps) {
+                *point += sample * tap;
+                holds &= point.abs() <= FULL_SCALE;
+            }
+        }
+        wrapped[first * BETWEEN..].fill(0.0);
+        holds
+    }
+
+    /// Refuse `channel` from `frame` on, if not from earlier already.
+    fn refuse(&mut self, channel: usize, frame: usize) {
+        let refused = &mut self.refused[channel];
+        *refused = Some(refused.map_or(frame, |earlier| earlier.min(frame)));
     }
 }
 

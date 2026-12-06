@@ -12,11 +12,16 @@ HALF_LENGTH frames. Once frame n + HALF_LENGTH has arrived, every point of
 the waveform from frame n to frame n + 1 is final, whatever comes later, and
 is read as `true_peak` reads it. Frame n is then verified; it passes if no
 point of the waveform up to frame n + 1, on either channel, is above full
-scale. A frame that has not passed is not available for playback.
+scale, and if the waveform of the frames up to n followed by silence is not
+either. What the check lets out is the passed frames, then silence, and a
+hard cut rings after the last frame: the second rule keeps that cut at or
+below full scale, whenever it comes. A frame that has not passed is not
+available for playback.
 
 `interval_peaks` gives, per frame, the highest point of the waveform from that
-frame to the next (the stored sample included), so `first_refused_frame`
-says where a refusal starts. `streamed_true_peak` is the Python model of the
+frame to the next (the stored sample included), and `cut_peaks` that of the
+frames up to it followed by silence, so `first_refused_frame` says where a
+refusal starts. `streamed_true_peak` is the Python model of the
 check fed in blocks, for any partition, and gives the whole-signal answer.
 The Rust core's `TruePeakCheck` is tested against the files
 `write_true_peak_reference` writes into runtime/reference/precheck/true-peak/:
@@ -28,12 +33,16 @@ The Rust core's `TruePeakCheck` is tested against the files
   scale on the right;
 - `intersample-overshoot`: the safe signal with the left pulse raised so its
   crest, between the frames either side of `BOUNDARY`, passes full scale while
-  every stored sample stays below it.
+  every stored sample stays below it;
+- `loud-tone-overshoot`: on the left, a loud low tone rising over
+  `TONE_RISE` frames with one stored sample above full scale. Its waveform
+  passes full scale only near that sample, but a cut at one of its crests,
+  long before, would already ring above full scale, so it is refused there.
 
 Each scenario's channels are float32, full scale 1.0, interleaved frames left
 then right. `metadata.json` holds, per channel, Python's true peak, sample
-peak, verdict and the first frame refused, and the frames that pass. The two
-overshoot scenarios fail the pre-check by design: the generator asserts that
+peak, verdict and the first frame refused, and the frames that pass. The
+three overshoot scenarios fail the pre-check by design: the generator asserts that
 `precheck` refuses exactly those channels on their full-scale limits, and
 passes the safe one. Nothing here plays.
 """
@@ -93,7 +102,16 @@ OVER_PULSE = 1.3
 SAMPLE_OVERSHOOT = (1, 1700, 1.06)
 """(channel, frame, value) of the stored sample above full scale."""
 
-SCENARIOS = ("safe", "sample-overshoot", "intersample-overshoot")
+TONE_AMPLITUDE = 0.95
+TONE_CYCLES = 0.01
+"""Cycles per frame: 480 Hz at 48 kHz."""
+TONE_PHASE = 0.2856
+TONE_RISE = 800
+"""Frames over which the tone rises, as the square of a ramp."""
+TONE_SPIKE = (0, 1700, 1.5)
+"""(channel, frame, value) of the stored sample above full scale in the tone."""
+
+SCENARIOS = ("safe", "sample-overshoot", "intersample-overshoot", "loud-tone-overshoot")
 
 
 def input_file(scenario: str) -> str:
@@ -113,6 +131,14 @@ def pulse(amplitude: float, frames: int = FRAMES, crest: float = BOUNDARY - 0.5)
     return amplitude * numpy.sinc(offsets) * taper
 
 
+def tone(frames: int = FRAMES) -> numpy.ndarray:
+    """A low tone of `TONE_AMPLITUDE` that rises over `TONE_RISE` frames: loud
+    enough that a hard cut at one of its crests rings above full scale."""
+    n = numpy.arange(frames)
+    rise = numpy.clip(n / TONE_RISE, 0, 1) ** 2
+    return TONE_AMPLITUDE * numpy.cos(2 * numpy.pi * TONE_CYCLES * n + TONE_PHASE) * rise
+
+
 def generate_scenario(name: str) -> numpy.ndarray:
     """The scenario's stereo signal (2, FRAMES) as float32."""
     if name not in SCENARIOS:
@@ -128,6 +154,10 @@ def generate_scenario(name: str) -> numpy.ndarray:
     signal[1] += pulse(SAFE_PULSE)
     if name == "sample-overshoot":
         channel, frame, value = SAMPLE_OVERSHOOT
+        signal[channel, frame] = value
+    if name == "loud-tone-overshoot":
+        channel, frame, value = TONE_SPIKE
+        signal[channel] = tone()
         signal[channel, frame] = value
     return signal.astype(numpy.float32)
 
@@ -150,14 +180,62 @@ def interval_peaks(samples: numpy.ndarray) -> numpy.ndarray:
     return peaks
 
 
+def _cut_taps() -> numpy.ndarray:
+    """Taps that give, from the last 2 * HALF_LENGTH samples up to frame n
+    (oldest first) and silence after, the waveform at each sixteenth between
+    frames in the intervals from frame n - HALF_LENGTH + 1 to frame
+    n + HALF_LENGTH - 1: those a cut after frame n changes. One column per
+    interval and sixteenth."""
+    width = 2 * HALF_LENGTH
+    columns = []
+    for offset in range(1 - HALF_LENGTH, HALF_LENGTH):
+        for fraction in range(1, OVERSAMPLING):
+            # Interval n + offset reads frames n + offset - 63 to n + offset + 64,
+            # oldest first; those after n are silence.
+            taps = _interpolator(fraction / OVERSAMPLING)[::-1]
+            column = numpy.zeros(width)
+            column[HALF_LENGTH + offset :] = taps[: HALF_LENGTH - offset]
+            columns.append(column)
+    return numpy.stack(columns, axis=1)
+
+
+CUT_TAPS = _cut_taps()
+
+
+def _cut_points(windows: numpy.ndarray) -> numpy.ndarray:
+    """For each window of the last 2 * HALF_LENGTH samples up to a frame,
+    oldest first, the highest point of the waveform of the frames up to it
+    followed by silence in the intervals the cut changes, the frame's own
+    sample included."""
+    between = numpy.abs(windows @ CUT_TAPS).max(axis=1, initial=0.0)
+    return numpy.maximum(between, numpy.abs(windows[:, -1]))
+
+
+def cut_peaks(samples: numpy.ndarray) -> numpy.ndarray:
+    """Per frame n, the highest magnitude of the waveform `true_peak`
+    reconstructs from the signal's frames up to n followed by silence, at the
+    points it reads from frame n - HALF_LENGTH + 1 to frame n + HALF_LENGTH:
+    those the cut changes, and frame n's own sample. Before them the waveform
+    is the signal's own, read by `interval_peaks`."""
+    signal = numpy.asarray(samples, dtype=numpy.float64)
+    if signal.ndim != 1:
+        raise ValueError(f"one signal at a time, shape (frames,), not {signal.shape}")
+    held = numpy.concatenate([numpy.zeros(2 * HALF_LENGTH - 1), signal])
+    return _cut_points(sliding_window_view(held, 2 * HALF_LENGTH))
+
+
 def first_refused_frame(samples: numpy.ndarray) -> int | None:
-    """The first frame from which the signal is refused: the first whose
-    waveform up to the next frame passes full scale (0 when the ringing
-    before the first sample does), or None when it never does."""
+    """The first frame from which the signal is refused, or None when none
+    is. Frame n is refused when the waveform up to the next frame passes full
+    scale (frame 0 when the ringing before the first sample does), or when
+    that of the frames up to n followed by silence would. The check lets out
+    the frames before the first refused one, then silence, so no cut it makes
+    rings above full scale."""
     over = numpy.flatnonzero(~(interval_peaks(samples) <= FULL_SCALE))
-    if over.size == 0:
-        return None
-    return max(int(over[0]) - HALF_LENGTH, 0)
+    cut = numpy.flatnonzero(~(cut_peaks(samples) <= FULL_SCALE))
+    refused = [max(int(over[0]) - HALF_LENGTH, 0)] if over.size else []
+    refused += [int(cut[0])] if cut.size else []
+    return min(refused, default=None)
 
 
 @dataclass(frozen=True)
@@ -208,8 +286,14 @@ def streamed_true_peak(samples: numpy.ndarray, partition: Sequence[int]) -> Stre
             points = numpy.maximum(between, own)
             peaks[channel] = max(peaks[channel], float(points.max(initial=0.0)))
             over = numpy.flatnonzero(~(points <= FULL_SCALE))
-            if refused[channel] is None and over.size:
-                refused[channel] = max(first + int(over[0]), 0)
+            if over.size:
+                refused[channel] = _earlier(refused[channel], max(first + int(over[0]), 0))
+            # Frames n in [start, received): those up to n, then silence. The
+            # window up to frame n sits at held[n + 1 :][:width].
+            cut = _cut_points(sliding_window_view(held, width)[start + 1 : received + 1])
+            over = numpy.flatnonzero(~(cut <= FULL_SCALE))
+            if over.size:
+                refused[channel] = _earlier(refused[channel], start + int(over[0]))
         verified = max(received - DELAY, 0)
         history.append((received, verified, _passed(verified, refused)))
     verified = max(received - DELAY, 0)
@@ -219,6 +303,10 @@ def streamed_true_peak(samples: numpy.ndarray, partition: Sequence[int]) -> Stre
         _passed(verified, refused),
         tuple(history),
     )
+
+
+def _earlier(frame: int | None, other: int) -> int:
+    return other if frame is None else min(frame, other)
 
 
 def _passed(verified: int, refused: Sequence[int | None]) -> int:
@@ -239,9 +327,10 @@ def _metadata(entries: dict) -> dict:
     return {
         "about": "True-peak pre-check reference for the Rust corrector's block path (P-35, "
         "P-27, ADR 0002): Python's true peak and verdict for each channel of a safe signal, "
-        "a stored sample above full scale and an overshoot between the two frames either "
-        "side of a block boundary. The two overshoot scenarios fail the pre-check by "
-        "design. Not for playback.",
+        "a stored sample above full scale, an overshoot between the two frames either "
+        "side of a block boundary, and a loud tone with a stored sample above full scale "
+        "that a hard cut at one of its crests would take over. The three overshoot "
+        "scenarios fail the pre-check by design. Not for playback.",
         "regenerate": REGENERATE,
         "generator": "speaker_correction.runtime_true_peak",
         "sample_format": "float32 little-endian",
@@ -276,6 +365,20 @@ def _metadata(entries: dict) -> dict:
             "note": "amplitude sinc(n - crest) cos²(pi (n - crest) / (2 reach)) within reach "
             "of the crest; the left pulse is over in intersample-overshoot, safe elsewhere",
         },
+        "tone": {
+            "amplitude": TONE_AMPLITUDE,
+            "cycles_per_frame": TONE_CYCLES,
+            "phase": TONE_PHASE,
+            "rise": TONE_RISE,
+            "spike": {
+                "channel": CHANNELS[TONE_SPIKE[0]],
+                "frame": TONE_SPIKE[1],
+                "value": TONE_SPIKE[2],
+            },
+            "note": "amplitude cos(2 pi cycles_per_frame n + phase) min(n / rise, 1)² on the "
+            "left of loud-tone-overshoot, in place of noise and pulse, with the spike's frame "
+            "set to its value; a cut at one of its crests rings above full scale",
+        },
         "sample_overshoot": {
             "channel": CHANNELS[SAMPLE_OVERSHOOT[0]],
             "frame": SAMPLE_OVERSHOOT[1],
@@ -285,8 +388,25 @@ def _metadata(entries: dict) -> dict:
         "peak_tolerance": PEAK_TOLERANCE,
         "peak_tolerance_note": "largest absolute difference allowed between a streamed peak "
         "estimate and true_peak; verdicts and first refused frames match exactly",
+        "first_refused_frame_note": "the first frame n whose waveform up to frame n + 1 "
+        "passes full scale, or whose frames up to n followed by silence would: the check "
+        "lets out only the frames before it, then silence, so no cut rings above full scale",
         "verdict_margin": VERDICT_MARGIN,
     }
+
+
+def _assert_clear_of_full_scale(name: str, channel: int, samples: numpy.ndarray) -> None:
+    """No point that decides the first refused frame lies within
+    `PEAK_TOLERANCE` of full scale, so rounding cannot move it."""
+    refused = first_refused_frame(samples)
+    end = samples.size if refused is None else refused + 1
+    points = numpy.concatenate(
+        [interval_peaks(samples)[: end + HALF_LENGTH], cut_peaks(samples)[:end]]
+    )
+    if numpy.any(numpy.abs(points - FULL_SCALE) < PEAK_TOLERANCE):
+        raise ValueError(
+            f"{name}'s {CHANNELS[channel]} has a point within {PEAK_TOLERANCE} of full scale"
+        )
 
 
 def write_true_peak_reference(folder: Path) -> list[Path]:
@@ -309,6 +429,8 @@ def write_true_peak_reference(folder: Path) -> list[Path]:
                 expected.add((channel, "true peak"))
                 if entry["sample_peak"] > FULL_SCALE:
                     expected.add((channel, "sample peak"))
+        for channel in range(2):
+            _assert_clear_of_full_scale(name, channel, signal[channel])
         verdict = precheck(signal.T, SAMPLE_RATE)
         if {(failure.speaker, failure.limit) for failure in verdict.failures} != expected:
             raise ValueError(f"the pre-check does not refuse {name} as intended: {verdict}")

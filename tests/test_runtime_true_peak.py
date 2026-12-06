@@ -1,8 +1,9 @@
 """The true-peak pre-check on the live block path (P-35, P-27) and its reference
 for the Rust corrector, runtime/reference/precheck/true-peak/: Python's true
-peak and verdict for each channel of a safe signal, a sample overshoot and an
-intersample overshoot that spans a block boundary. Generated signals only. The
-two overshoot scenarios fail the pre-check by design; nothing here plays."""
+peak and verdict for each channel of a safe signal, a sample overshoot, an
+intersample overshoot that spans a block boundary and a loud tone refused
+where a cut would ring above full scale. Generated signals only. The three
+overshoot scenarios fail the pre-check by design; nothing here plays."""
 
 import json
 from pathlib import Path
@@ -21,6 +22,7 @@ from speaker_correction.runtime_true_peak import (
     SCENARIOS,
     TAIL,
     VERDICT_MARGIN,
+    cut_peaks,
     first_refused_frame,
     generate_scenario,
     interval_peaks,
@@ -37,7 +39,24 @@ VERDICTS = {
     "safe": ("plays", "plays"),
     "sample-overshoot": ("plays", "refused"),
     "intersample-overshoot": ("refused", "plays"),
+    "loud-tone-overshoot": ("refused", "plays"),
 }
+CUT_PARTITIONS = [[1], [7], [64], [256], [1000, 3], [1, 63, 240, 997]]
+
+
+def loud_tone(frames: int, rise: int) -> numpy.ndarray:
+    """A low tone of 0.95 that rises over `rise` frames: loud enough that a
+    hard cut at one of its crests rings above full scale."""
+    n = numpy.arange(frames)
+    return 0.95 * numpy.cos(numpy.pi * 0.02 * n + 0.2856) * numpy.clip(n / rise, 0, 1) ** 2
+
+
+def checked_output(signal: numpy.ndarray, passed: int) -> numpy.ndarray:
+    """What the check lets out of `signal`, without its hold: the frames that
+    passed, then silence."""
+    output = numpy.array(signal, dtype=numpy.float64)
+    output[:, passed:] = 0.0
+    return output
 
 
 @pytest.fixture(scope="module")
@@ -149,6 +168,65 @@ def test_the_streamed_check_never_passes_a_frame_before_it_is_verified(committed
         assert verified == max(received - DELAY, 0)
         assert passed <= verified
         assert passed <= BOUNDARY - 1
+
+
+def test_cut_peaks_read_the_waveform_of_the_frames_so_far_followed_by_silence():
+    signal = numpy.random.default_rng(3492).normal(scale=0.3, size=400)
+    peaks = cut_peaks(signal)
+    for frame in [0, 1, 62, 63, 64, 200, 399]:
+        cut = signal.copy()
+        cut[frame + 1 :] = 0.0
+        # Intervals frame - 63 to frame + 63, which the cut touches.
+        touched = interval_peaks(cut)[max(frame + 1, 0) : frame + 2 * HALF_LENGTH]
+        assert peaks[frame] == pytest.approx(max(touched.max(), abs(signal[frame])), abs=1e-12)
+
+
+def test_a_hard_cut_of_a_loud_tone_that_plays_whole_is_refused():
+    # Its whole-signal verdict is plays, yet a cut at a crest rings above full
+    # scale: the check refuses it from there, as any later refusal would cut it.
+    signal = loud_tone(3000, 1000) * numpy.clip((3000 - numpy.arange(3000)) / 1000, 0, 1) ** 2
+    assert true_peak(signal) <= FULL_SCALE
+    refused = first_refused_frame(signal)
+    assert refused is not None
+    assert true_peak(checked_output(signal[None], refused)[0]) <= FULL_SCALE
+    cut = signal.copy()
+    cut[refused + 1 :] = 0.0
+    assert true_peak(cut) > FULL_SCALE
+
+
+@pytest.mark.parametrize("partition", CUT_PARTITIONS)
+def test_a_loud_tone_refused_mid_stream_is_cut_without_an_overshoot(partition):
+    left = loud_tone(5000, 1000)
+    left[3000] = 1.5
+    signal = numpy.stack([left, numpy.zeros_like(left)])
+    # The input's own waveform passes full scale only near the stored sample
+    # of 1.5; a cut there, at 2997, would ring to 1.083.
+    late = signal.copy()
+    late[0, 2997:] = 0.0
+    assert true_peak(late[0]) > FULL_SCALE
+    streamed = streamed_true_peak(signal, partition)
+    assert streamed.refused == (first_refused_frame(left), None)
+    assert streamed.passed < 2997
+    output = checked_output(signal, streamed.passed)
+    for channel in range(2):
+        assert true_peak(output[channel]) <= FULL_SCALE
+
+
+@pytest.mark.parametrize("partition", CUT_PARTITIONS)
+def test_no_scenario_is_let_out_with_an_overshoot(committed, partition):
+    for name, signal in committed.inputs.items():
+        streamed = streamed_true_peak(signal, partition)
+        output = checked_output(signal, streamed.passed)
+        for channel in range(2):
+            assert true_peak(output[channel]) <= FULL_SCALE, (name, channel)
+
+
+def test_the_loud_tone_scenario_is_refused_long_before_its_overshoot(committed):
+    entry = committed.metadata["scenarios"]["loud-tone-overshoot"]
+    left = committed.inputs["loud-tone-overshoot"][0]
+    over = numpy.flatnonzero(interval_peaks(left) > FULL_SCALE) - HALF_LENGTH
+    assert entry["channels"][0]["first_refused_frame"] < over[0]
+    assert entry["channels"][1]["first_refused_frame"] is None
 
 
 def test_metadata_is_json_with_every_scenario_file(committed):

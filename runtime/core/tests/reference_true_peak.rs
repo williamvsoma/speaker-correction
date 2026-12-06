@@ -17,12 +17,15 @@ const SAMPLE_OVERSHOOT: &[u8] =
     include_bytes!("../../reference/precheck/true-peak/sample-overshoot.f32");
 const INTERSAMPLE_OVERSHOOT: &[u8] =
     include_bytes!("../../reference/precheck/true-peak/intersample-overshoot.f32");
+const LOUD_TONE_OVERSHOOT: &[u8] =
+    include_bytes!("../../reference/precheck/true-peak/loud-tone-overshoot.f32");
 const METADATA: &str = include_str!("../../reference/precheck/true-peak/metadata.json");
 
-const SCENARIOS: [(&str, &[u8]); 3] = [
+const SCENARIOS: [(&str, &[u8]); 4] = [
     ("safe", SAFE),
     ("sample-overshoot", SAMPLE_OVERSHOOT),
     ("intersample-overshoot", INTERSAMPLE_OVERSHOOT),
+    ("loud-tone-overshoot", LOUD_TONE_OVERSHOOT),
 ];
 const CHANNELS: [&str; 2] = ["left", "right"];
 
@@ -171,7 +174,7 @@ fn every_partition_gives_pythons_peak_verdict_and_first_refused_frame() {
                     want.true_peak,
                 );
                 assert_eq!(
-                    check.refused()[c].is_some(),
+                    peak > 1.0,
                     want.refused,
                     "{name}, {} speaker, blocks {partition:?}: verdict",
                     CHANNELS[c],
@@ -241,6 +244,82 @@ fn the_overshoot_across_the_boundary_is_refused_before_either_side_is_released()
         let [l, r] = &mut out;
         check.process([&alone[0], &alone[1]], [l, r]);
         assert_eq!(check.refused(), [None, None], "half {half:?} alone");
+    }
+}
+
+/// The true peak of what the check let out, read by a fresh check over it
+/// and a tail of silence: the ringing after its last frame included.
+fn output_peaks(output: &[Vec<f32>; 2]) -> [f64; 2] {
+    let tail = number("tail");
+    let mut check = TruePeakCheck::new();
+    let frames = output[0].len() + tail;
+    let input = output.clone().map(|mut channel| {
+        channel.resize(frames, 0.0);
+        channel
+    });
+    let mut out = [vec![0.0; frames], vec![0.0; frames]];
+    let [l, r] = &mut out;
+    check.process([&input[0], &input[1]], [l, r]);
+    check.peaks()
+}
+
+#[test]
+fn no_scenario_is_let_out_with_an_overshoot() {
+    for (name, bytes) in SCENARIOS {
+        let input = stream(bytes);
+        for partition in PARTITIONS {
+            let peaks = output_peaks(&run(&input, partition).output);
+            for c in 0..2 {
+                assert!(
+                    peaks[c] <= 1.0,
+                    "{name}, {} speaker, blocks {partition:?}: output true peak {}",
+                    CHANNELS[c],
+                    peaks[c],
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loud_tone_refused_mid_stream_is_cut_without_an_overshoot() {
+    // 0.95 cos(0.02 pi n + 0.2856), rising over 1,000 frames, with a stored
+    // sample of 1.5 at frame 3,000. Its own waveform passes full scale only
+    // near that sample, from frame 2,997; a cut there rings to 1.083.
+    let frames = 5000 + number("tail");
+    let left: Vec<f32> = (0..frames)
+        .map(|n| {
+            if n == 3000 {
+                return 1.5;
+            }
+            if n >= 5000 {
+                return 0.0;
+            }
+            let rise = (n as f64 / 1000.0).min(1.0);
+            (0.95 * (std::f64::consts::PI * 0.02 * n as f64 + 0.2856).cos() * rise * rise) as f32
+        })
+        .collect();
+    let input = [left, vec![0.0; frames]];
+    for partition in [
+        &[1][..],
+        &[7],
+        &[64],
+        &[256],
+        &[1000, 3],
+        &[1, 63, 240, 997],
+    ] {
+        let Run { output, check, .. } = run(&input, partition);
+        let refused = check.refused()[0].expect("the tone is refused");
+        assert!(
+            refused < 2997,
+            "blocks {partition:?}: refused from {refused}"
+        );
+        assert_eq!(check.refused()[1], None);
+        let peaks = output_peaks(&output);
+        assert!(
+            peaks[0] <= 1.0 && peaks[1] <= 1.0,
+            "blocks {partition:?}: output true peak {peaks:?}",
+        );
     }
 }
 

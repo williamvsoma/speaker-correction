@@ -1,5 +1,5 @@
 {
-  "about": "True-peak pre-check reference for the Rust corrector's block path (P-35, P-27, ADR 0002): Python's true peak and verdict for each channel of a safe signal, a stored sample above full scale and an overshoot between the two frames either side of a block boundary. The two overshoot scenarios fail the pre-check by design. Not for playback.",
+  "about": "True-peak pre-check reference for the Rust corrector's block path (P-35, P-27, ADR 0002): Python's true peak and verdict for each channel of a safe signal, a stored sample above full scale, an overshoot between the two frames either side of a block boundary, and a loud tone with a stored sample above full scale that a hard cut at one of its crests would take over. The three overshoot scenarios fail the pre-check by design. Not for playback.",
   "regenerate": "uv run speaker-correction runtime-reference",
   "generator": "speaker_correction.runtime_true_peak",
   "sample_format": "float32 little-endian",
@@ -33,6 +33,18 @@
     "safe": 0.9,
     "over": 1.3,
     "note": "amplitude sinc(n - crest) cos\u00b2(pi (n - crest) / (2 reach)) within reach of the crest; the left pulse is over in intersample-overshoot, safe elsewhere"
+  },
+  "tone": {
+    "amplitude": 0.95,
+    "cycles_per_frame": 0.01,
+    "phase": 0.2856,
+    "rise": 800,
+    "spike": {
+      "channel": "left",
+      "frame": 1700,
+      "value": 1.5
+    },
+    "note": "amplitude cos(2 pi cycles_per_frame n + phase) min(n / rise, 1)\u00b2 on the left of loud-tone-overshoot, in place of noise and pulse, with the spike's frame set to its value; a cut at one of its crests rings above full scale"
   },
   "sample_overshoot": {
     "channel": "right",
@@ -96,9 +108,29 @@
       ],
       "passed": 1199,
       "passed_note": "frames of the stream (the scenario, then its tail) that pass once it has all been fed: all of it but the last delay frames, still held, or up to the first frame refused on either channel"
+    },
+    "loud-tone-overshoot": {
+      "file": "loud-tone-overshoot.f32",
+      "channels": [
+        {
+          "true_peak": 1.5,
+          "sample_peak": 1.5,
+          "verdict": "refused",
+          "first_refused_frame": 791
+        },
+        {
+          "true_peak": 0.8649526929462023,
+          "sample_peak": 0.5663480162620544,
+          "verdict": "plays",
+          "first_refused_frame": null
+        }
+      ],
+      "passed": 791,
+      "passed_note": "frames of the stream (the scenario, then its tail) that pass once it has all been fed: all of it but the last delay frames, still held, or up to the first frame refused on either channel"
     }
   },
   "peak_tolerance": 1e-09,
   "peak_tolerance_note": "largest absolute difference allowed between a streamed peak estimate and true_peak; verdicts and first refused frames match exactly",
+  "first_refused_frame_note": "the first frame n whose waveform up to frame n + 1 passes full scale, or whose frames up to n followed by silence would: the check lets out only the frames before it, then silence, so no cut rings above full scale",
   "verdict_margin": 0.001
 }

@@ -22,6 +22,15 @@ speaker-correction jobs serve --device <device> [--interval <seconds>] [--data-r
     results between jobs, until stopped with Ctrl-C. A job naming takes waits
     until they are in the data folder.
 
+speaker-correction jobs pause --holder <id> [--timeout <seconds>]
+speaker-correction jobs resume --holder <id>
+    A collection session pauses the job runner of this checkout (ADR 0004,
+    Quiet): no experiment starts while any hold remains, and a job running is
+    stopped and stays pending. pause exits 0 only once no experiment runs, and
+    says whether this holder paused the runner or it was already paused; 3 when
+    quiet is not confirmed (the hold stays). resume releases only this holder's
+    hold and is safe to repeat. A hold never expires.
+
 speaker-correction jobs list [--data-root <folder>]
     The job runner owning this checkout, if any, and every job declared by
     experiments/<name>/job.toml, in name order, with its state: pending,
@@ -92,8 +101,22 @@ import numpy
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
 from speaker_correction.jobs import JobFailed, checkout_root, run_one, serve
+from speaker_correction.pause import (
+    CONFIRM_TIMEOUT_SECONDS,
+    QUIET_UNCONFIRMED,
+    QuietUnconfirmed,
+    pause,
+    resume,
+)
 from speaker_correction.queue import INVALID, REFUSED, declared_jobs, required_takes
-from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
+from speaker_correction.quiet import (
+    QuietRefused,
+    QuietReserved,
+    RunnerPaused,
+    pause_holds,
+    release,
+    reserve,
+)
 from speaker_correction.readiness import resolve_data_root
 from speaker_correction.runner import RunnerBusy, runner_status
 from speaker_correction.runtime_bypass import write_bypass_reference
@@ -198,6 +221,21 @@ def main(argv: list[str] | None = None) -> int:
         help="seconds between looks at the tracked branch while no job is pending (default 60)",
     )
     serve_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    pause_parser = job_commands.add_parser(
+        "pause", help="pause the runner for a collection session and confirm quiet"
+    )
+    pause_parser.add_argument("--holder", required=True, help="the collection session's id")
+    pause_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=CONFIRM_TIMEOUT_SECONDS,
+        help="seconds to wait for a running experiment to end (default "
+        f"{CONFIRM_TIMEOUT_SECONDS:g}); then exit {QUIET_UNCONFIRMED}",
+    )
+    resume_parser = job_commands.add_parser(
+        "resume", help="release this holder's pause of the runner"
+    )
+    resume_parser.add_argument("--holder", required=True, help="the collection session's id")
     list_parser = job_commands.add_parser(
         "list", help="list the runner, the declared jobs and their states"
     )
@@ -366,6 +404,19 @@ def main(argv: list[str] | None = None) -> int:
                 data_root=resolve_data_root(arguments.data_root) if reads_takes else None,
             )
             print(f"result written: {result}")
+        elif arguments.job_command == "pause":
+            if not 0 <= arguments.timeout < float("inf"):
+                pause_parser.error(f"--timeout must be 0 or more, not {arguments.timeout}")
+            try:
+                paused = pause(
+                    checkout_root(Path.cwd()), arguments.holder, timeout=arguments.timeout
+                )
+            except QuietUnconfirmed as error:
+                print(f"speaker-correction: {error}", file=sys.stderr)
+                return QUIET_UNCONFIRMED
+            print(paused.report())
+        elif arguments.job_command == "resume":
+            print(resume(checkout_root(Path.cwd()), arguments.holder).report())
         elif arguments.job_command == "list":
             return list_jobs(checkout_root(Path.cwd()), data_root=arguments.data_root)
         elif arguments.job_command == "serve":
@@ -390,6 +441,7 @@ def main(argv: list[str] | None = None) -> int:
         DeviceUnavailable,
         QuietReserved,
         QuietRefused,
+        RunnerPaused,
         RunnerBusy,
     ) as error:
         print(f"speaker-correction: {error}", file=sys.stderr)
@@ -531,6 +583,13 @@ def list_jobs(root: Path, data_root: Path | None = None) -> int:
             f"runner: jobs {runner.command} on {runner.device}, process {runner.pid}, "
             f"since {runner.started_at}, {doing}"
         )
+    try:
+        holds = pause_holds(root)
+    except QuietRefused as error:
+        print(f"paused: {error}")
+    else:
+        for hold in holds:
+            print(f"paused by {hold.holder} since {hold.paused_at}")
     jobs = declared_jobs(root, data_folder=resolve_data_root(data_root))
     if not jobs:
         print("no jobs declared: no experiments/<name>/job.toml")

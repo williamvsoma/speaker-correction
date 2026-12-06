@@ -32,9 +32,9 @@ from speaker_correction.queue import (
     job_state,
     pending_jobs,
 )
-from speaker_correction.quiet import QuietRefused, holder
+from speaker_correction.quiet import QuietRefused, holder, pause_holds
 from speaker_correction.readiness import MANIFEST, READY, check_takes, resolve_data_root
-from speaker_correction.runner import clear_failure, owning, record_failure
+from speaker_correction.runner import Owner, clear_failure, owning, record_failure
 
 STOP_GRACE_SECONDS = 30.0
 """How long a stopped runner gives its experiment to end before killing it."""
@@ -45,16 +45,34 @@ class JobFailed(RuntimeError):
 
 
 class JobDeferred(JobFailed):
-    """A collection session reserved quiet as the job launched, so it did not
-    start. It is not recorded as failed: the job stays pending."""
+    """A collection session reserved quiet or paused the runner as the job
+    launched, so it did not start, or the pause stopped it. It is not recorded
+    as failed and nothing of it is committed: the job stays pending."""
 
 
 def _quiet_held(root: Path) -> bool:
+    """Whether the quiet reservation or a hold on the runner's pause keeps
+    experiments from starting in the checkout."""
+    return bool(quiet_reasons(root))
+
+
+def quiet_reasons(root: Path) -> list[str]:
+    """What keeps the runner from launching: each hold on its pause, and the
+    quiet reservation. An unreadable pause or reservation keeps every
+    experiment from starting too, and is named."""
+    held = []
     try:
-        return holder(root) is not None
-    except QuietRefused:
-        # An unreadable reservation also keeps every experiment from starting.
-        return True
+        held += [f"paused by {hold.holder}" for hold in pause_holds(root)]
+    except QuietRefused as error:
+        held.append(str(error))
+    try:
+        session = holder(root)
+    except QuietRefused as error:
+        held.append(str(error))
+    else:
+        if session is not None:
+            held.append(f"quiet reserved by {session}")
+    return held
 
 
 def experiment_command(name: str, device: str, data_root: Path | None = None) -> list[str]:
@@ -88,10 +106,13 @@ def run_one(name: str, device: str, *, root: Path, data_root: Path | None = None
     data_root = resolve_data_root(data_root)
     with owning(root, "run-one", device) as owner:
         owner.running(name)
-        return _run_owned(name, device, root, data_root)
+        return _run_owned(name, device, root, data_root, owner)
 
 
-def _run_owned(name: str, device: str, root: Path, data_root: Path) -> str:
+def _run_owned(name: str, device: str, root: Path, data_root: Path, owner: Owner) -> str:
+    held = quiet_reasons(root)
+    if held:
+        raise JobDeferred(f"{'; '.join(held)}, so {name} is not launched; {name} stays pending")
     results = result_folder(root, name)
     result = results / RESULT_NAME
     if result.exists():
@@ -114,13 +135,16 @@ def _run_owned(name: str, device: str, root: Path, data_root: Path) -> str:
 
     command = experiment_command(name, device, data_root if job.required_takes else None)
     try:
-        status = _dispatch(command, root)
+        status = _dispatch(command, root, lambda group: owner.running(name, group))
+        owner.running(name)  # Its group is gone: nothing is left to stop.
         if status != 0 and _quiet_held(root):
-            # The experiment refuses to start once a collection session holds
-            # quiet, which it may have taken after the runner last looked. Such
-            # a run is not a failure: the job stays pending.
+            # The experiment refuses to start once quiet is reserved or the
+            # runner paused, which may have happened after the runner last
+            # looked, and a pause stops one already running. Neither is a
+            # failure: nothing of the run is kept and the job stays pending.
+            _discard_result(results)
             raise JobDeferred(
-                f"quiet was reserved as {name} launched, so it did not start; "
+                f"quiet was taken as {name} ran, so it did not start or was stopped; "
                 f"{name} stays pending"
             )
         if status != 0 or not result.is_file():
@@ -137,15 +161,27 @@ def _run_owned(name: str, device: str, root: Path, data_root: Path) -> str:
     return commit
 
 
-def _dispatch(command: list[str], root: Path) -> int:
+def _discard_result(results: Path) -> None:
+    """Remove a result a stopped run may have collected before it was stopped:
+    the job is pending, so no result of it is committed."""
+    for name in (RESULT_NAME, RESULT_NAME + ".partial"):
+        (results / name).unlink(missing_ok=True)
+
+
+def _dispatch(
+    command: list[str], root: Path, started: Callable[[int], None] | None = None
+) -> int:
     """Run the experiment; if the runner is stopped meanwhile, stop it too.
 
     The experiment runs in a process group of its own, `uv`, the experiment
     command and its script together, so a stop reaches every one of them and
-    no script is left training after the runner has gone.
+    no script is left training after the runner has gone. `started` is told
+    the group as soon as it exists, so a pause can stop it too.
     """
     process = subprocess.Popen(command, cwd=root, start_new_session=True)
     try:
+        if started is not None:
+            started(process.pid)
         return process.wait()
     except BaseException:
         _signal_group(process.pid, signal.SIGTERM)
@@ -216,13 +252,10 @@ def serve(
         waiting = ""
         while not stop.is_set():
             _update(root, remote, branch, log)
-            try:
-                quiet = holder(root)
-            except QuietRefused as error:
-                quiet = str(error)
+            quiet = "; ".join(quiet_reasons(root))
             jobs = [] if quiet else pending_jobs(root, data_folder=data_root)
             if not jobs:
-                note = f"quiet reserved by {quiet}; waiting" if quiet else "no pending job; waiting"
+                note = f"{quiet}; waiting" if quiet else "no pending job; waiting"
                 if not quiet:
                     note += _held_back(root, data_root)
                 if note != waiting:
@@ -235,7 +268,7 @@ def serve(
             log(f"running {name}")
             owner.running(name)
             try:
-                commit = _run_owned(name, device, root, data_root)
+                commit = _run_owned(name, device, root, data_root, owner)
             except JobDeferred as error:
                 log(str(error))
             except JobFailed as error:

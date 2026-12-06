@@ -22,7 +22,7 @@ here plays.
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy
@@ -59,19 +59,46 @@ def pink_noise_waveform(noise: PinkNoise, sample_rate: float) -> numpy.ndarray:
     `round(duration_s * sample_rate)` frames. Settings that cannot make band-limited
     noise at this rate are ValueErrors."""
     _check(noise, sample_rate)
-    frames = round(noise.duration_s * sample_rate)
+    return band_limited_noise(
+        lambda frequency: 1 / numpy.sqrt(frequency),
+        noise.duration_s,
+        sample_rate,
+        start_hz=noise.start_hz,
+        stop_hz=noise.stop_hz,
+        fade_s=noise.fade_s,
+        seed=noise.seed,
+    )
+
+
+def band_limited_noise(
+    magnitude: Callable[[numpy.ndarray], numpy.ndarray],
+    duration_s: float,
+    sample_rate: float,
+    *,
+    start_hz: float,
+    stop_hz: float,
+    fade_s: float,
+    seed: int,
+) -> numpy.ndarray:
+    """Noise at an RMS of 1, (frames,), `round(duration_s * sample_rate)` frames,
+    made in the frequency domain: every Fourier bin from `start_hz` to `stop_hz` gets
+    `magnitude(frequency)` and a random phase drawn from `seed`, every bin outside
+    the band is zero, and a half-Hann fade of `fade_s` shapes each end. The spectrum
+    is therefore exactly the one asked for, whichever the seed. A band that holds
+    no bin is a ValueError."""
+    frames = round(duration_s * sample_rate)
     frequency = numpy.fft.rfftfreq(frames, 1 / sample_rate)
-    band = (frequency >= noise.start_hz) & (frequency <= noise.stop_hz)
+    band = (frequency >= start_hz) & (frequency <= stop_hz)
     if not numpy.any(band):
         raise ValueError(
-            f"{noise.duration_s} s at {sample_rate} Hz holds no frequency from "
-            f"{noise.start_hz} Hz to {noise.stop_hz} Hz"
+            f"{duration_s} s at {sample_rate} Hz holds no frequency from "
+            f"{start_hz} Hz to {stop_hz} Hz"
         )
-    phase = numpy.random.default_rng(noise.seed).uniform(0, 2 * numpy.pi, frequency.size)
+    phase = numpy.random.default_rng(seed).uniform(0, 2 * numpy.pi, frequency.size)
     spectrum = numpy.zeros(frequency.size, dtype=numpy.complex128)
-    spectrum[band] = numpy.exp(1j * phase[band]) / numpy.sqrt(frequency[band])
+    spectrum[band] = numpy.exp(1j * phase[band]) * magnitude(frequency[band])
     waveform = numpy.fft.irfft(spectrum, frames)
-    fade = round(noise.fade_s * sample_rate)
+    fade = round(fade_s * sample_rate)
     if fade > 0:
         ramp = 0.5 - 0.5 * numpy.cos(numpy.pi * numpy.arange(fade) / fade)
         waveform[:fade] *= ramp
@@ -98,20 +125,28 @@ def generate_pink_noise(
     cannot make the noise or speakers outside the history.
     """
     waveform = pink_noise_waveform(noise, sample_rate)
-    count = len(history)
-    playing = tuple(range(count)) if speakers is None else tuple(speakers)
-    if not playing or any(not 0 <= speaker < count for speaker in playing):
-        raise ValueError(
-            f"pink noise plays on one or more of the history's {count} speaker(s), not {playing}"
-        )
-    if count == 1:
-        signal = waveform
-    else:
-        signal = numpy.zeros((waveform.size, count))
-        signal[:, list(playing)] = waveform[:, None]
+    signal = on_speakers(waveform, len(history), speakers, "pink noise")
     return prepare_test_signal(
         signal, noise.level_dbfs, sample_rate, limits=limits, history=history
     )
+
+
+def on_speakers(
+    waveform: numpy.ndarray, count: int, speakers: Sequence[int] | None, name: str
+) -> numpy.ndarray:
+    """`waveform` on the `speakers` named of `count` (all of them when omitted), the
+    others silent: (frames,) for one speaker, (frames, count) otherwise. Speakers
+    outside the count are a ValueError naming the signal."""
+    playing = tuple(range(count)) if speakers is None else tuple(speakers)
+    if not playing or any(not 0 <= speaker < count for speaker in playing):
+        raise ValueError(
+            f"{name} plays on one or more of the history's {count} speaker(s), not {playing}"
+        )
+    if count == 1:
+        return waveform
+    signal = numpy.zeros((waveform.size, count))
+    signal[:, list(playing)] = waveform[:, None]
+    return signal
 
 
 def _check(noise: PinkNoise, sample_rate: float) -> None:

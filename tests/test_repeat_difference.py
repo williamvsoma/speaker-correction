@@ -13,6 +13,8 @@ at 2 mPa RMS over that interval. Outside the interval the repeat carries a
 large disturbance, which the difference must not see.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -277,3 +279,74 @@ def test_the_inputs_are_left_unchanged(manifest):
     measure_repeat_difference(reference, repeat, manifest=manifest)
 
     assert np.array_equal(repeat.samples, before)
+
+
+def calibration_file(serial="7012345", sha256="a" * 64):
+    """A stand-in for the estimate a calibrated take carries: only the
+    calibration file's serial and checksum are read."""
+    return SimpleNamespace(calibration=SimpleNamespace(serial=serial, sha256=sha256))
+
+
+@pytest.mark.parametrize(
+    ("reference_estimate", "repeat_estimate"),
+    [
+        (calibration_file(), calibration_file(sha256="b" * 64)),
+        (calibration_file(), calibration_file(serial="7099999")),
+        (calibration_file(), None),
+        (None, calibration_file()),
+    ],
+)
+def test_takes_from_different_calibration_files_are_unusable(
+    manifest, reference_estimate, repeat_estimate
+):
+    _, repeat = pair(estimate=repeat_estimate)
+    reference = pressure("r1", reference_pressure(), REFERENCE_SPAN, estimate=reference_estimate)
+    result = measure_repeat_difference(reference, repeat, manifest=manifest)
+
+    assert not result.usable
+    assert result.mismatches == ()
+    assert any("calibration" in reason for reason in result.unusable)
+    assert result.bands == ()
+
+
+def test_takes_from_the_same_calibration_file_compare(manifest):
+    _, repeat = pair(estimate=calibration_file())
+    reference = pressure("r1", reference_pressure(), REFERENCE_SPAN, estimate=calibration_file())
+    result = measure_repeat_difference(reference, repeat, manifest=manifest)
+
+    assert result.usable
+    assert band_at(result, 1000).residual_rms == pytest.approx([RESIDUAL_RMS], rel=1e-9)
+
+
+def test_a_sample_that_is_not_finite_counts_only_inside_the_compared_interval(manifest):
+    reference, _ = pair()
+    outside = reference_pressure() + band_limited_residual()
+    outside[:100] = np.nan
+    outside[-100:] = np.inf
+    result = measure_repeat_difference(
+        reference, pressure("r2", outside, REPEAT_SPAN), manifest=manifest
+    )
+
+    assert result.usable
+    assert result.interval == INTERVAL
+    assert band_at(result, 1000).residual_rms == pytest.approx([RESIDUAL_RMS], rel=1e-9)
+
+    inside = reference_pressure() + band_limited_residual()
+    inside[INTERVAL[0] + 10] = np.nan
+    result = measure_repeat_difference(
+        reference, pressure("r2", inside, REPEAT_SPAN), manifest=manifest
+    )
+
+    assert not result.usable
+    assert any("'r2'" in reason and "not finite" in reason for reason in result.unusable)
+    assert result.bands == ()
+
+    reference_samples = reference_pressure()
+    reference_samples[INTERVAL[1] - 1] = np.nan
+    _, repeat = pair()
+    result = measure_repeat_difference(
+        pressure("r1", reference_samples, REFERENCE_SPAN), repeat, manifest=manifest
+    )
+
+    assert not result.usable
+    assert any("'r1'" in reason and "not finite" in reason for reason in result.unusable)

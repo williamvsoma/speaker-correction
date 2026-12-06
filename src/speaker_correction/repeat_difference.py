@@ -19,7 +19,8 @@ to match and is a mismatch.
 The comparison also needs a common calibration and a common time base: both
 on the playback grid, at one sample rate, in the same units with the same
 pascals of full scale, from the same calibration file where each states one,
-with the same channels and a usable interval in common. Anything else makes
+with the same channels and a usable interval in common, every sample finite
+within it (outside it nothing is read). Anything else makes
 the comparison unusable. A mismatched or unusable comparison is returned with
 its reasons and no difference; nothing is subtracted.
 
@@ -212,6 +213,12 @@ def measure_repeat_difference(
             )
         else:
             interval = (start, stop)
+            for take in (reference, repeat):
+                if not np.isfinite(np.asarray(take.samples)[start:stop]).all():
+                    unusable.append(
+                        f"take {take.take_id!r} holds a sample that is not finite "
+                        f"in samples {start} to {stop}"
+                    )
 
     common = dict(
         reference=ref_take,
@@ -342,9 +349,6 @@ def _unusable(
     b_channels = int(np.prod(b.samples.shape[1:]))
     if a_channels != b_channels:
         reasons.append(f"{a_channels} channel(s) against {b_channels}")
-    for take in (a, b):
-        if not np.isfinite(np.asarray(take.samples)).all():
-            reasons.append(f"take {take.take_id!r} holds a sample that is not finite")
     return reasons
 
 

@@ -1,0 +1,183 @@
+{
+  "about": "Sustained pre-check reference for the Rust corrector (ADR 0002, level-limits.md The check): candidate spans and rests, with the Python playback check's verdict, maxima and playback history after each, to be matched by the Rust core. Not for playback.",
+  "regenerate": "uv run speaker-correction runtime-reference",
+  "generator": "speaker_correction.runtime_sustained",
+  "sample_format": "float32 little-endian",
+  "full_scale": 1.0,
+  "layout": "interleaved frames",
+  "channels": [
+    "left",
+    "right"
+  ],
+  "sample_rate": 48000,
+  "frames": 45600,
+  "input": "input.f32",
+  "steps_file": "steps.tsv",
+  "steps": [
+    {
+      "name": "left alone",
+      "start": 0,
+      "frames": 2400,
+      "left": [
+        {
+          "noise_seed": 3500,
+          "rms": 0.05
+        }
+      ],
+      "right": []
+    },
+    {
+      "name": "warm",
+      "start": 2400,
+      "frames": 9600,
+      "left": [
+        {
+          "tone_hz": 300,
+          "peak": 0.5
+        }
+      ],
+      "right": [
+        {
+          "tone_hz": 8000,
+          "peak": 0.08
+        },
+        {
+          "noise_seed": 3501,
+          "rms": 0.01
+        }
+      ]
+    },
+    {
+      "name": "short rest",
+      "rest_frames": 2400
+    },
+    {
+      "name": "woofer fast refused",
+      "start": 12000,
+      "frames": 4800,
+      "left": [],
+      "right": [
+        {
+          "tone_hz": 250,
+          "peak": 0.95
+        }
+      ]
+    },
+    {
+      "name": "after the refusal",
+      "start": 16800,
+      "frames": 4800,
+      "left": [
+        {
+          "tone_hz": 300,
+          "peak": 0.5
+        }
+      ],
+      "right": [
+        {
+          "tone_hz": 250,
+          "peak": 0.6
+        }
+      ]
+    },
+    {
+      "name": "long rest",
+      "rest_frames": 1440000
+    },
+    {
+      "name": "tweeter fast refused",
+      "start": 21600,
+      "frames": 2400,
+      "left": [
+        {
+          "tone_hz": 9000,
+          "peak": 0.37
+        }
+      ],
+      "right": [
+        {
+          "tone_hz": 400,
+          "peak": 0.3
+        }
+      ]
+    },
+    {
+      "name": "silence",
+      "start": 24000,
+      "frames": 2400,
+      "left": [],
+      "right": []
+    },
+    {
+      "name": "slow first",
+      "start": 26400,
+      "frames": 9600,
+      "left": [
+        {
+          "tone_hz": 200,
+          "peak": 0.6
+        }
+      ],
+      "right": [
+        {
+          "tone_hz": 6000,
+          "peak": 0.17
+        }
+      ]
+    },
+    {
+      "name": "two-second rest",
+      "rest_frames": 96000
+    },
+    {
+      "name": "slow refused",
+      "start": 36000,
+      "frames": 9600,
+      "left": [
+        {
+          "tone_hz": 200,
+          "peak": 0.6
+        }
+      ],
+      "right": [
+        {
+          "tone_hz": 6000,
+          "peak": 0.17
+        }
+      ]
+    }
+  ],
+  "crossover_hz": 2600.0,
+  "crossover": "second-order Butterworth low-pass (woofer) and high-pass (tweeter)",
+  "woofer_section": [
+    0.023202583966488347,
+    0.04640516793297669,
+    0.023202583966488347,
+    -1.525264081220182,
+    0.6180744170861354
+  ],
+  "tweeter_section": [
+    0.7858346245765795,
+    -1.571669249153159,
+    0.7858346245765795,
+    -1.525264081220182,
+    0.6180744170861354
+  ],
+  "section_note": "b0, b1, b2, a1, a2 of scipy's butter(2, crossover_hz, fs=sample_rate, output='sos'), run as sosfilt runs it (transposed direct form II)",
+  "fast_fraction": 2.60413275854087e-05,
+  "slow_fraction": 1.041666124132133e-06,
+  "fast_time_constant_s": 0.8,
+  "slow_time_constant_s": 20.0,
+  "rest_ringing_s": 1.0,
+  "limits": {
+    "woofer_fast_dbfs": -13.0,
+    "woofer_slow_dbfs": -25.5,
+    "tweeter_fast_dbfs": -24.5,
+    "tweeter_slow_dbfs": -37.0
+  },
+  "limits_note": "fixture values, not the starting values and not rig/measured.toml",
+  "level_tolerance_db": 1e-06,
+  "average_tolerance": 1e-09,
+  "tolerance_note": "a Rust maximum matches within level_tolerance_db of the Python one (both minus infinity for silence); a Rust average after a step within average_tolerance of the Python one, relative",
+  "margin_db": 0.1
+}

@@ -24,6 +24,7 @@ from speaker_correction.loss import (
 from speaker_correction.pink_noise import PinkNoise, generate_pink_noise
 from speaker_correction.processed_output import check_processed_output
 from speaker_correction.repeat_difference import measure_repeat_difference
+from speaker_correction.repeatability_floor import report_repeatability_floor
 from speaker_correction.room_stretch import estimate_room_stretch
 from speaker_correction.shared_target import (
     score_predictions,
@@ -89,6 +90,7 @@ __all__ = [
     "predict_mics",
     "predict_neighbour_sweeps",
     "read_umik_90_calibration",
+    "report_repeatability_floor",
     "score_predictions",
     "score_simulated_corrector",
     "select_linear_baseline",

@@ -15,6 +15,17 @@ each block of its native samples as it arrives:
   silent has no playback gain and is not scored. The window is computed from the
   last second of samples, so a window spanning several blocks, or blocks that do
   not divide it, give the value a sample-by-sample computation gives.
+- **The wake** (`wake`, rig/stop-rule.md § Expected silence, the wake and the edges).
+  A take with a wake step plays it in front of its own drive, the take's span. The
+  take's range scores only windows wholly inside that span. The wake step's parts
+  are held to the high bound only of the `wake` entry whose `speakers` match the
+  part, when the guard has them (`LevelGuard.wake`): a speaker still waking is
+  expected to be quiet. Windows wholly inside the wake signal and the wait are held
+  to the entry for `both`, inside the left speaker's awake check and the gap after
+  it to the entry for `left`, inside the right's check and its gap to `right`.
+  Windows across any edge between parts, or between the wake step and the span, are
+  not scored, so a part shorter than the window is not scored at all. The ceiling
+  applies throughout.
 
 A level outside a bound raises `LevelFault`, naming the check, the reading, the
 violated bound, the input and the frame. `measurement.play_and_capture` checks each
@@ -31,10 +42,11 @@ A guard is armed in one of two modes:
 
 - `arm_unattended`: the committed keys only. It refuses while `rig/stop-rule.md` is
   missing or still marked `status: pending`, while `playback.ceiling_db_spl_peak` or
-  the matching `stop.expected_ranges` entry is missing or malformed, or while
+  the matching `stop.expected_ranges` entry (for a take with a wake step, also the
+  `wake` entries for both, left and right) is missing or malformed, or while
   `calibration.k_pa_per_fs` is not committed. Before the drive plays it also refuses
   a take whose loudest second could reach the ceiling: `L + gain_high_db + crest_db`
-  above it.
+  above it, for the take's drive and for each wake part with its own entry.
 - `arm_pilot`: supervised commissioning, before the keys exist. It arms only from a
   temporary quiet bound in dB SPL peak that William approved (`PilotBound`, passed as
   an argument) and a verified sensitivity. The bound is the ceiling, or the committed
@@ -50,14 +62,14 @@ anything opens.
 Either mode refuses a ceiling less than 3 dB below the mic's own full scale, where a
 level over it could clip instead of being read.
 
-Not here (later issues): missing and clipped capture beyond `play_and_capture`'s
-interruption stop, the drive-against-plan check, expected silence and wake segments,
-and the stop's hold and reset.
+Not here (later issues): the drive-against-plan check and expected silence segments.
+Missing and clipped capture are `capture_faults`, the stop's hold `stop_latch`.
 """
 
 import math
 import re
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -92,6 +104,9 @@ _ENTRY_FIELDS = {
     "wake": {"gain_high_db", "crest_db"},
     "silence": {"level_high_db_spl"},
 }
+WAKE_PARTS = ("both", "left", "right")
+"""The speakers of the wake step's parts, each with its own `wake` entry: the wake
+signal and wait on both, then each speaker's awake check alone (`wake`)."""
 _PENDING = re.compile(r"^\s*status\s*:\s*pending\s*$", re.IGNORECASE | re.MULTILINE)
 
 Check = Literal["above the ceiling", "above the expected range", "below the expected range"]
@@ -225,6 +240,33 @@ class ExpectedRange:
     takes: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class WakeRange:
+    """A `stop.expected_ranges` entry for a wake segment on `speakers` (left, right
+    or both): a high bound only (rig/stop-rule.md)."""
+
+    speakers: str
+    positions: tuple[str, ...]
+    gain_high_db: float
+    crest_db: float
+    takes: tuple[str, ...]
+
+
+def wake_range(
+    position: str, speakers: str = "both", *, measured: Path = MEASURED_PATH
+) -> WakeRange:
+    """The `wake` entry for `speakers` whose `positions` hold `position`. Raises
+    `GuardRefused` as `expected_range` does."""
+    entry = _matching_entry("wake", speakers, position, measured)
+    return WakeRange(
+        speakers=speakers,
+        positions=tuple(entry["positions"]),
+        gain_high_db=float(entry["gain_high_db"]),
+        crest_db=float(entry["crest_db"]),
+        takes=tuple(entry["takes"]),
+    )
+
+
 def expected_range(
     stimulus: str, speakers: str, position: str, *, measured: Path = MEASURED_PATH
 ) -> ExpectedRange:
@@ -233,12 +275,25 @@ def expected_range(
 
     Raises `GuardRefused` when the key is missing, when no entry or more than one
     matches, or when an entry lacks a field its kind needs or has one it does not
-    take. Only a stimulus kind (`STIMULUS_KINDS`) is asked for: wake and silence
-    segments are not guarded here."""
+    take. Only a stimulus kind (`STIMULUS_KINDS`) is asked for here; the wake's entry
+    is `wake_range`."""
     if stimulus not in STIMULUS_KINDS:
         raise GuardRefused(
             f"the guard takes a take of {', '.join(STIMULUS_KINDS)}, not {stimulus!r}"
         )
+    entry = _matching_entry(stimulus, speakers, position, measured)
+    return ExpectedRange(
+        stimulus=stimulus,
+        speakers=speakers,
+        positions=tuple(entry["positions"]),
+        gain_low_db=float(entry["gain_low_db"]),
+        gain_high_db=float(entry["gain_high_db"]),
+        crest_db=float(entry["crest_db"]),
+        takes=tuple(entry["takes"]),
+    )
+
+
+def _matching_entry(stimulus: str, speakers: str, position: str, measured: Path) -> dict:
     if speakers not in SPEAKER_CHOICES:
         raise GuardRefused(f"speakers is one of {', '.join(SPEAKER_CHOICES)}, not {speakers!r}")
     try:
@@ -266,15 +321,7 @@ def expected_range(
             f"{speakers} at {position}, not one"
         )
     [entry] = matches
-    return ExpectedRange(
-        stimulus=stimulus,
-        speakers=speakers,
-        positions=tuple(entry["positions"]),
-        gain_low_db=float(entry["gain_low_db"]),
-        gain_high_db=float(entry["gain_high_db"]),
-        crest_db=float(entry["crest_db"]),
-        takes=tuple(entry["takes"]),
-    )
+    return entry
 
 
 def _check_entry(entry: Any, number: int, measured: Path) -> None:
@@ -331,7 +378,9 @@ class LevelGuard:
     the adapter reports it. `stimulus`, `speakers` and `position` are the take it was
     armed for: always for an unattended guard, and for a pilot guard given them; a
     pilot guard without them is `None` in all three. `admit` holds a take to them.
-    Build one with `arm_unattended` or `arm_pilot`."""
+    `wake` holds the wake step's high bounds by speakers (`both`, `left`, `right`),
+    when armed for one. Build one with
+    `arm_unattended` or `arm_pilot`."""
 
     mode: Literal["unattended", "pilot"]
     ceiling_db_spl_peak: float
@@ -342,6 +391,7 @@ class LevelGuard:
     stimulus: str | None = None
     speakers: str | None = None
     position: str | None = None
+    wake: dict[str, WakeRange] | None = None
 
     def admit(self, drive: np.ndarray, position: str) -> None:
         """Refuse, with `GuardRefused`, a take at another `position` than the guard was
@@ -350,17 +400,14 @@ class LevelGuard:
         is channel 0 with signal and channel 1 all zeros, `right` the reverse, `both`
         both with signal. A guard armed for no take admits any."""
         if self.position is not None and position != self.position:
-            raise GuardRefused(
-                f"the guard was armed for position {self.position}, not {position}"
-            )
+            raise GuardRefused(f"the guard was armed for position {self.position}, not {position}")
         if self.speakers is None:
             return
         drive = np.asarray(drive)
         if drive.ndim != 2:
             raise GuardRefused(f"the guard takes a (frames, channels) drive, not {drive.shape}")
         sounding = [
-            channel < drive.shape[1] and bool(np.any(drive[:, channel] != 0))
-            for channel in (0, 1)
+            channel < drive.shape[1] and bool(np.any(drive[:, channel] != 0)) for channel in (0, 1)
         ]
         armed = {"left": [True, False], "right": [False, True], "both": [True, True]}
         if sounding != armed[self.speakers]:
@@ -399,28 +446,82 @@ class LevelGuard:
             entries["level_guard_gain_low_db"] = self.expected.gain_low_db
             entries["level_guard_gain_high_db"] = self.expected.gain_high_db
             entries["level_guard_range_takes"] = ", ".join(self.expected.takes)
+        for speakers, wake in (self.wake or {}).items():
+            entries[f"level_guard_wake_{speakers}_gain_high_db"] = wake.gain_high_db
+            entries[f"level_guard_wake_{speakers}_range_takes"] = ", ".join(wake.takes)
         return entries
 
-    def watch(self, drive: np.ndarray, sample_rate: int, *, role: str) -> "GuardWatch":
+    def watch(
+        self,
+        drive: np.ndarray,
+        sample_rate: int,
+        *,
+        role: str,
+        span: tuple[int, int] | None = None,
+        wake_parts: Sequence[tuple[str, tuple[int, int]]] = (),
+    ) -> "GuardWatch":
         """A watch over one take of `drive`, (frames, channels) floats as played, on the
-        input under `role`. Raises `GuardRefused` before anything plays when the drive's
-        loudest second could reach the ceiling (`L + gain_high_db + crest_db`)."""
+        input under `role`. `span` is the take's own drive within it, `(start, end)`
+        frames, when a wake step plays before it (the whole drive when omitted).
+        `wake_parts` gives the wake step's parts as `(speakers, (start, end))`, each
+        held to the guard's `wake` entry for those speakers.
+
+        Raises `GuardRefused` before anything plays when the take's loudest second
+        could reach the ceiling (`L + gain_high_db + crest_db`), or a wake part's
+        with its own bound and crest, or when the guard has wake bounds and the wake
+        step's parts do not lie before the span or name speakers it has no bound for."""
         drive = np.asarray(drive, dtype=np.float64)
         if drive.ndim != 2:
             raise GuardRefused(f"the guard takes a (frames, channels) drive, not {drive.shape}")
+        span = (0, len(drive)) if span is None else (int(span[0]), int(span[1]))
+        if not 0 <= span[0] < span[1] <= len(drive):
+            raise GuardRefused(f"the take's span {span} is not within the drive's {len(drive)}")
         window = round(WINDOW_S * sample_rate)
         power = np.concatenate([[0.0], np.cumsum(np.sum(drive**2, axis=1))])
+        segments: list[Segment] = []
         if self.expected is not None:
-            loudest = _loudest_window_dbfs(power, window)
-            reach = loudest + self.expected.gain_high_db + self.expected.crest_db
+            segments.append(
+                Segment("expected range", self.expected, self.expected.gain_low_db, span)
+            )
+        if self.wake is not None and span[0] > 0:
+            if not wake_parts:
+                raise GuardRefused("a take with a wake step needs the wake step's parts")
+            for speakers, (start, end) in wake_parts:
+                if not 0 <= start < end <= span[0]:
+                    raise GuardRefused(
+                        f"the wake part on {speakers}, ({start}, {end}), is not before the "
+                        f"take's span {span}"
+                    )
+                if speakers not in self.wake:
+                    raise GuardRefused(f"the guard has no wake bound for {speakers}")
+                bound = self.wake[speakers]
+                segments.append(Segment(f"wake range on {speakers}", bound, None, (start, end)))
+        for segment in segments:
+            start, end = segment.frames
+            bound = segment.bound
+            loudest = _loudest_window_dbfs(power[start : end + 1] - power[start], window)
+            reach = loudest + bound.gain_high_db + bound.crest_db
             if reach > self.ceiling_db_spl_peak:
+                part = "drive" if segment.bound is self.expected else "wake step"
                 raise GuardRefused(
-                    f"the drive's loudest second, {loudest:.2f} dBFS, with the expected "
-                    f"range's high end {self.expected.gain_high_db:.2f} dB and crest "
-                    f"{self.expected.crest_db:.2f} dB could reach {reach:.2f} dB SPL peak, "
-                    f"above the ceiling {self.ceiling_db_spl_peak:.2f}: pick a lower level"
+                    f"the {part}'s loudest second, {loudest:.2f} dBFS, with the {segment.name}'s "
+                    f"high end {bound.gain_high_db:.2f} dB and crest {bound.crest_db:.2f} dB "
+                    f"could reach {reach:.2f} dB SPL peak, above the ceiling "
+                    f"{self.ceiling_db_spl_peak:.2f}: pick a lower level"
                 )
-        return GuardWatch(self, power, window, sample_rate, role)
+        return GuardWatch(self, power, window, sample_rate, role, tuple(segments))
+
+
+@dataclass(frozen=True)
+class Segment:
+    """A part of the drive the range check scores, `frames` `(start, end)` in it:
+    the take's own drive against its expected range, or a wake part against its
+    `wake` entry (`low` is None: no low bound)."""
+
+    name: str
+    bound: "ExpectedRange | WakeRange"
+    low: float | None
+    frames: tuple[int, int]
 
 
 @dataclass(eq=False)
@@ -432,6 +533,7 @@ class GuardWatch:
     window: int
     sample_rate: int
     role: str
+    segments: tuple[Segment, ...]
     frames: int = 0
     loudest_db_spl_peak: float = -math.inf
     _tail: np.ndarray = field(default_factory=lambda: np.zeros(0))
@@ -461,21 +563,24 @@ class GuardWatch:
                     sample_rate=self.sample_rate,
                 )
             self._tail = np.concatenate([self._tail, x**2])[-self.window :]
-        expected = self.guard.expected
-        if expected is None or self.frames < self.window:
+        if self.frames < self.window:
             return
         end = self.frames - self.guard.latency_frames
-        if end - self.window < 0 or end > len(self.drive_power) - 1:
-            return
-        drive_power = (self.drive_power[end] - self.drive_power[end - self.window]) / self.window
+        start = end - self.window
+        segment = next(
+            (s for s in self.segments if s.frames[0] <= start and end <= s.frames[1]), None
+        )
+        if segment is None:
+            return  # across a part boundary, or outside every scored part
+        high, low = segment.bound.gain_high_db, segment.low
+        drive_power = (self.drive_power[end] - self.drive_power[start]) / self.window
         if drive_power <= 0:
             return
         mic_power = float(np.mean(self._tail)) * k**2
         gain = _db(mic_power / REFERENCE_PA**2) - _db(drive_power)
-        faults: list[tuple[Check, float, bool]] = [
-            ("above the expected range", expected.gain_high_db, gain > expected.gain_high_db),
-            ("below the expected range", expected.gain_low_db, gain < expected.gain_low_db),
-        ]
+        faults: list[tuple[Check, float, bool]] = [("above the expected range", high, gain > high)]
+        if low is not None:
+            faults.append(("below the expected range", low, gain < low))
         for check, bound, out in faults:
             if out:
                 raise LevelFault(
@@ -496,14 +601,18 @@ def arm_unattended(
     position: str,
     calibration: UmikCalibration,
     latency_frames: int,
+    wake: bool = False,
     measured: Path = MEASURED_PATH,
     policy: Path = POLICY_PATH,
 ) -> LevelGuard:
-    """A guard for an unattended take, from the committed keys only.
+    """A guard for an unattended take, from the committed keys only. With `wake`, for
+    a take with a wake step, it is armed with the `wake` entries for both, left and
+    right at `position` too (`wake_range`), one for each part of the wake step.
 
     Raises `GuardRefused` while `policy` is missing or marked `status: pending`, or
-    `playback.ceiling_db_spl_peak`, the matching `stop.expected_ranges` entry or
-    `calibration.k_pa_per_fs` is missing or malformed in `measured`."""
+    `playback.ceiling_db_spl_peak`, the matching `stop.expected_ranges` entry (with
+    `wake`, each of the wake's three) or `calibration.k_pa_per_fs` is missing or malformed in
+    `measured`."""
     if not policy_approved(policy):
         raise GuardRefused(
             f"{policy} is missing or still marked status: pending: no unattended take "
@@ -514,11 +623,17 @@ def arm_unattended(
     except MissingMeasurement as error:
         raise GuardRefused(f"no unattended take without the ceiling: {error}") from error
     expected = expected_range(stimulus, speakers, position, measured=measured)
+    woken = (
+        {speakers: wake_range(position, speakers, measured=measured) for speakers in WAKE_PARTS}
+        if wake
+        else None
+    )
     sensitivity = verified_sensitivity(calibration, measured=measured)
     if not sensitivity.committed:
         raise GuardRefused(f"an unattended take needs {SENSITIVITY_KEY} committed in {measured}")
     take = (stimulus, speakers, position)
-    return _guard("unattended", ceiling, expected, sensitivity, latency_frames, None, take)
+    guard = _guard("unattended", ceiling, expected, sensitivity, latency_frames, None, take)
+    return replace(guard, wake=woken)
 
 
 def arm_pilot(

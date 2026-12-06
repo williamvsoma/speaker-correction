@@ -15,10 +15,12 @@ mod export;
 mod fir;
 mod json;
 mod linear;
+mod math;
 mod power;
 mod residual;
 mod sha256;
 mod stereo;
+mod sustained;
 
 pub use corrector::{Corrector, OutputFault};
 pub use export::{
@@ -30,6 +32,11 @@ pub use power::PowerHistory;
 pub use residual::{PolynomialResidual, Residual};
 pub use sha256::sha256_hex;
 pub use stereo::{LinearPaths, StereoFir};
+pub use sustained::{
+    Average, Band, CROSSOVER_HZ, Examination, FAST_TIME_CONSTANT_S, Failure, InvalidLimit, LEVELS,
+    NotAdmitted, PlaybackHistory, RINGING_S, SLOW_TIME_CONSTANT_S, SpeakerHistory, SustainedCheck,
+    SustainedLimits, SustainedVerdict,
+};
 
 /// Bypass: the corrector switched out. The output is the input, sample for
 /// sample: off means bypass, not silence (ADR 0002).

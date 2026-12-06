@@ -1,0 +1,78 @@
+# The cross-feed sensitivity check in simulation (D-26, Q-05, P-23): strict,
+# loose and uncapped linear fits, matched in everything but the cap, plus the
+# strict fit repeated with a bass cap. Every setting below is shared by every fit.
+
+seed = 1
+# 16 kHz reaches well past the upper limit (514 Hz), so the uncapped fit's
+# cross-feed there can be seen, at a cost the job runner's CPU carries.
+sample_rate = 16000
+fits = ["strict", "loose", "none"]
+
+# The documented synthetic geometry (cross-feed-cap.md, Why stop near
+# 514 Hz?): it sets the taper start (257 Hz) and the upper limit (514 Hz).
+[geometry]
+distance_m = 1.2
+cube_m = 0.3
+speaker_angle_deg = 30.0
+bass_edge_hz = 80.0
+
+# The Q-05 diagnostic: the strict fit again, with the strict cap below the
+# bass edge too.
+[bass_cap]
+fit = "strict"
+cap_db = -33.0
+
+# The band that could reopen P-23: from the bass edge to about 250 Hz.
+[scoring]
+band_hz = [80.0, 250.0]
+
+[volume]
+seed = 7
+length_s = 0.05
+reflections = 12
+
+# Training positions over the 30 cm cube; validation positions between them,
+# never trained at (D-31, Q-04).
+[positions]
+long = ["T0"]
+
+[positions.training]
+T0 = [0.0, 0.0, 0.0]
+T1 = [0.15, 0.15, 0.15]
+T2 = [-0.15, -0.15, 0.15]
+T3 = [0.15, -0.15, -0.15]
+T4 = [-0.15, 0.15, -0.15]
+
+[positions.validation]
+H1 = [0.075, 0.075, 0.0]
+H2 = [-0.075, 0.0, -0.075]
+H3 = [0.0, -0.075, 0.075]
+
+[speakers]
+distortion_left = [0.3, 0.15]
+distortion_right = [-0.2]
+bass_rolloff_hz = 45.0
+
+# Two levels, so each validation position has several takes to pair on.
+[takes]
+levels = { "L-26" = 0.05, "L-14" = 0.2 }
+long_samples = 16000
+short_samples = 4000
+
+[forward_model]
+room_taps = 1600
+driver_order = 3
+iterations = 30
+
+# 10 ms of lookahead and 40 ms of lookback: 801 taps, 20 Hz apart, so the
+# bass below 80 Hz and the band to 250 Hz are resolved.
+[corrector]
+lookahead_ms = 10.0
+lookback_ms = 40.0
+linear_regularization = 1e-6
+effort_lambda = 0.01
+cross_feed_tolerance_db = -80.0
+
+[training]
+steps = 200
+learning_rate = 1e-3

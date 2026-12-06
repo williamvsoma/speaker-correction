@@ -67,22 +67,34 @@ speaker-correction stop clear --by William|agent --reason <why> [--data-root <fo
 speaker-correction collect <plan.toml> --position <position> --session <id> [--resume]
         [--desktop-host <host>] [--desktop-verified <answer>]
         [--data-root <folder>] [--manifest <rig/takes.toml>]
+speaker-correction collect <plan.toml> --position <position> --session <id> --resume
+        --mics-moved --out-of-room --reply <William's reply>
+        [--desktop-host <host>] [--desktop-verified <answer>]
+        [--data-root <folder>] [--manifest <rig/takes.toml>]
 speaker-correction collect <plan.toml> --status
         [--data-root <folder>] [--manifest <rig/takes.toml>]
     Run a take plan's unfinished takes in order at the mic position the mics are
     at now, each through the pre-check, the level guard (D-29) and the one-take
-    path, and report each recorded take by its manifest ID (collection.py). It
-    ends when the plan is complete (exit 0), when the next take needs the mics
-    moved (exit 3), or at a take that failed: refused, guard refused, not saved,
-    a latched stop (exit 1, naming the take and the stage). A started plan runs
-    again only with --resume, from its first unfinished take. Before the first
-    take the session is admitted (admission.py, ADR 0004): the MacBook's quiet
-    reservation and the desktop pause over SSH. Unless both desktop workers are
-    confirmed paused, or --desktop-verified gives William's answer
-    'desktop quiet verified: <services>' naming each unconfirmed one, it prints
-    a question for William and exits 4, playing nothing. An answer counts once,
-    for the question it answers. --status prints
-    every planned take's last status and plays nothing. The command cannot yet
+    path, each after its wake step (the wake signal on both speakers, the wait
+    and an awake check on each, from the wake.* keys in rig/measured.toml), and
+    report each recorded take by its manifest ID (collection.py). It ends when
+    the plan is complete (exit 0), when the next take needs the mics moved
+    (exit 3), or at a take that failed: refused, guard refused, wake settings
+    missing, a speaker asleep, not saved, a latched stop (exit 1, naming the
+    take and the stage). A started plan runs again only with --resume, from its
+    first unfinished take. Before the first take the session is admitted
+    (admission.py, ADR 0004): the MacBook's quiet reservation and the desktop
+    pause over SSH. Unless both desktop workers are confirmed paused, or
+    --desktop-verified gives William's answer 'desktop quiet verified:
+    <services>' naming each unconfirmed one, it prints a question for William
+    and exits 4, playing nothing. An answer counts once, for the question it
+    answers. At a mic move the device is stopped, the plan is
+    kept waiting for the move, and the report ends with the question the agent
+    asks William. While it waits, every run is refused before a session opens
+    until William's reply is given: the second form, at the awaited position,
+    with --mics-moved and --out-of-room only when he has said both. A latched
+    stop still needs `stop clear`. --status prints every planned take's last
+    status, and the move it waits for, and plays nothing. The command cannot yet
     get the UMIK-1 calibration and device latency the level guard needs, and no
     audio device adapter is built, so a run refuses before a session opens and
     plays nothing.
@@ -120,6 +132,9 @@ speaker-correction runtime-reference [--output-dir <folder>]
     uncorrected, the corrector rerun from its reset state after it.
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
+    precheck/sustained/ holds candidate spans and rests with the Python
+    playback check's verdict, each speaker's four maxima and the playback
+    history after each, against fixture limits.
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -166,12 +181,15 @@ from speaker_correction.collection import (
     MOVE,
     STOPPED,
     CollectionRefused,
+    MoveConfirmation,
     NoAudioDevice,
     NoLevelGuard,
     PlanError,
+    admit_run,
     collect,
     plan_status,
     read_plan,
+    waiting_move,
 )
 from speaker_correction.desktop import (
     DEFAULT_RUNNER,
@@ -227,6 +245,7 @@ from speaker_correction.runtime_recent_power import write_recent_power_reference
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
+from speaker_correction.runtime_sustained import write_sustained_reference
 from speaker_correction.runtime_timing import write_timing_reference
 from speaker_correction.simulation import (
     PATHS,
@@ -490,6 +509,19 @@ def main(argv: list[str] | None = None) -> int:
         help="go on with a started plan from its first unfinished take",
     )
     collect_parser.add_argument(
+        "--mics-moved",
+        action="store_true",
+        help="William has replied that the mics are at --position (resuming after a move)",
+    )
+    collect_parser.add_argument(
+        "--out-of-room",
+        action="store_true",
+        help="William has replied that he is out of the room (resuming after a move)",
+    )
+    collect_parser.add_argument(
+        "--reply", help="William's reply, in his words, for the plan's status (after a move)"
+    )
+    collect_parser.add_argument(
         "--status", action="store_true", help="print each planned take's status; play nothing"
     )
     collect_parser.add_argument(
@@ -583,6 +615,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_recent_power_reference(folder / "recent-power"),
             *write_output_check_reference(folder / "output-check" / "nonfinite"),
             *write_export_reference(folder / "export-linear"),
+            *write_sustained_reference(folder / "precheck" / "sustained"),
         ]:
             print(f"written: {path}")
         return 0
@@ -729,8 +762,32 @@ def collect_command(arguments: argparse.Namespace) -> int:
                 if status.stage:
                     line += f"  ({status.stage}): {status.message}"
                 print(line)
+            waiting = waiting_move(plan, data_folder=data_root)
+            if waiting is not None:
+                print(
+                    f"waiting for William to move the mics to {waiting.position} for "
+                    f"{waiting.take_id}; playback stopped at {waiting.since}"
+                )
             return 0
+        moved = None
+        if arguments.mics_moved or arguments.out_of_room or arguments.reply is not None:
+            moved = MoveConfirmation(
+                position=arguments.position,
+                mics_moved=arguments.mics_moved,
+                out_of_room=arguments.out_of_room,
+                reply=arguments.reply or "",
+            )
+        # A run the plan's state refuses (a mic move not yet confirmed, ...) opens nothing.
+        admit_run(
+            plan,
+            position=arguments.position,
+            resume=arguments.resume,
+            moved=moved,
+            manifest=manifest,
+            data_folder=data_root,
+        )
         guard = collection.command_guard()
+        wake = collection.command_wake()
         session = collection.open_session()
         admitted = admission.admit(
             arguments.session,
@@ -749,7 +806,9 @@ def collect_command(arguments: argparse.Namespace) -> int:
             session=session,
             guard=guard,
             admission=admitted,
+            wake=wake,
             resume=arguments.resume,
+            moved=moved,
             manifest=manifest,
             data_folder=data_root,
             progress=print,

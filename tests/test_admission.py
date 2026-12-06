@@ -495,6 +495,7 @@ def collect_one(plan, admitted, fake, clock, data, manifest):
         position="T0",
         session=PlaybackSession(fake, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
         guard=lambda take: None,
+        wake=lambda take: None,
         admission=admitted,
         block_frames=2400,
         manifest=manifest,
@@ -570,6 +571,7 @@ def test_the_command_waits_with_a_question_and_plays_nothing(
         lambda: PlaybackSession(fake, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
     )
     monkeypatch.setattr(collection, "command_guard", lambda: (lambda take: None))
+    monkeypatch.setattr(collection, "command_wake", lambda: (lambda take: None))
     monkeypatch.setattr(admission, "SSH", str(ssh.path))
     monkeypatch.chdir(checkout)
     common = ["--data-root", str(data), "--manifest", str(manifest)]

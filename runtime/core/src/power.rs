@@ -2,6 +2,8 @@
 //! the stand-in for voice-coil temperature the residual sees beside each
 //! speaker's gain-scaled drive.
 
+use crate::math::exp_m1;
+
 /// One speaker's power history: the first-order running average of the
 /// square of its gain-scaled drive, as the Python system's `running_power`
 /// (and `sustained.running_average`). At each sample it moves the fraction
@@ -90,20 +92,4 @@ impl PowerHistory {
     pub fn reset(&mut self) {
         self.power = 0.0;
     }
-}
-
-/// e^x − 1 for x in [−1, 0], by its Taylor series: the core has no `std` and
-/// so no `f64::exp_m1`. Every term shrinks by at least the step's own factor,
-/// so the sum is within a few units in the last place of the true value.
-fn exp_m1(x: f64) -> f64 {
-    debug_assert!((-1.0..=0.0).contains(&x));
-    let mut term = x;
-    let mut sum = 0.0;
-    let mut k = 1.0;
-    while sum + term != sum {
-        sum += term;
-        k += 1.0;
-        term *= x / k;
-    }
-    sum
 }

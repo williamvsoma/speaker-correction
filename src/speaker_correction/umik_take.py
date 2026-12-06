@@ -82,6 +82,10 @@ class CalibratedUmikTake:
     samples before start still carry the inverse's start-up. `correction_band_hz`
     is the band the correction is supported in. `sensitivity_db` is the file's
     sensitivity factor, None when it gives none.
+
+    The analyses that take calibrated pressure read it in this representation
+    (`sum_residual`), so pressure calibrated another way, such as an XLR take,
+    can be given in it too: `estimate` is then None.
     """
 
     take_id: str
@@ -94,11 +98,11 @@ class CalibratedUmikTake:
     usable_span: tuple[int, int]
     correction_band_hz: tuple[float, float]
     sensitivity_db: float | None
-    estimate: UmikPhaseEstimate
+    estimate: UmikPhaseEstimate | None
 
     @property
-    def calibration(self) -> UmikCalibration:
-        return self.estimate.calibration
+    def calibration(self) -> UmikCalibration | None:
+        return None if self.estimate is None else self.estimate.calibration
 
     def describe(self) -> str:
         """What the samples are, in one sentence."""

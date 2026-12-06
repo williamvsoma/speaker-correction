@@ -41,6 +41,7 @@ import json
 import math
 import os
 import re
+import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -142,6 +143,24 @@ def _timing(filters: LinearFilters) -> dict:
     }
 
 
+def filters_npz(filters: LinearFilters) -> bytes:
+    """The bytes of `linear-baseline.npz` for `filters`: one float64 array per
+    path and their `lookahead`, `sample_rate` and `alignment`, no pickles.
+    The freeze bundle (`frozen_corrector`) keeps its linear filters in this
+    form too."""
+    if filters.sample_rate is None:
+        raise ValueError("the filters must carry their sample rate: the npz records it")
+    buffer = io.BytesIO()
+    numpy.savez(
+        buffer,
+        **{name: numpy.asarray(getattr(filters, name), dtype="<f8") for name in PATHS},
+        lookahead=numpy.int64(filters.lookahead),
+        sample_rate=numpy.int64(filters.sample_rate),
+        alignment=numpy.array(filters.alignment, dtype=numpy.int64),
+    )
+    return buffer.getvalue()
+
+
 def write_baseline_bundle(
     filters: LinearFilters,
     folder: str | os.PathLike,
@@ -191,15 +210,7 @@ def write_baseline_bundle(
         if not isinstance(value, str) or not value:
             raise ValueError(f"{name} must be a path in the checkout, not {value!r}")
 
-    buffer = io.BytesIO()
-    numpy.savez(
-        buffer,
-        **{name: numpy.asarray(getattr(filters, name), dtype="<f8") for name in PATHS},
-        lookahead=numpy.int64(filters.lookahead),
-        sample_rate=numpy.int64(filters.sample_rate),
-        alignment=numpy.array(filters.alignment, dtype=numpy.int64),
-    )
-    raw = buffer.getvalue()
+    raw = filters_npz(filters)
     record = {
         "format": FORMAT,
         "version": FORMAT_VERSION,
@@ -261,7 +272,7 @@ def read_baseline_bundle(folder: str | os.PathLike = STAGE_3_FOLDER) -> Baseline
             f"{npz_path.name} does not match the sha256 in {RECORD_FILE}: it is {digest}, "
             f"the record says {record['filters']['sha256']}",
         )
-    filters = _filters_from_npz(raw, where)
+    filters = filters_from_npz(raw, where)
     _check_filters_against(filters, record, where)
     return BaselineBundle(filters=filters, record=record, filters_sha256=digest, folder=folder)
 
@@ -329,26 +340,26 @@ def _check_record(record: dict, where: str) -> None:
         )
 
 
-def _filters_from_npz(raw: bytes, where: str) -> LinearFilters:
+def filters_from_npz(raw: bytes, where: str, file: str = FILTERS_FILE) -> LinearFilters:
+    """The `LinearFilters` an npz written by `filters_npz` holds; refuses
+    (`BundleRefused`, naming `where` and the `file`) anything else."""
     try:
         with numpy.load(io.BytesIO(raw), allow_pickle=False) as arrays:
             held = {name: arrays[name] for name in arrays.files}
-    except (ValueError, OSError) as error:
-        raise _refuse(
-            where, f"{FILTERS_FILE} is not a NumPy npz of plain arrays: {error}"
-        ) from None
+    except (ValueError, OSError, EOFError, zipfile.BadZipFile) as error:
+        raise _refuse(where, f"{file} is not a NumPy npz of plain arrays: {error}") from None
     expected = {*PATHS, *TIMING_ARRAYS}
     if set(held) != expected:
         missing = sorted(expected - set(held))
         extra = sorted(set(held) - expected)
         raise _refuse(
             where,
-            f"the npz must hold the four paths and their timing and nothing else "
+            f"{file} must hold the four paths and their timing and nothing else "
             f"(missing {missing}, extra {extra})",
         )
     for name in PATHS:
         if held[name].dtype != numpy.float64 or held[name].ndim != 1:
-            raise _refuse(where, f"the npz's {name} must be one row of float64 taps")
+            raise _refuse(where, f"{file}'s {name} must be one row of float64 taps")
     lookahead, sample_rate, alignment = (held[name] for name in TIMING_ARRAYS)
     if (
         lookahead.shape != ()
@@ -358,7 +369,7 @@ def _filters_from_npz(raw: bytes, where: str) -> LinearFilters:
     ):
         raise _refuse(
             where,
-            "the npz's lookahead and sample rate must be whole numbers and its alignment two",
+            f"{file}'s lookahead and sample rate must be whole numbers and its alignment two",
         )
     try:
         return LinearFilters(
@@ -368,7 +379,7 @@ def _filters_from_npz(raw: bytes, where: str) -> LinearFilters:
             alignment=tuple(int(d) for d in alignment),
         )
     except ValueError as error:
-        raise _refuse(where, f"the npz's filters are not usable: {error}") from None
+        raise _refuse(where, f"{file}'s filters are not usable: {error}") from None
 
 
 def _check_filters_against(filters: LinearFilters, record: dict, where: str) -> None:

@@ -77,20 +77,38 @@ class SweepStimulus:
     @property
     def reference(self) -> str:
         """Every setting, as one line of text: `sweep_from_reference` reads it back."""
-        sweep = self.sweep
-        fields = [
-            REFERENCE_KIND,
-            f"start_hz={sweep.start_hz!r}",
-            f"stop_hz={sweep.stop_hz!r}",
-            f"duration_s={sweep.duration_s!r}",
-            f"level_dbfs={sweep.level_dbfs!r}",
-            f"fade_s={sweep.fade_s!r}",
-            f"speakers={'+'.join(self.speakers)}",
-            f"lead_s={self.lead_s!r}",
-            f"tail_s={self.tail_s!r}",
-            f"sample_rate={self.sample_rate}",
-        ]
-        return " ".join(fields)
+        return sweep_reference(
+            self.sweep,
+            speakers=self.speakers,
+            lead_s=self.lead_s,
+            tail_s=self.tail_s,
+            sample_rate=self.sample_rate,
+        )
+
+
+def sweep_reference(
+    sweep: LogSweep,
+    *,
+    speakers: Sequence[str],
+    lead_s: float,
+    tail_s: float,
+    sample_rate: int,
+) -> str:
+    """The one line of text naming a sweep stimulus's every setting, as
+    `SweepStimulus.reference` gives it and `sweep_from_reference` reads it."""
+    fields = [
+        REFERENCE_KIND,
+        f"start_hz={float(sweep.start_hz)!r}",
+        f"stop_hz={float(sweep.stop_hz)!r}",
+        f"duration_s={float(sweep.duration_s)!r}",
+        f"level_dbfs={float(sweep.level_dbfs)!r}",
+        f"fade_s={float(sweep.fade_s)!r}",
+        f"speakers={'+'.join(speakers)}",
+        f"lead_s={float(lead_s)!r}",
+        f"tail_s={float(tail_s)!r}",
+        f"sample_rate={int(sample_rate)}",
+    ]
+    return " ".join(fields)
 
 
 def sweep_stimulus(

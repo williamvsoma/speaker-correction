@@ -277,6 +277,10 @@ The difference between two recordings of the same signal with nothing changed. I
 
 The list, kept in the repository, of every recorded take: its file name and checksum, mic position, level, day, stimulus, and whether it belongs to training, validation or the locked test. The recordings themselves are kept outside the repository. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md).
 
+## Take plan
+
+The list of takes a collection session records, in order, each with the take ID, stimulus, level, mic position, day and portion that the [take manifest](#take-manifest) will hold for it. The agent runs it with `speaker-correction collect`, at one mic position at a time. See [unattended collection](03-architecture/measurement.md#moving-the-mics-p-25).
+
 ## Job runner
 
 A small program on the Linux desktop that serves the queue of training and simulation experiments on the GPU, one job at a time, outside the agents' sandboxes, and commits each result. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md).

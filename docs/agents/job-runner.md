@@ -147,7 +147,7 @@ It prints what it does, with the time:
 2026-12-05T01:29:49 no pending job; waiting
 ```
 
-**One job at a time.** While `serve` runs it owns the checkout, and so does `jobs run-one` for its one job. A second `serve` or `run-one` in the same checkout exits with status 1 and launches nothing: `jobs serve (process 79226) already runs jobs in this checkout; no second job is launched`. The ownership is a lock on `.runs/runner.lock` that goes with the process however it ends, so nothing needs cleaning up after a crash. While a collection session holds the [quiet reservation](#quiet-during-a-collection-session) in the checkout, `serve` launches nothing and waits. If the session takes it just as a job launches, the experiment refuses to start; `serve` says `<name> stays pending`, records no failure, and runs the job once quiet is released.
+**One job at a time.** While `serve` runs it owns the checkout, and so does `jobs run-one` for its one job. A second `serve` or `run-one` in the same checkout exits with status 1 and launches nothing: `jobs serve (process 79226) already runs jobs in this checkout; no second job is launched`. The ownership is a lock on `.runs/runner.lock` that goes with the process however it ends, so nothing needs cleaning up after a crash. While the runner is [paused](#pausing-the-runner-for-a-collection-session), or a collection session holds the [quiet reservation](#quiet-during-a-collection-session) in the checkout, `serve` launches nothing and waits. If the session takes it just as a job launches, the experiment refuses to start; `serve` says `<name> stays pending`, records no failure, and runs the job once quiet is released.
 
 **Its state.** From another terminal, anywhere in the checkout:
 
@@ -158,6 +158,22 @@ uv run speaker-correction jobs list
 The first line names the runner: `runner: jobs serve on cpu, process 79226, since …, running fit-a` (or `between jobs`), or `runner: none` when nothing owns the checkout. The job it runs is shown `running`; a failed one is shown `failed` with the reason. The runner's own terminal shows its log and the experiment's output.
 
 **Stopping it.** Press Ctrl-C in its terminal, or send it SIGTERM (`kill <process>`, with the process `jobs list` names). The running experiment is stopped with it, the whole process group, nothing of its result is collected or committed, and the job stays pending, so the next `serve` runs it again from the start. A result already committed is never run again.
+
+### Pausing the runner for a collection session
+
+Nothing may train while a take is recorded ([ADR 0004](../adr/0004-recordings-and-training-runs.md)). Before the first take of a session, the collection program pauses the runner over SSH, from the runner's checkout, and resumes it when the session ends:
+
+```sh
+ssh desktop 'cd selfhost/job-runner/speaker-correction && uv run speaker-correction jobs pause --holder <id>'
+ssh desktop 'cd selfhost/job-runner/speaker-correction && uv run speaker-correction jobs resume --holder <id>'
+```
+
+- From the moment `pause` takes its hold, neither `serve` nor `run-one` launches an experiment, and the experiment command refuses to start. A launch racing the pause either is refused or has started, and then the pause stops it.
+- A job the runner is running is stopped: its process group gets SIGTERM, and SIGKILL 30 seconds later if it is still there. It stays pending: no failure is recorded and nothing of it is committed. `serve` says `<name> stays pending` and runs it again from the start once the runner is resumed.
+- `pause` exits 0 only once no experiment runs in the checkout, that is once nothing can still train. It says `paused for <id>` when this holder paused the runner, or `already paused (paused by <other>; quiet reserved by <session>)` when something else already kept it quiet, then whether it stopped a job and `quiet confirmed`.
+- If an experiment still runs after `--timeout` seconds (60 by default), `pause` exits with status 3 and `quiet not confirmed`, naming what runs. That is an experiment started by hand with `experiment <name>`, which the pause does not stop, or one that outlived SIGKILL. The hold stays, so nothing new starts: stop the experiment and pause again, or resume. The collection program asks William, as ADR 0004 says. Any other failure (an empty id, an unreadable pause file) exits 1.
+- `resume` releases only this holder's hold, and is safe to repeat: with none held it says `<id> held no pause`. The runner stays paused while any other hold, or the quiet reservation, remains, and says so; otherwise it says `the queue resumes`, and `serve` starts the next pending job at its next look.
+- A hold never expires. The holds are in `.runs/runner-pause.json`, which Git ignores, so they outlive the collection program, however it ends, and a restart of the runner. `jobs list` shows each one: `paused by <id> since …`.
 
 ### When a job fails
 
@@ -222,7 +238,7 @@ uv run speaker-correction experiment release-quiet --session <id>   # when the s
 - The reservation stays until `release-quiet` for the same session. It survives the collection program exiting, crashing or being cancelled, and it never expires. So the collection program releases it however the session ends, and if it could not, release it by hand with the session's id, which the refused launch prints.
 - `release-quiet` is safe to repeat: with nothing held it says `no quiet reservation was held`. Another session's id is refused.
 
-The reservation lives in `.runs/quiet-reservation.json`, which Git ignores. It holds the MacBook checkout quiet only. The desktop's job runner and Sandcastle are paused over SSH, as ADR 0004 says; Sandcastle with [`collection-control.sh`](sandcastle.md#pausing-for-a-collection-session).
+The reservation lives in `.runs/quiet-reservation.json`, which Git ignores. It holds the MacBook checkout quiet only. The desktop's job runner and Sandcastle are paused over SSH, as ADR 0004 says: the runner with [`jobs pause`](#pausing-the-runner-for-a-collection-session), Sandcastle with [`collection-control.sh`](sandcastle.md#pausing-for-a-collection-session).
 
 ## How the result reaches Sandcastle
 

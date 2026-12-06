@@ -285,6 +285,10 @@ A small program on the Linux desktop that serves the queue of training and simul
 
 What a collection session holds on the MacBook so that nothing trains while a take is recorded. While it is held no experiment starts, and it cannot be taken while one runs. Only the session's own release ends it. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md) and [the job runner doc](docs/agents/job-runner.md#quiet-during-a-collection-session).
 
+## Runner pause
+
+What a collection session holds on the desktop so that the [job runner](#job-runner) trains nothing while a take is recorded. Taking it stops the job running, which stays pending, and succeeds only once no experiment runs. Several sessions can hold it at once; each releases only its own hold, and it never expires. See [the job runner doc](docs/agents/job-runner.md#pausing-the-runner-for-a-collection-session).
+
 ## Playback gain
 
 How loud the mic hears what is played: the mic's calibrated level in dB [SPL](#spl) minus the level of the signal sent to the speakers in [dBFS](#dbfs), over the same stretch of time. It is the sound level the same signal would make at 0 dBFS, so it stays put when the playback level changes, as long as the speakers stay below their [limiter](#limiter). The stop rule's expected ranges are ranges of it. See [the stop rule](rig/stop-rule.md).

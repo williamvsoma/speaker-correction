@@ -76,6 +76,10 @@ speaker-correction runtime-reference [--output-dir <folder>]
     recent-power/ holds an input whose channels differ, each speaker's power
     history as the Python corrector passes it to the residual, and the output
     with a stand-in residual that uses it.
+    output-check/nonfinite/ holds an input, a stand-in residual that turns
+    NaN, +inf or -inf on either speaker, the uncorrected and the normal
+    output, and the checked stream of each fault (P-22): each faulted block
+    uncorrected, the corrector rerun from its reset state after it.
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
 
@@ -152,6 +156,7 @@ from speaker_correction.runtime_export import (
     read_runtime_export,
 )
 from speaker_correction.runtime_export_reference import write_export_reference
+from speaker_correction.runtime_output_check import write_output_check_reference
 from speaker_correction.runtime_recent_power import write_recent_power_reference
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
@@ -424,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_speaker_gain_reference(folder / "speaker-gain"),
             *write_bypass_reference(folder / "bypass"),
             *write_recent_power_reference(folder / "recent-power"),
+            *write_output_check_reference(folder / "output-check" / "nonfinite"),
             *write_export_reference(folder / "export-linear"),
         ]:
             print(f"written: {path}")

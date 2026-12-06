@@ -22,7 +22,7 @@ mod sha256;
 mod stereo;
 mod sustained;
 
-pub use corrector::Corrector;
+pub use corrector::{Corrector, OutputFault};
 pub use export::{
     ExportRefused, ExportedPath, FORMAT_VERSION, LinearExport, MANIFEST, PATHS, Refusal,
 };

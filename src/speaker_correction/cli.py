@@ -42,6 +42,40 @@ speaker-correction simulate [--effort-lambda <λ>]
     --effort-lambda charges the fit for the drive it sends to the simulated
     speaker (the effort penalty, P-01); the default 0 charges nothing.
 
+speaker-correction stop show [--data-root <folder>]
+speaker-correction stop clear --by William|agent --reason <why> [--data-root <folder>]
+    The stop the level or capture guard latched (stop.json in the data folder):
+    show it (exits 1 while one is latched), or clear it, as William or the
+    collection agent, with a reason for the log and the next take's manifest.
+    A clear plays nothing; the next take is asked for separately.
+
+speaker-correction collect <plan.toml> --position <position> [--resume]
+        [--data-root <folder>] [--manifest <rig/takes.toml>]
+speaker-correction collect <plan.toml> --position <position> --resume
+        --mics-moved --out-of-room --reply <William's reply>
+        [--data-root <folder>] [--manifest <rig/takes.toml>]
+speaker-correction collect <plan.toml> --status
+        [--data-root <folder>] [--manifest <rig/takes.toml>]
+    Run a take plan's unfinished takes in order at the mic position the mics are
+    at now, each through the pre-check, the level guard (D-29) and the one-take
+    path, each after its wake step (the wake signal on both speakers, the wait
+    and an awake check on each, from the wake.* keys in rig/measured.toml), and
+    report each recorded take by its manifest ID (collection.py). It ends when
+    the plan is complete (exit 0), when the next take needs the mics moved
+    (exit 3), or at a take that failed: refused, guard refused, wake settings
+    missing, a speaker asleep, not saved, a latched stop (exit 1, naming the
+    take and the stage). A started plan runs again only with --resume, from its
+    first unfinished take. At a mic move the device is stopped, the plan is
+    kept waiting for the move, and the report ends with the question the agent
+    asks William. While it waits, every run is refused before a session opens
+    until William's reply is given: the second form, at the awaited position,
+    with --mics-moved and --out-of-room only when he has said both. A latched
+    stop still needs `stop clear`. --status prints every planned take's last
+    status, and the move it waits for, and plays nothing. The command cannot yet
+    get the UMIK-1 calibration and device latency the level guard needs, and no
+    audio device adapter is built, so a run refuses before a session opens and
+    plays nothing.
+
 speaker-correction neighbour-check <take-id> --criteria <file> [--role <role>]
         [--output-dir <folder>] [--data-root <folder>] [--manifest <file>]
     The P-17 check on one long take named by its manifest ID: predict each
@@ -69,6 +103,10 @@ speaker-correction runtime-reference [--output-dir <folder>]
     recent-power/ holds an input whose channels differ, each speaker's power
     history as the Python corrector passes it to the residual, and the output
     with a stand-in residual that uses it.
+    output-check/nonfinite/ holds an input, a stand-in residual that turns
+    NaN, +inf or -inf on either speaker, the uncorrected and the normal
+    output, and the checked stream of each fault (P-22): each faulted block
+    uncorrected, the corrector rerun from its reset state after it.
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
     precheck/sustained/ holds candidate spans and rests with the Python
@@ -109,10 +147,25 @@ from pathlib import Path
 
 import numpy
 
+from speaker_correction import collection
 from speaker_correction.bass_rolloff import (
     MissingCloseUpPath,
     estimate_bass_rolloff,
     write_bass_rolloff,
+)
+from speaker_correction.collection import (
+    MOVE,
+    STOPPED,
+    CollectionRefused,
+    MoveConfirmation,
+    NoAudioDevice,
+    NoLevelGuard,
+    PlanError,
+    admit_run,
+    collect,
+    plan_status,
+    read_plan,
+    waiting_move,
 )
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
@@ -148,6 +201,7 @@ from speaker_correction.runtime_export import (
     read_runtime_export,
 )
 from speaker_correction.runtime_export_reference import write_export_reference
+from speaker_correction.runtime_output_check import write_output_check_reference
 from speaker_correction.runtime_recent_power import write_recent_power_reference
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
@@ -164,17 +218,22 @@ from speaker_correction.simulation import (
     generate_stereo_input,
     held_out_error,
 )
+from speaker_correction.stop_latch import (
+    CLEARERS,
+    STOP_FILE,
+    ClearRefused,
+    StopLatch,
+    StopLatched,
+)
 from speaker_correction.sweep_spacing import check_long_take_neighbours, read_spacing_criteria
-from speaker_correction.takes import MANIFEST_PATH, TakeError
+from speaker_correction.takes import DATA_FOLDER, MANIFEST_PATH, TakeError
 
 BASS_ROLLOFF_FOLDER = Path("results") / "real-bass-rolloff"
 """Where `bass-rolloff` writes result.json and target.npz, under the checkout."""
 NEIGHBOUR_CHECK = Path("results") / "neighbour-check"
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
-DATA_ROOT_HELP = (
-    "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
-)
+DATA_ROOT_HELP = "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
 
 EXPORT_FOLDER = Path(".runs") / "runtime-export"
 """Where `export-runtime` writes, relative to the top of the checkout."""
@@ -344,6 +403,51 @@ def main(argv: list[str] | None = None) -> int:
         "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
     )
 
+    stop_parser = commands.add_parser(
+        "stop", help="show the latched stop, or clear it as William or the agent"
+    )
+    stop_commands = stop_parser.add_subparsers(dest="stop_command", required=True)
+    stop_show = stop_commands.add_parser("show", help="show the latched stop; exit 1 if one is")
+    stop_show.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    stop_clear = stop_commands.add_parser(
+        "clear", help="clear the latched stop; this plays nothing"
+    )
+    stop_clear.add_argument("--by", required=True, choices=CLEARERS, help="who clears it")
+    stop_clear.add_argument("--reason", help="why, for the log and the next take's manifest")
+    stop_clear.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+
+    collect_parser = commands.add_parser(
+        "collect",
+        help="run a take plan's unfinished takes in order at the current mic position",
+    )
+    collect_parser.add_argument("plan", type=Path, help="the take plan (TOML)")
+    collect_parser.add_argument("--position", help="the mic position the mics are at now")
+    collect_parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="go on with a started plan from its first unfinished take",
+    )
+    collect_parser.add_argument(
+        "--mics-moved",
+        action="store_true",
+        help="William has replied that the mics are at --position (resuming after a move)",
+    )
+    collect_parser.add_argument(
+        "--out-of-room",
+        action="store_true",
+        help="William has replied that he is out of the room (resuming after a move)",
+    )
+    collect_parser.add_argument(
+        "--reply", help="William's reply, in his words, for the plan's status (after a move)"
+    )
+    collect_parser.add_argument(
+        "--status", action="store_true", help="print each planned take's status; play nothing"
+    )
+    collect_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    collect_parser.add_argument(
+        "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
+    )
+
     rolloff_parser = commands.add_parser(
         "bass-rolloff",
         help="estimate the speakers' bass roll-off from the close-up woofer and port sweeps",
@@ -365,6 +469,16 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "collect":
+        if not arguments.status and not arguments.position:
+            collect_parser.error("a run needs --position, the mic position the mics are at now")
+        return collect_command(arguments)
+
+    if arguments.command == "stop":
+        if arguments.stop_command == "clear" and not (arguments.reason or "").strip():
+            stop_clear.error("a stop is cleared with --reason, for the log and the manifest")
+        return stop_command(arguments)
 
     if arguments.command == "bass-rolloff":
         return bass_rolloff(arguments)
@@ -398,6 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_speaker_gain_reference(folder / "speaker-gain"),
             *write_bypass_reference(folder / "bypass"),
             *write_recent_power_reference(folder / "recent-power"),
+            *write_output_check_reference(folder / "output-check" / "nonfinite"),
             *write_export_reference(folder / "export-linear"),
             *write_sustained_reference(folder / "precheck" / "sustained"),
         ]:
@@ -494,6 +609,95 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("speaker-correction: stopped; no result collected", file=sys.stderr)
         return 130
+    return 0
+
+
+def collect_command(arguments: argparse.Namespace) -> int:
+    """The collect command: run a take plan, or print its status."""
+    data_root = arguments.data_root or DATA_FOLDER
+    manifest = arguments.manifest or MANIFEST_PATH
+    try:
+        plan = read_plan(arguments.plan)
+        if arguments.status:
+            for status in plan_status(plan, manifest=manifest, data_folder=data_root):
+                line = f"{status.take_id}  {status.state}  at {status.position}"
+                if status.stage:
+                    line += f"  ({status.stage}): {status.message}"
+                print(line)
+            waiting = waiting_move(plan, data_folder=data_root)
+            if waiting is not None:
+                print(
+                    f"waiting for William to move the mics to {waiting.position} for "
+                    f"{waiting.take_id}; playback stopped at {waiting.since}"
+                )
+            return 0
+        moved = None
+        if arguments.mics_moved or arguments.out_of_room or arguments.reply is not None:
+            moved = MoveConfirmation(
+                position=arguments.position,
+                mics_moved=arguments.mics_moved,
+                out_of_room=arguments.out_of_room,
+                reply=arguments.reply or "",
+            )
+        # A run the plan's state refuses (a mic move not yet confirmed, ...) opens nothing.
+        admit_run(
+            plan,
+            position=arguments.position,
+            resume=arguments.resume,
+            moved=moved,
+            manifest=manifest,
+            data_folder=data_root,
+        )
+        guard = collection.command_guard()
+        wake = collection.command_wake()
+        report = collect(
+            plan,
+            position=arguments.position,
+            session=collection.open_session(),
+            guard=guard,
+            wake=wake,
+            resume=arguments.resume,
+            moved=moved,
+            manifest=manifest,
+            data_folder=data_root,
+            progress=print,
+        )
+    except (PlanError, CollectionRefused, NoLevelGuard, NoAudioDevice) as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("speaker-correction: interrupted; completed takes are kept", file=sys.stderr)
+        return 130
+    print(report.summary())
+    if report.outcome == STOPPED:
+        return 1
+    return 3 if report.outcome == MOVE else 0
+
+
+def stop_command(arguments: argparse.Namespace) -> int:
+    """`stop show` and `stop clear`, on the stop latched in the data folder."""
+    data_root = arguments.data_root or DATA_FOLDER
+    latch = StopLatch(data_root / STOP_FILE)
+    if arguments.stop_command == "show":
+        try:
+            stop = latch.stop()
+        except StopLatched as error:
+            print(f"stopped: {error}")
+            return 1
+        if stop is None:
+            print(f"no stop is latched in {latch.path}")
+            return 0
+        print(f"stopped: {stop}")
+        return 1
+    try:
+        clearance = latch.clear(by=arguments.by, reason=arguments.reason)
+    except ClearRefused as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    print(
+        f"cleared by {clearance.by} ({clearance.reason}): {clearance.stop}. Nothing plays "
+        f"until the next take is asked for."
+    )
     return 0
 
 

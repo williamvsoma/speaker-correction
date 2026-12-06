@@ -83,6 +83,12 @@ PEAK_TOLERANCE = 1e-9
 """Largest absolute difference allowed between a streamed peak estimate and
 Python's whole-signal true peak, in full scale."""
 
+PEAK_DIGITS = 12
+"""Decimal places each true peak is written with. The last bits of the sum
+behind it differ between machines' floating-point libraries, so the full value
+would make the reference differ between macOS and Linux; the rounding is well
+within `PEAK_TOLERANCE`, and verdicts are taken from the unrounded peak."""
+
 VERDICT_MARGIN = 1e-3
 """Every scenario's true peak is at least this far from full scale, so a
 peak within `PEAK_TOLERANCE` gives the same verdict."""
@@ -316,7 +322,7 @@ def _passed(verified: int, refused: Sequence[int | None]) -> int:
 def _channel_entry(samples: numpy.ndarray) -> dict:
     peak = true_peak(samples)
     return {
-        "true_peak": peak,
+        "true_peak": round(peak, PEAK_DIGITS),
         "sample_peak": float(numpy.abs(samples.astype(numpy.float64)).max()),
         "verdict": "refused" if peak > FULL_SCALE else "plays",
         "first_refused_frame": first_refused_frame(samples),

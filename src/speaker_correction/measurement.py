@@ -503,6 +503,7 @@ def record_take(
     stop_latch: StopLatch | None = None,
     wake: WakeSection | None = None,
     drive_level: Mapping[str, Scalar] | None = None,
+    level_check: Mapping[str, Scalar] | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -518,7 +519,9 @@ def record_take(
     playback began. The drive keeps its routing, where it played on the playback
     clock and the level it was checked at. `position`, `level`, `day`, `stimulus`
     and `portion` go to the manifest as `write_take` takes them, and so does
-    `sum_test` for a take of a sum test set (`sum_test.record_sum_test_take`).
+    `sum_test` for a take of a sum test set (`sum_test.record_sum_test_take`), and
+    `level_check` for a step of the level check (its series and step,
+    `level_check_noise.record_level_check_take`).
 
     `stimulus_frames` names parts of the drive, each `(start, end)` frames into it
     (the sweep of a sweep take, `sweep_stimulus`); the drive's playback table holds
@@ -698,6 +701,7 @@ def record_take(
                 drive=_played_drive(grid, played, capture, session, frames, parts, drive_levels),
                 markers=markers,
                 sum_test=sum_test,
+                level_check=level_check,
                 manifest=manifest,
                 data_folder=data_folder,
             )

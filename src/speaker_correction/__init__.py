@@ -21,8 +21,8 @@ from speaker_correction.loss import (
     waveform_error,
     waveform_error_by_position,
 )
-from speaker_correction.music_shaped_noise import MusicShapedNoise, generate_music_shaped_noise
 from speaker_correction.multitone import Multitone, generate_multitone
+from speaker_correction.music_shaped_noise import MusicShapedNoise, generate_music_shaped_noise
 from speaker_correction.pink_noise import PinkNoise, generate_pink_noise
 from speaker_correction.processed_output import check_processed_output
 from speaker_correction.repeat_difference import measure_repeat_difference

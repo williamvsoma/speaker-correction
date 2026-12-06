@@ -391,3 +391,24 @@ def test_the_committed_manifest_is_the_default_and_lists_valid_takes():
     for entry in listed:
         assert entry["portion"] in ("training", "validation", "locked_test")
         assert all(item["sha256"] for item in entry["input"])
+
+
+def test_a_level_check_take_keeps_its_series_and_step(folders):
+    data, manifest = folders
+    write(folders, level_check={"series": "tweeter-T0-1", "step": 3})
+
+    take = load_take("t0001", manifest=manifest, data_folder=data)
+
+    assert take.level_check == {"series": "tweeter-T0-1", "step": 3}
+    [entry] = entries(manifest)
+    assert entry["level_check"] == {"series": "tweeter-T0-1", "step": 3}
+    write(folders, take_id="t0002")
+    assert load_take("t0002", manifest=manifest, data_folder=data).level_check is None
+    assert "level_check" not in entries(manifest)[1]
+
+
+def test_a_level_check_table_of_other_than_plain_values_is_refused(folders):
+    data, manifest = folders
+    with pytest.raises(takes.TakeError, match="level_check"):
+        write(folders, level_check={"series": ["a"], "step": 1})
+    assert entries(manifest) == []

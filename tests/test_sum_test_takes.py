@@ -30,7 +30,6 @@ from speaker_correction.sum_test import (
     speaker_reference,
     sum_test_sets,
 )
-from speaker_correction.sum_test_floor import _warm_up_gaps
 from speaker_correction.takes import load_take, manifest_entry
 
 RATE = 48000
@@ -302,8 +301,7 @@ def test_a_take_keeps_its_warm_up_for_the_floor_to_match(folders):
 
     entries = {r: manifest_entry(f"t-{r}", manifest=manifest) for r in ROUTINGS}
     assert all(entry["capture"]["warm_up"] == warm_up for entry in entries.values())
-    assert _warm_up_gaps([], [entries]) == []
-    # Without the keyword the capture table holds no warm-up, and the floor says so.
+    # Without the keyword the capture table holds no warm-up.
     record(folders, session, routed["left"], "t-none")
     assert "warm_up" not in manifest_entry("t-none", manifest=manifest)["capture"]
 

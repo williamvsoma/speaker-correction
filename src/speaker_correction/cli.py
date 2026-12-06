@@ -128,6 +128,16 @@ speaker-correction runtime-reference [--output-dir <folder>]
     playback check's verdict, each speaker's four maxima and the playback
     history after each, against fixture limits.
 
+speaker-correction runaway-evidence [--output-dir <folder>] [--policy <file>]
+    Run the output check's runaway metric (P-22, speaker_correction.runtime_runaway)
+    on generated signals through the Python corrector with a stand-in residual:
+    nominal correction, transients, quiet input and silence, and injected
+    sustained finite runaway, for a grid of ratios and durations. Writes
+    result.json into results/runtime-output-check/ of this checkout, or into
+    --output-dir, with each grid point's false firings and detection delays.
+    The policy file (results/runtime-output-check/policy.toml by default),
+    pending or approved, is judged too. Nothing plays.
+
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
     Fit the four linear paths to two generated rooms and export them for the
@@ -416,6 +426,17 @@ def main(argv: list[str] | None = None) -> int:
         "--output-dir", type=Path, help=f"default {FOLDER.parent}/ of this checkout"
     )
 
+    runaway_parser = commands.add_parser(
+        "runaway-evidence",
+        help="run the runaway metric on generated signals and write its evidence (P-22)",
+    )
+    runaway_parser.add_argument(
+        "--output-dir", type=Path, help="default results/runtime-output-check/ of this checkout"
+    )
+    runaway_parser.add_argument(
+        "--policy", type=Path, help="default results/runtime-output-check/policy.toml"
+    )
+
     export_parser = commands.add_parser(
         "export-runtime",
         help="export a generated linear fit for the Rust corrector (runtime/export-format.md)",
@@ -595,6 +616,20 @@ def main(argv: list[str] | None = None) -> int:
             *write_sustained_reference(folder / "precheck" / "sustained"),
         ]:
             print(f"written: {path}")
+        return 0
+
+    if arguments.command == "runaway-evidence":
+        from speaker_correction.runaway_evidence import RESULTS, write_runaway_evidence
+        from speaker_correction.runtime_runaway import POLICY
+
+        policy = arguments.policy or POLICY
+        if arguments.policy is not None and not policy.exists():
+            runaway_parser.error(f"no policy file {policy}")
+        try:
+            path = write_runaway_evidence(arguments.output_dir or RESULTS, policy)
+        except ValueError as problem:
+            runaway_parser.error(str(problem))
+        print(f"written: {path}")
         return 0
 
     if arguments.command == "simulate":

@@ -1,0 +1,36 @@
+# The runaway policy of the output check (P-22): when a speaker's corrected
+# output is far louder than the input for more than a moment, the corrector
+# switches to the uncorrected signal and resets the network's memory.
+#
+# PENDING: proposed by the agent in #359, not yet approved. William approves
+# or amends the values in #360, then sets status = "approved" and
+# approved_by = "William". The Rust check (#361) refuses to run on a policy
+# that is not approved.
+#
+# The format is described in proposal.md beside this file (The policy file);
+# the metric is speaker_correction.runtime_runaway, which reads this file
+# with read_runaway_policy. Evidence: result.json beside this file.
+
+format = "speaker-correction runaway policy"
+version = 1
+status = "pending"
+proposed_in = "#359"
+evidence = "results/runtime-output-check/result.json"
+proposal = "results/runtime-output-check/proposal.md"
+
+[metric]
+sample_rate = 48000
+# A speaker's output power over the whole input's, in dB, above which a
+# frame is over.
+ratio_db = 30.0
+# Consecutive frames over, in seconds, that fire the check (rounded to
+# frames at sample_rate, at least one).
+duration_s = 0.02
+# Time constant of the running averages of output and input power, in seconds.
+window_s = 0.01
+
+[metric.quiet_input]
+# "floor": judge against at least the power of floor_dbfs (RMS, dB re full
+# scale 1.0); "skip": do not judge frames whose input is under it.
+rule = "floor"
+floor_dbfs = -60.0

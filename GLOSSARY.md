@@ -265,6 +265,10 @@ One of the overlapping frequency bands the ear resolves sound into. Its width is
 
 A loud sound can hide a quieter sound close to it in frequency and time. A small playback error may be inaudible during a cymbal crash and audible under a solo flute.
 
+## Bass roll-off
+
+How a speaker's level falls below the lowest frequencies it can make, over about an octave for the Rokits. The target follows the speakers' own roll-off, measured from the close-up recordings of each woofer and port, and is flat above it (P-41, D-03). In code, a `BassRolloff`: a minimum-phase filter with that level. See [near-field measurement](03-architecture/measurement.md#near-field-measurement).
+
 ## Repeatability floor
 
 The difference between two recordings of the same signal with nothing changed. It comes from noise and room drift and shows how well the recordings can resolve a change under those conditions.

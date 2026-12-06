@@ -53,6 +53,12 @@
 #   wait_s = ...
 #   awake_threshold_db_spl = ...
 
+# The loudest peak verified clean in every series of the level check (D-22,
+# P-40), in dB SPL peak at the mic, as speaker_correction.level_check's
+# LevelCheck.measured_toml() gives it once the check is complete:
+#   [levels]
+#   clean_peak_spl_db = ...
+
 # The UMIK-1's 90° calibration file from miniDSP, as downloaded (P-16). The serial
 # and angle keys land with the sitting that reads the serial off the mic (#42).
 [calibration]

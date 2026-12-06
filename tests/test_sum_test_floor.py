@@ -15,7 +15,7 @@ Where a test asks for it, the both take of every repeat also holds the same
 extra signal: a stable joint term."""
 
 import math
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
@@ -342,6 +342,36 @@ def test_takes_without_start_times_leave_the_interleaving_unshown(independent):
     assert result.order is None
     assert result.verdict == INCONCLUSIVE
     assert any("interleaving is not shown" in gap for gap in result.gaps)
+
+
+def test_start_times_mixing_aware_and_naive_are_a_gap_naming_the_takes(independent):
+    residuals, started, manifest = independent
+    mixed = dict(started)
+    mixed["sum-2-right"] = started["sum-2-right"].replace(tzinfo=UTC)
+    mixed["sum-3-both"] = started["sum-3-both"].replace(tzinfo=UTC).isoformat()
+
+    result = estimate_sum_test_floor(residuals, started=mixed, manifest=manifest)
+
+    assert result.order is None
+    assert result.verdict == INCONCLUSIVE
+    [gap] = [g for g in result.gaps if "time zone" in g]
+    assert "'sum-2-right', 'sum-3-both'" in gap
+    assert "'sum-1-left'" in gap
+    assert "interleaving is not shown" in gap
+
+
+def test_a_start_time_that_does_not_read_as_iso_is_a_gap_naming_the_take(independent):
+    residuals, started, manifest = independent
+    bad = {**started, "sum-1-both": "ten past ten", "sum-2-left": 1765015800}
+
+    result = estimate_sum_test_floor(residuals, started=bad, manifest=manifest)
+
+    assert result.order is None
+    assert result.verdict == INCONCLUSIVE
+    [gap] = [g for g in result.gaps if "not a time" in g]
+    assert "'sum-1-both' ('ten past ten')" in gap
+    assert "'sum-2-left' (1765015800)" in gap
+    assert "interleaving is not shown" in gap
 
 
 def test_repeats_not_played_one_after_another_are_not_interleaved(independent):

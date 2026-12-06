@@ -30,6 +30,7 @@ from speaker_correction.sum_test import (
     speaker_reference,
     sum_test_sets,
 )
+from speaker_correction.sum_test_floor import _warm_up_gaps
 from speaker_correction.takes import load_take, manifest_entry
 
 RATE = 48000
@@ -287,6 +288,24 @@ def test_interleaved_takes_are_kept_with_their_routing_references_set_and_repeat
     right = load_take("t4", manifest=manifest, data_folder=data).drive.as_played()
     np.testing.assert_array_equal(left[:, 0], both[:, 0])
     np.testing.assert_array_equal(right[:, 1], both[:, 1])
+
+
+def test_a_take_keeps_its_warm_up_for_the_floor_to_match(folders):
+    _, manifest = folders
+    device = rig(takes=4)
+    session = PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=lambda: 0.0)
+    routed = make_set()
+    warm_up = "pink -26 dBFS 120 s"
+
+    for routing in ROUTINGS:
+        record(folders, session, routed[routing], f"t-{routing}", warm_up=warm_up)
+
+    entries = {r: manifest_entry(f"t-{r}", manifest=manifest) for r in ROUTINGS}
+    assert all(entry["capture"]["warm_up"] == warm_up for entry in entries.values())
+    assert _warm_up_gaps([], [entries]) == []
+    # Without the keyword the capture table holds no warm-up, and the floor says so.
+    record(folders, session, routed["left"], "t-none")
+    assert "warm_up" not in manifest_entry("t-none", manifest=manifest)["capture"]
 
 
 def test_a_set_missing_a_take_is_listed_incomplete(folders):

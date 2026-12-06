@@ -45,7 +45,9 @@ Evidence gaps are listed, never hidden; any gap makes the verdict `inconclusive`
 
 - fewer than `MIN_REPEATS` repeats;
 - a repeat with a clipped input (by take ID);
-- no start time given for a take, so interleaving cannot be shown; the takes of
+- no start time given for a take, a start time that is not a datetime or ISO
+  text, or start times mixing a time zone with none (each naming the takes), so
+  interleaving cannot be shown; the takes of
   a repeat not played one after another (each repeat's three conditions in one
   block); every repeat played in the same order of conditions;
 - a take recording no warm-up (the capture table's `warm_up`), or warm-ups that
@@ -277,8 +279,11 @@ def estimate_sum_test_floor(
     """The floor of the sum test and the persistent residual, by band, from the
     residuals of repeats of one set (`measure_sum_residual`, one per repeat).
 
-    `started` gives each take's start time by take ID (a datetime or ISO text), to
-    show the repeats were interleaved; without it that is an evidence gap. The
+    `started` gives each take's start time by take ID (a datetime or ISO text, all
+    with a time zone or all without), to show the repeats were interleaved. A take
+    with no start time, a start time that is not a time, or start times mixing a
+    time zone with none are an evidence gap naming the takes, not an error: the
+    estimate is still made, without the play order. The
     manifest is read for what each take records. Raises `SumTestFloorMismatch` when
     the residuals are not repeats of one set (module docstring)."""
     residuals = list(residuals)
@@ -486,7 +491,30 @@ def _order(
             + ", so the interleaving is not shown"
         ]
     assert started is not None
-    played = sorted(every, key=lambda e: _time(started[e[2]]))
+    times: dict[str, datetime] = {}
+    unreadable = []
+    for _, _, take in every:
+        try:
+            times[take] = _time(started[take])
+        except (TypeError, ValueError):
+            unreadable.append(f"{take!r} ({started[take]!r})")
+    if unreadable:
+        return None, [
+            "the start time of take(s) "
+            + ", ".join(unreadable)
+            + " is not a time (a datetime or ISO text), so the interleaving is not shown"
+        ]
+    aware = [take for take, t in times.items() if t.utcoffset() is not None]
+    naive = [take for take in times if take not in aware]
+    if aware and naive:
+        return None, [
+            "the start times mix a time zone ("
+            + ", ".join(repr(t) for t in aware)
+            + ") with none ("
+            + ", ".join(repr(t) for t in naive)
+            + "), so they cannot be put in order and the interleaving is not shown"
+        ]
+    played = sorted(every, key=lambda e: times[e[2]])
     gaps = []
     blocks = [played[i : i + len(ROUTINGS)] for i in range(0, len(played), len(ROUTINGS))]
     if any(len({repeat for repeat, _, _ in block}) != 1 for block in blocks):

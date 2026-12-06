@@ -1,12 +1,12 @@
 # First tests on the rig, 2026-12-05 and 2026-12-06
 
-What Claude measured on the rig over two days, before the macOS audio device ([#119](https://github.com/williamvsoma/speaker-correction/issues/119), [#121](https://github.com/williamvsoma/speaker-correction/issues/121)) exists. It is a log to plan the sittings from, not their result: no key in [`measured.toml`](measured.toml) comes from here, and every number below is measured again by the sitting that owns it.
+What Claude measured on the rig over two days, the second ending with [an unattended session in the empty house](#unattended-session-in-the-empty-house-2026-12-06), before the macOS audio device ([#119](https://github.com/williamvsoma/speaker-correction/issues/119), [#121](https://github.com/williamvsoma/speaker-correction/issues/121)) exists. It is a log to plan the sittings from, not their result: no key in [`measured.toml`](measured.toml) comes from here, and every number below is measured again by the sitting that owns it.
 
 ## How it was measured
 
 - **Rig.** Two KRK Rokit 5 G3, the AudioBox iTwo with its output knob at maximum, the UMIK-1 (serial 7093941) upright at the centre listening position, and the PreSonus M7 beside it.
 - **Program.** Scratch scripts over PortAudio, not the project's capture code. Every signal passed `precheck` with the starting limits before it played. From the second day the scripts sit behind the `AudioDevice` interface, so `record_burst_train_take` ran through them ([pull request 526](https://github.com/williamvsoma/speaker-correction/pull/526)).
-- **Recordings.** In `~/data/speaker-correction/scratch/2026-12-05-first-rig-test/` and `~/data/speaker-correction/scratch/2026-12-06-after-knob-change/`, with the scripts in each folder's `scripts/` (the first folder holds them beside the takes). They are not in [`takes.toml`](takes.toml).
+- **Recordings.** In `~/data/speaker-correction/scratch/2026-12-05-first-rig-test/`, `~/data/speaker-correction/scratch/2026-12-06-after-knob-change/` and `~/data/speaker-correction/scratch/2026-12-06-empty-house/`, with the scripts in each folder's `scripts/` (the first folder holds them beside the takes). They are not in [`takes.toml`](takes.toml).
 - **Bands.** Levels are over 100 Hz to 10 kHz unless a line says otherwise.
 
 ## Sound level from the UMIK-1 is not settled
@@ -70,7 +70,7 @@ Four bursts of 0.3 s at each step, read at the fundamental:
 | 1 kHz | 76.8 dB SPL | 5.97, 5.96, 5.99 dB | −51 dB |
 | 2 kHz | 81.8 dB SPL | 5.89, 5.96, 5.86 dB | −51 dB |
 
-Nothing above −18 dBFS has been played as a tone, so where the speaker stops following is not known yet.
+The [unattended session](#unattended-session-in-the-empty-house-2026-12-06) took the same check to −9 dBFS on both speakers.
 
 ## Sustained levels of William's music
 
@@ -131,10 +131,84 @@ The same 45 s take (an 8 s sweep on each speaker at −30 dBFS RMS, then 20 s of
 - System alerts went to the AudioBox at alert volume 100 until 2026-12-06. They now go to the built-in speakers, which are muted, and the default output is the built-in speakers too.
 - The eqMac driver is installed but not in the signal path.
 
+## Unattended session in the empty house, 2026-12-06
+
+75 minutes from 12:33, nobody home, knobs as lowered, mics unmoved. 144 takes were tried, each on a newly opened stream and under 61 s, plus one ten-minute marker take: 141 recorded, two refused by the pre-check and one muted by the guard. Every drive passed the pre-check; a guard on the UMIK-1's level muted the output above 100 dB SPL (102 for music). The speaker-correction Sandcastle was stopped on the MacBook and asked to pause on the desktop; the room read 39.4 dB SPL between takes throughout.
+
+`log.jsonl` in the session's folder lists every take with its level, peaks and result. The takes are scratch: they are not in [`takes.toml`](takes.toml) and no portion is assigned to them.
+
+### What was recorded
+
+| Takes | What | Level |
+|---|---|---|
+| 66 | Tone bursts for the level check, each speaker alone: 60, 100, 200, 500 and 1000 Hz from −24 to −9 dBFS in 3 dB steps, 2 kHz to −18 dBFS | Table below |
+| 12 | Tweeter-range noise (2.6 to 15.7 kHz, 1.5 s), each speaker, −39 to −24 dBFS | 55.4 to 70.3 dB SPL, 3.0 dB a step on both |
+| 2 | Pink noise, 30 s, each speaker, −30 dBFS | 69.4 dB SPL left, 68.3 right |
+| 4 | Three 10 s sweeps (20 Hz to 20 kHz), each speaker, at −30 and at −24 dBFS | |
+| 42 | Music: 50 s excerpts starting at 60 s and at 170 s of each of the seven tracks, played on both speakers, on the left alone and on the right alone, file level less 12 dB, with a 1 s sweep marker on each playing speaker before and after | 75 to 85 dB SPL on both, 72 to 80 on one |
+| 8 | The reference take of [Repeating one take](#repeating-one-take), spread over the session | 79 dB SPL |
+| 7 | Silence | 39.4 dB SPL |
+
+### Level check to −9 dBFS
+
+UMIK-1, read at the fundamental over four bursts of 0.3 s:
+
+| Speaker, tone | Level at −9 dBFS | Rise over the 15 dB from −24 dBFS | Last 3 dB step | Harmonics 2 to 5 at −24, at −9 dBFS |
+|---|---|---|---|---|
+| Left, 60 Hz | 86.7 dB SPL | 14.3 dB | +2.70 dB | −33, −36 dB |
+| Left, 100 Hz | 85.8 | 15.1 | +3.01 | −34, −31 |
+| Left, 200 Hz | 89.2 | 14.8 | +2.94 | −45, −42 |
+| Left, 500 Hz | 88.2 | 14.9 | +2.94 | −43, −40 |
+| Left, 1 kHz | 85.7 | 15.2 | +3.22 | −50, −44 |
+| Right, 60 Hz | 92.2 | 11.6 of 12 from −21 dBFS | +2.83 | −39, −42 |
+| Right, 100 Hz | 92.9 | 15.1 | +3.03 | −45, −35 |
+| Right, 200 Hz | 94.7 | 14.9 | +2.96 | −52, −47 |
+| Right, 500 Hz | 84.0 | 16.2 | +3.57 | −43, −37 |
+| Right, 1 kHz | 88.8 | 14.8 | +2.95 | −56, −56 |
+
+- **60 Hz compresses a little.** Both speakers, on both mics, rise 2.7 to 2.9 dB for each 3 dB above −18 dBFS. The other tones follow the drive within about 0.1 dB a step.
+- **Right speaker at 500 Hz is unexplained.** The UMIK-1 rises 3.6 dB over the last step while the M7 rises 2.6 dB. The two mics disagree in opposite directions, and the tone is 5 to 10 dB weaker than its neighbours, so this looks like a null that moves, not the speaker. To be repeated.
+- **2 kHz stops at −18 dBFS.** The pre-check refuses the −15 dBFS bursts on the tweeter limits, on both speakers.
+- **The right speaker's first take was 2.4 dB low**, on both mics (60 Hz at −24 dBFS; the next step rose 5.4 dB). It had played nothing for some minutes: the Rokit's standby, which the wake step ([#149](https://github.com/williamvsoma/speaker-correction/issues/149)) is for.
+- Distortion rises with level at 100 Hz and above on the right speaker, to −35 dB (1.8 %) at 100 Hz and −9 dBFS.
+
+### The reference take over an hour
+
+Residual of the first good reference take less a later one, on the impulse response from the left sweep (first 240 ms), UMIK-1:
+
+| Later by | 1 kHz, delay fitted | 4 kHz | 8 kHz | Fitted stretch | 1 kHz, stretch fitted | 4 kHz | 8 kHz |
+|---|---|---|---|---|---|---|---|
+| 13 minutes | −28 dB | −16 | −16 | 140 ppm | −35 dB | −25 | −24 |
+| 32 minutes | −27 | −14 | −14 | 180 ppm | −32 | −25 | −21 |
+| 51 minutes | −26 | −14 | −13 | 220 ppm | −31 | −22 | −22 |
+| 66 minutes | −23 | −11 | −10 | 320 ppm | −30 | −21 | −22 |
+
+- The stretch grows steadily and is the same within 40 ppm on both mics and both speakers: the room cooled by about 0.2 °C over the hour.
+- Without the stretch, a take an hour old matches at −10 dB at 8 kHz. With it, −21 dB. Mic noise is near −30 dB.
+- What the stretch does not explain also grows, by about 3 dB over the hour at 8 kHz.
+
+### The UMIK-1's sample loss, measured over ten minutes
+
+Recorded from the HAL with a marker every 5 s:
+
+- Nine losses in 618 s, 65 to 71 s apart, the first at 67 s.
+- Each loses 13.0 samples (12.9 to 13.0 by the markers).
+- Each shows as a step of 50.3 to 50.4 samples in host time against sample time. The sample time never breaks.
+- None of the 144 short takes had one.
+
+So a long UMIK-1 take can be repaired: at each host-time step, 13 samples are missing. The count being constant here does not prove it always is.
+
+### Two captures that went wrong without an error
+
+- **The UMIK-1 delivered only zeros for one whole take** (the right-speaker take of "Real Spring", 61 s). Callbacks came on time and no flag was raised; the M7 recorded the take normally. The level guard reads the UMIK-1, so it saw nothing during that take. The stop rule's frozen-value check would catch this; it happened once in about 140 streams.
+- **The first reference take was muted by the guard.** The UMIK-1 read a 94 dB SPL low-frequency pulse 12 s in, which the M7 barely registered (it rolls off in the bass): most likely the front door closing as William left. A pressure pulse like that trips a level bound though the speakers did nothing wrong.
+
 ## What this leaves for the sittings
 
 - Check the Sens Factor reading against REW or a sound level meter.
 - Decide whether the knobs stay where they are. The full-scale estimate and every level here are void if they move.
-- Raise the level check above −18 dBFS to find the clean ceiling.
+- The level check reaches −9 dBFS without limiting, apart from mild compression at 60 Hz. Going higher needs the limits measured from the music first, since the pre-check stops there.
+- Repeat the right speaker's 500 Hz steps.
 - Decide how long takes deal with the UMIK-1 sample loss: detect and repair each one, keep takes under a minute, or use the shared-clock XLR route.
-- Measure the repeatability floor with the project's own takes, and decide how often a reference sweep is needed for the stretch.
+- Measure the repeatability floor with the project's own takes, and decide how often a reference sweep is needed for the stretch: over an hour the room moved by 320 ppm.
+- Check each UMIK-1 block for all-zero or frozen samples before trusting a take or the level guard.

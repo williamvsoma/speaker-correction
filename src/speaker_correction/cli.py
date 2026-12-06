@@ -262,7 +262,13 @@ from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
 from speaker_correction.runtime_sustained import write_sustained_reference
 from speaker_correction.runtime_timing import write_timing_reference
-from speaker_correction.session_end import COMPLETED, OUTCOMES, SessionBusy, end_session
+from speaker_correction.session_end import (
+    COMPLETED,
+    OUTCOMES,
+    SessionBusy,
+    collecting,
+    end_session,
+)
 from speaker_correction.simulation import (
     PATHS,
     SAMPLE_RATE,
@@ -830,14 +836,22 @@ def collect_command(arguments: argparse.Namespace) -> int:
         guard = collection.command_guard()
         wake = collection.command_wake()
         session = collection.open_session()
-        admitted = admission.admit(
-            arguments.session,
-            checkout=_root(),
-            data_folder=data_root,
-            link=admission.DesktopLink(host=arguments.desktop_host, ssh=admission.SSH),
-            verification=arguments.desktop_verified,
-            say=lambda line: print(line, file=sys.stderr),
-        )
+        # Under the session's lock, so an end of it never writes the record at once.
+        try:
+            with collecting(arguments.session, data_root):
+                admitted = admission.admit(
+                    arguments.session,
+                    checkout=_root(),
+                    data_folder=data_root,
+                    link=admission.DesktopLink(host=arguments.desktop_host, ssh=admission.SSH),
+                    verification=arguments.desktop_verified,
+                    say=lambda line: print(line, file=sys.stderr),
+                )
+        except SessionBusy as error:
+            raise CollectionRefused(
+                f"session {arguments.session} is busy: another collect run of it, or its "
+                f"end, is still running; nothing was admitted and nothing played"
+            ) from error
         if not admitted.admitted:
             print(admitted.question)
             return WAITING_FOR_WILLIAM

@@ -566,11 +566,9 @@ def collect(
     interrupted `interrupted` and is raised again; playback is stopped and the
     inputs released by `record_take` first.
     """
-    try:
-        check_admitted(admission)
-    except NotAdmitted as error:
-        raise CollectionRefused(str(error)) from error
-    # The session is not ended under a take: its end waits for this run.
+    # The session is not ended under a take: its end waits for this run. An
+    # end that ran before the lock was taken has released the reservation,
+    # which the check under the lock finds.
     with ExitStack() as running:
         try:
             running.enter_context(collecting(admission.session, data_folder))
@@ -578,6 +576,10 @@ def collect(
             raise CollectionRefused(
                 f"another collect run of session {admission.session} is running; nothing played"
             ) from error
+        try:
+            check_admitted(admission)
+        except NotAdmitted as error:
+            raise CollectionRefused(str(error)) from error
         return _collect(
             plan,
             position=position,

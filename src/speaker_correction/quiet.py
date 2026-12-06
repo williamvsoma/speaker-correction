@@ -62,6 +62,17 @@ class QuietRefused(RuntimeError):
     taken or released."""
 
 
+class QuietHeldByOther(QuietRefused):
+    """Another collection session holds the quiet reservation, so this one
+    neither holds nor releases it."""
+
+    def __init__(self, held: str, session: str):
+        super().__init__(
+            f"collection session {held!r} holds the quiet reservation, not {session!r}"
+        )
+        self.held = held
+
+
 class RunnerPaused(RuntimeError):
     """Holders have paused the job runner, so the experiment did not start."""
 
@@ -201,8 +212,8 @@ def reserve(root: Path, session: str) -> None:
 
 def release(root: Path, session: str) -> bool:
     """Release the quiet reservation `session` holds. Returns False when none
-    was held, so releasing twice is safe. Raises `QuietRefused` when another
-    session holds it."""
+    was held, so releasing twice is safe. Raises `QuietHeldByOther` when another
+    session holds it, and `QuietRefused` when the reservation cannot be read."""
     session = _check_session(session)
     folder = _folder(root)
     with _guard(folder):
@@ -210,9 +221,7 @@ def release(root: Path, session: str) -> bool:
         if held is None:
             return False
         if held != session:
-            raise QuietRefused(
-                f"collection session {held!r} holds the quiet reservation, not {session!r}"
-            )
+            raise QuietHeldByOther(held, session)
         (folder / RESERVATION_NAME).unlink()
         return True
 

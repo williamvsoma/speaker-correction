@@ -24,14 +24,18 @@ record; where it has none, nothing is given in its place. Each worker comes back
 no reply, leaves the worker held (`unreachable`, `ambiguous`).
 
 Then the MacBook's quiet reservation is released, whatever the desktop said:
-playback and capture have ended. A worker still held is kept in the record
+playback and capture have ended. One held by another session (a start refused
+because of it) is not this session's, and is left alone. A worker still held is kept in the record
 (`holds`), with every end attempt, and the summary names it and the command to
 run again once it is fixed; the repeat asks the desktop only while something is
 still held. An ended session is over: `admit` refuses it, so a new session takes
 a new id.
 
 `collect` holds the session's lock (`sessions/<id>.lock`) while it runs takes,
-and the end refuses while it is held, so a session never ends under a take.
+and checks under it that the session still holds its reservation; the end
+refuses while it is held, so a session never ends under a take. The collect
+command admits the session under the same lock, so an admission and an end
+never write the record at once.
 """
 
 import fcntl
@@ -65,7 +69,7 @@ from speaker_correction.desktop import (
     WORKERS,
     check_session,
 )
-from speaker_correction.quiet import QuietRefused, release
+from speaker_correction.quiet import QuietHeldByOther, QuietRefused, release
 
 COMPLETED = "completed"
 CANCELLED = "cancelled"
@@ -105,7 +109,10 @@ class SessionEnd:
     quiet_released: bool
     """Whether this end released the reservation (False when none was held)."""
     quiet_problem: str
+    """Why a reservation this session may hold could not be released."""
     record: Path
+    quiet_holder: str = ""
+    """Another session holding the reservation, left alone: it is not this one's."""
 
     @property
     def released(self) -> bool:
@@ -120,6 +127,11 @@ class SessionEnd:
             )
         if self.quiet_released:
             lines.append(f"MacBook: quiet released by session {self.session}")
+        elif self.quiet_holder:
+            lines.append(
+                f"MacBook: the quiet reservation is held by session {self.quiet_holder!r}, not "
+                f"{self.session}; it was left alone"
+            )
         elif self.quiet_problem:
             lines.append(f"MacBook: the quiet reservation was not released: {self.quiet_problem}")
         else:
@@ -147,8 +159,9 @@ class SessionEnd:
 @contextmanager
 def collecting(session: str, data_folder: Path) -> Iterator[None]:
     """Hold the session's lock while a collect run of it runs takes. Raises
-    `SessionBusy` if another holds it."""
-    with _lock(session, data_folder):
+    `SessionBusy` if another holds it, and `DesktopRefused` for a session id
+    that cannot name a record."""
+    with _lock(check_session(session), data_folder):
         yield
 
 
@@ -215,15 +228,24 @@ def end_session(
 
         # Playback and capture have ended: the MacBook is released whatever the
         # desktop said.
+        # A reservation another session holds is not this one's: it is left
+        # alone, as when none is held.
+        quiet_holder = ""
         try:
             quiet_released, quiet_problem = release(checkout, session), ""
+        except QuietHeldByOther as error:
+            quiet_released, quiet_problem, quiet_holder = False, "", error.held
         except (QuietRefused, OSError) as error:
             quiet_released, quiet_problem = False, str(error)
         quiet = record.setdefault("quiet", {"checkout": str(checkout)})
         if quiet_released or not quiet_problem:
             quiet["released"] = True
         quiet["release_problem"] = quiet_problem
-        attempt["quiet"] = {"released": quiet_released, "problem": quiet_problem}
+        attempt["quiet"] = {
+            "released": quiet_released,
+            "problem": quiet_problem,
+            **({"held_by": quiet_holder} if quiet_holder else {}),
+        }
 
         record.setdefault("end_attempts", []).append(attempt)
         record["updated_at"] = _now()
@@ -235,6 +257,7 @@ def end_session(
         quiet_released=quiet_released,
         quiet_problem=quiet_problem,
         record=path,
+        quiet_holder=quiet_holder,
     )
 
 

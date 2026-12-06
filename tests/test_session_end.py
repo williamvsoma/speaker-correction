@@ -36,7 +36,13 @@ from speaker_correction.cli import main
 from speaker_correction.desktop import DesktopRefused
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS
-from speaker_correction.quiet import experiment_running, hold_pause, holder, pause_holds
+from speaker_correction.quiet import (
+    experiment_running,
+    hold_pause,
+    holder,
+    pause_holds,
+    reserve,
+)
 from speaker_correction.session_end import (
     CANCELLED,
     COMPLETED,
@@ -302,6 +308,81 @@ def test_the_end_waits_for_no_collect_run_and_refuses_one_still_running(ssh, mac
 def test_an_outcome_not_in_the_list_is_refused(ssh, macbook, data):
     with pytest.raises(ValueError, match="completed, cancelled or failed"):
         end_with(ssh, macbook, data, "done")
+
+
+def test_a_start_refused_for_another_sessions_quiet_ends_leaving_that_reservation(
+    ssh, checkout, data, monkeypatch
+):
+    reserve(checkout, "other")
+    refused = admit_with(ssh, checkout, data)
+    assert not refused.admitted and refused.quiet_holder == "other"
+
+    ended = end_with(ssh, checkout, data, FAILED)
+
+    assert ended.released, ended.summary()
+    assert not ended.quiet_released and not ended.quiet_problem
+    assert "held by session 'other'" in ended.summary()
+    assert "left alone" in ended.summary()
+    assert "Fix the MacBook's reservation" not in ended.summary()
+    assert holder(checkout) == "other"
+    assert ssh.calls() == []
+
+    # As a command, and again: the end is over, the other session's hold stays.
+    monkeypatch.setenv("PATH", f"{ssh.folder}:{os.environ['PATH']}")
+    for _ in range(2):
+        again = command(
+            checkout, "session", "end", "--session", SESSION, "--outcome", FAILED,
+            "--data-root", str(data),
+        )
+        assert again.returncode == 0, again.stdout + again.stderr
+    assert holder(checkout) == "other"
+
+
+def test_a_session_ended_between_its_admission_and_collect_plays_nothing(
+    tmp_path, ssh, macbook, data, manifest
+):
+    ssh.answer(BOTH_ACQUIRED, 0)
+    admitted = admit_with(ssh, macbook, data)
+    assert admitted.admitted
+    ssh.answer_resume(BOTH_RESUMED, 0)
+    assert end_with(ssh, macbook, data, CANCELLED).released
+    plan = collection.read_plan(two_positions(tmp_path))
+    clock = FakeClock(0.0)
+    fake = device(clock)
+
+    with pytest.raises(collection.CollectionRefused, match="no longer holds"):
+        collection.collect(
+            plan,
+            position="T0",
+            session=PlaybackSession(fake, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
+            guard=lambda take: None,
+            wake=lambda take: None,
+            admission=admitted,
+            manifest=manifest,
+            data_folder=data,
+        )
+    assert fake.log == []
+
+
+def test_collect_admits_the_session_under_its_lock(
+    tmp_path, ssh, checkout, data, manifest, monkeypatch, capsys
+):
+    plan = two_positions(tmp_path)
+    monkeypatch.setattr(collection, "open_session", lambda: None)
+    monkeypatch.setattr(collection, "command_guard", lambda: (lambda take: None))
+    monkeypatch.setattr(collection, "command_wake", lambda: (lambda take: None))
+    monkeypatch.setattr(admission, "SSH", str(ssh.path))
+    monkeypatch.chdir(checkout)
+    ssh.answer(BOTH_ACQUIRED, 0)
+    common = ["--data-root", str(data), "--manifest", str(manifest), "--session", SESSION]
+
+    # An end of the session runs: the admission waits for nothing and changes nothing.
+    with collecting(SESSION, data):
+        assert main(["collect", str(plan), "--position", "T0", *common]) == 1
+    assert "still running" in capsys.readouterr().err
+    assert ssh.calls() == []
+    assert holder(checkout) is None
+    assert not (data / "sessions" / f"{SESSION}.json").exists()
 
 
 # --- A manual experiment on the MacBook starts again only afterwards ----------

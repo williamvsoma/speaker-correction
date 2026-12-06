@@ -173,7 +173,7 @@ These are steady, so the slow limits decide.
 | Any signal with the spectrum of average music | about −14.5 dBFS | Tweeter, slow |
 
 - Pink noise has 30% of its power in the tweeter band. Average music has about 5%. That is why pink noise must be about 7 dB quieter than music-shaped noise.
-- A multitone, many steady tones at once (D-08), follows the same rule: its tweeter-band part may total −27 dBFS and its woofer-band part −14 dBFS. A multitone shaped like music can be about 7 dB louder than one shaped like pink noise. `multitone.generate_multitone` checks the combined waveform, never each tone alone: two tweeter tones each at a held tone's highest level total 3 dB more, past the slow limit.
+- A multitone, many steady tones at once (D-08), follows the same rule: its tweeter-band part may total −27 dBFS and its woofer-band part −14 dBFS. A multitone shaped like music can be about 7 dB louder than one shaped like pink noise. `multitone.generate_multitone` checks the combined waveform, never each tone alone: two tweeter tones each at a held tone's highest level total 3 dB more, past the slow limit. A take plays one through `multitone_stimulus.multitone_stimulus`, which checks the whole drive again, silence and the 24-bit grid included, before it can play.
 
 ### Tones and bursts
 

@@ -24,9 +24,9 @@ A bundle is two files in one folder, as Stage 3 freezes them in
 `read_baseline_bundle` reads it back and refuses (`BundleRefused`) any file
 that does not hold together: a checksum that differs, timing or tap counts
 the record and the npz disagree on, a missing field, an unknown format.
-`BaselineBundle.check` holds a bundle's filters against its own record
-again; `joint_training.initialize_corrector` calls it, so a start is only
-ever made from filters the record vouches for.
+`BaselineBundle.check` holds a bundle's record, its filters' SHA-256 and
+its filters against the record again; `joint_training.initialize_corrector`
+calls it, so a start is only ever made from filters the record vouches for.
 
 The bundle's filters are read-only `LinearFilters`, and the corrector trains
 its own copy of them: nothing joint training does reaches the baseline or
@@ -54,8 +54,9 @@ FORMAT = "speaker-correction frozen linear baseline"
 FORMAT_VERSION = 1
 FILTERS_FILE = "linear-baseline.npz"
 RECORD_FILE = "baseline.json"
-STAGE_3_FOLDER = Path("results") / "stage-3"
-"""Where Stage 3 freezes the baseline, under the checkout."""
+STAGE_3_FOLDER = Path(__file__).resolve().parents[2] / "results" / "stage-3"
+"""Where Stage 3 freezes the baseline, under the checkout (whatever the
+working directory)."""
 
 VALIDATION_MANIFEST = "rig/takes.toml"
 VALIDATION_PLAYBACK = "results/real-linear-validation/playback.json"
@@ -87,10 +88,22 @@ class BaselineBundle:
     folder: Path | None = None
 
     def check(self) -> None:
-        """Refuse (`BundleRefused`) filters that are not the ones the record
-        names: every path's tap count and checksum, the sample rate,
-        lookahead, lookback and alignment."""
-        _check_filters_against(self.filters, self.record, str(self.folder or "the bundle"))
+        """Refuse (`BundleRefused`) a record that does not hold every field
+        it must, a `filters_sha256` that is not the one the record names,
+        and filters that are not the ones the record names: every path's tap
+        count and checksum, the sample rate, lookahead, lookback and
+        alignment."""
+        where = str(self.folder or "the bundle")
+        if not isinstance(self.record, dict):
+            raise _refuse(where, f"the record must be one table, not {type(self.record).__name__}")
+        _check_record(self.record, where)
+        if self.filters_sha256 != self.record["filters"]["sha256"]:
+            raise _refuse(
+                where,
+                f"the bundle's filters sha256 is {self.filters_sha256!r}, the record says "
+                f"{self.record['filters']['sha256']}",
+            )
+        _check_filters_against(self.filters, self.record, where)
 
 
 def _refuse(where: str, problem: str) -> BundleRefused:

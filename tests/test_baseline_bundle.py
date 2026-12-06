@@ -4,18 +4,23 @@ and `baseline.json` (as in `results/stage-3/`), and with a zero residual
 gives the baseline's aligned drive sample for sample. Every bundle here is
 generated."""
 
+import copy
+import dataclasses
 import hashlib
 import json
+from pathlib import Path
 
 import numpy
 import pytest
 import torch
 
+from speaker_correction import baseline_bundle
 from speaker_correction.baseline_bundle import (
     FILTERS_FILE,
     FORMAT,
     FORMAT_VERSION,
     RECORD_FILE,
+    STAGE_3_FOLDER,
     BaselineBundle,
     BundleRefused,
     read_baseline_bundle,
@@ -275,6 +280,36 @@ def test_a_bundle_whose_filters_no_longer_match_its_record_is_refused_at_the_sta
     )
     with pytest.raises(BundleRefused, match="alignment"):
         initialize_corrector(realigned, residual=build_residual())
+
+
+def test_a_bundle_whose_filters_sha256_is_not_its_record_s_is_refused_at_the_start(
+    bundle_folder,
+):
+    bundle = read_baseline_bundle(bundle_folder)
+    renamed = dataclasses.replace(bundle, filters_sha256="0" * 64)
+    with pytest.raises(BundleRefused, match="sha256"):
+        initialize_corrector(renamed, residual=build_residual())
+
+
+@pytest.mark.parametrize("field", ["timing", "paths", "filters", "format"])
+def test_a_bundle_whose_record_lacks_a_field_is_refused_at_the_start(bundle_folder, field):
+    bundle = read_baseline_bundle(bundle_folder)
+    record = copy.deepcopy(bundle.record)
+    del record[field]
+    with pytest.raises(BundleRefused):
+        initialize_corrector(
+            dataclasses.replace(bundle, record=record), residual=build_residual()
+        )
+
+
+def test_the_default_stage_3_folder_is_under_the_checkout_whatever_the_working_directory(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    checkout = Path(baseline_bundle.__file__).resolve().parents[2]
+    assert STAGE_3_FOLDER.is_absolute()
+    assert STAGE_3_FOLDER == checkout / "results" / "stage-3"
+    assert (checkout / "pyproject.toml").is_file()
 
 
 @pytest.mark.parametrize(

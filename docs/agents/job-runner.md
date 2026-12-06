@@ -238,7 +238,7 @@ uv run speaker-correction experiment release-quiet --session <id>   # when the s
 - The reservation stays until `release-quiet` for the same session. It survives the collection program exiting, crashing or being cancelled, and it never expires. So the collection program releases it however the session ends, and if it could not, release it by hand with the session's id, which the refused launch prints.
 - `release-quiet` is safe to repeat: with nothing held it says `no quiet reservation was held`. Another session's id is refused.
 
-The reservation lives in `.runs/quiet-reservation.json`, which Git ignores. It holds the MacBook checkout quiet only. The desktop's job runner and Sandcastle are paused over SSH, as ADR 0004 says: the runner with [`jobs pause`](#pausing-the-runner-for-a-collection-session), Sandcastle with [`collection-control.sh`](sandcastle.md#pausing-for-a-collection-session).
+The reservation lives in `.runs/quiet-reservation.json`, which Git ignores. It holds the MacBook checkout quiet only. The desktop's job runner and Sandcastle are paused over SSH, as ADR 0004 says: the runner with [`jobs pause`](#pausing-the-runner-for-a-collection-session), Sandcastle with [`collection-control.sh`](sandcastle.md#pausing-for-a-collection-session). The collection program takes both with one command, [`desktop pause`](sandcastle.md#pausing-the-whole-desktop), and releases them with `desktop resume`.
 
 ## How the result reaches Sandcastle
 

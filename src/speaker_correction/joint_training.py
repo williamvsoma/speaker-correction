@@ -50,6 +50,7 @@ Nothing here plays or records.
 import copy
 import dataclasses
 import math
+import os
 import statistics
 import time
 from collections.abc import Callable, Mapping
@@ -60,6 +61,7 @@ import numpy
 import scipy.fft
 import torch
 
+from speaker_correction.baseline_bundle import BaselineBundle, read_baseline_bundle
 from speaker_correction.cross_feed_constraint import (
     CROSS_FEED_TOLERANCE,
     check_cross_feed_tolerance,
@@ -388,6 +390,9 @@ class Corrector(torch.nn.Module):
             }
         )
         self.residual = residual
+        self.baseline_sha256: str | None = None
+        """The SHA-256 of the frozen baseline's npz the corrector started
+        from, when `initialize_corrector` was given a bundle."""
 
     @property
     def speaker_gains(self) -> tuple[float, ...]:
@@ -443,7 +448,7 @@ class Corrector(torch.nn.Module):
 
 
 def initialize_corrector(
-    linear_filters: LinearFilters,
+    linear_filters: "LinearFilters | BaselineBundle | str | os.PathLike",
     *,
     residual: Residual,
     speaker_gains: tuple[float, float] = (1.0, 1.0),
@@ -461,11 +466,28 @@ def initialize_corrector(
     from far below the music to well above full scale, the residual's
     correction of each speaker is exactly 0, so the corrector's drive is
     `apply_linear`'s, sample for sample. A candidate that cannot start at zero
-    is refused."""
+    is refused.
+
+    `linear_filters` may also be the frozen linear baseline (P-32): a
+    `BaselineBundle` from `baseline_bundle.read_baseline_bundle`, or the
+    folder holding its `linear-baseline.npz` and `baseline.json` (such as
+    `results/stage-3`), which is read and checked here. The bundle's filters
+    are held against its record (every path's tap count and checksum, the
+    sample rate, lookahead, lookback and alignment) before the start is made,
+    and the corrector's `baseline_sha256` names the npz it started from
+    (None for filters given directly)."""
+    baseline_sha256 = None
+    if isinstance(linear_filters, str | os.PathLike):
+        linear_filters = read_baseline_bundle(linear_filters)
+    if isinstance(linear_filters, BaselineBundle):
+        linear_filters.check()
+        baseline_sha256 = linear_filters.filters_sha256
+        linear_filters = linear_filters.filters
     residual = copy.deepcopy(residual)
     if isinstance(residual, Residual):
         residual.zero_correction_()
     corrector = Corrector(linear_filters, residual, speaker_gains, power_time_constant_s)
+    corrector.baseline_sha256 = baseline_sha256
     _prove_zero_correction(corrector)
     return corrector
 

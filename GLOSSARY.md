@@ -281,6 +281,10 @@ The list, kept in the repository, of every recorded take: its file name and chec
 
 The list of takes a collection session records, in order, each with the take ID, stimulus, level, mic position, day and portion that the [take manifest](#take-manifest) will hold for it. The agent runs it with `speaker-correction collect`, at one mic position at a time. See [unattended collection](03-architecture/measurement.md#moving-the-mics-p-25).
 
+## Wake step
+
+What plays in front of every take so that both speakers are out of standby when it starts: a short, quiet wake signal on both speakers, a wait, and the same signal on each speaker alone, which the UMIK-1 must hear above an awake threshold. The take's analysis span starts after it. See [moving the mics](03-architecture/measurement.md#moving-the-mics-p-25).
+
 ## Job runner
 
 A small program on the Linux desktop that serves the queue of training and simulation experiments on the GPU, one job at a time, outside the agents' sandboxes, and commits each result. See [ADR 0004](docs/adr/0004-recordings-and-training-runs.md).
@@ -292,6 +296,10 @@ What a collection session holds on the MacBook so that nothing trains while a ta
 ## Runner pause
 
 What a collection session holds on the desktop so that the [job runner](#job-runner) trains nothing while a take is recorded. Taking it stops the job running, which stays pending, and succeeds only once no experiment runs. Several sessions can hold it at once; each releases only its own hold, and it never expires. See [the job runner doc](docs/agents/job-runner.md#pausing-the-runner-for-a-collection-session).
+
+## Desktop pause
+
+What a collection session holds on the desktop as a whole: the [runner pause](#runner-pause) and Sandcastle's pause, taken by one command over SSH and released by one. It succeeds only once both are confirmed, and reports each worker as acquired (paused by this session), already paused or failed. The release undoes only what the session acquired. See [the Sandcastle doc](docs/agents/sandcastle.md#pausing-the-whole-desktop).
 
 ## Playback gain
 

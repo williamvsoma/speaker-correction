@@ -31,6 +31,21 @@ speaker-correction jobs resume --holder <id>
     quiet is not confirmed (the hold stays). resume releases only this holder's
     hold and is safe to repeat. A hold never expires.
 
+speaker-correction desktop pause --session <id> [--runner <checkout>] [--sandcastle <checkout>]
+        [--timeout <seconds>] [--wait <seconds>]
+speaker-correction desktop resume --session <id> [--state -] [--runner <checkout>]
+        [--sandcastle <checkout>]
+    Run on the desktop over SSH by the collection program (ADR 0004, Quiet):
+    pause the job runner and then Sandcastle for a collection session, or
+    release what the session holds on them (desktop.py). Each prints one JSON
+    object on standard output giving each worker's state: for pause acquired,
+    already_paused or failed with the reason; for resume resumed, left_paused,
+    not_held or failed. pause exits 0 once both are confirmed paused with no
+    work of either running, 3 when every pause stands but one is not confirmed
+    yet, 1 otherwise; resume exits 1 when a worker fails to resume. Nothing is
+    rolled back on a failure, a dropped connection leaves the pause held, and
+    resume is safe to repeat. --state - reads the pause reply on standard input.
+
 speaker-correction jobs list [--data-root <folder>]
     The job runner owning this checkout, if any, and every job declared by
     experiments/<name>/job.toml, in name order, with its state: pending,
@@ -51,16 +66,27 @@ speaker-correction stop clear --by William|agent --reason <why> [--data-root <fo
 
 speaker-correction collect <plan.toml> --position <position> [--resume]
         [--data-root <folder>] [--manifest <rig/takes.toml>]
+speaker-correction collect <plan.toml> --position <position> --resume
+        --mics-moved --out-of-room --reply <William's reply>
+        [--data-root <folder>] [--manifest <rig/takes.toml>]
 speaker-correction collect <plan.toml> --status
         [--data-root <folder>] [--manifest <rig/takes.toml>]
     Run a take plan's unfinished takes in order at the mic position the mics are
     at now, each through the pre-check, the level guard (D-29) and the one-take
-    path, and report each recorded take by its manifest ID (collection.py). It
-    ends when the plan is complete (exit 0), when the next take needs the mics
-    moved (exit 3), or at a take that failed: refused, guard refused, not saved,
-    a latched stop (exit 1, naming the take and the stage). A started plan runs
-    again only with --resume, from its first unfinished take. --status prints
-    every planned take's last status and plays nothing. The command cannot yet
+    path, each after its wake step (the wake signal on both speakers, the wait
+    and an awake check on each, from the wake.* keys in rig/measured.toml), and
+    report each recorded take by its manifest ID (collection.py). It ends when
+    the plan is complete (exit 0), when the next take needs the mics moved
+    (exit 3), or at a take that failed: refused, guard refused, wake settings
+    missing, a speaker asleep, not saved, a latched stop (exit 1, naming the
+    take and the stage). A started plan runs again only with --resume, from its
+    first unfinished take. At a mic move the device is stopped, the plan is
+    kept waiting for the move, and the report ends with the question the agent
+    asks William. While it waits, every run is refused before a session opens
+    until William's reply is given: the second form, at the awaited position,
+    with --mics-moved and --out-of-room only when he has said both. A latched
+    stop still needs `stop clear`. --status prints every planned take's last
+    status, and the move it waits for, and plays nothing. The command cannot yet
     get the UMIK-1 calibration and device latency the level guard needs, and no
     audio device adapter is built, so a run refuses before a session opens and
     plays nothing.
@@ -102,6 +128,19 @@ speaker-correction runtime-reference [--output-dir <folder>]
     full scale, one with an overshoot between the frames either side of a
     block boundary and a loud tone refused where a cut would overshoot, with
     Python's true peak and verdict per channel (P-35).
+    precheck/sustained/ holds candidate spans and rests with the Python
+    playback check's verdict, each speaker's four maxima and the playback
+    history after each, against fixture limits.
+
+speaker-correction runaway-evidence [--output-dir <folder>] [--policy <file>]
+    Run the output check's runaway metric (P-22, speaker_correction.runtime_runaway)
+    on generated signals through the Python corrector with a stand-in residual:
+    nominal correction, transients, quiet input and silence, and injected
+    sustained finite runaway, for a grid of ratios and durations. Writes
+    result.json into results/runtime-output-check/ of this checkout, or into
+    --output-dir, with each grid point's false firings and detection delays.
+    The policy file (results/runtime-output-check/policy.toml by default),
+    pending or approved, is judged too. Nothing plays.
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -131,6 +170,7 @@ speaker-correction bass-rolloff [--data-root <folder>] [--output-dir <folder>]
 """
 
 import argparse
+import json
 import signal
 import sys
 from pathlib import Path
@@ -147,12 +187,30 @@ from speaker_correction.collection import (
     MOVE,
     STOPPED,
     CollectionRefused,
+    MoveConfirmation,
     NoAudioDevice,
     NoLevelGuard,
     PlanError,
+    admit_run,
     collect,
     plan_status,
     read_plan,
+    waiting_move,
+)
+from speaker_correction.desktop import (
+    DEFAULT_RUNNER,
+    DEFAULT_SANDCASTLE,
+    RECORDS,
+    SANDCASTLE_WAIT_SECONDS,
+    Desktop,
+    DesktopRefused,
+    emit,
+    pause_desktop,
+    pause_exit,
+    read_state,
+    resume_desktop,
+    resume_exit,
+    summary,
 )
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
@@ -193,6 +251,7 @@ from speaker_correction.runtime_recent_power import write_recent_power_reference
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
+from speaker_correction.runtime_sustained import write_sustained_reference
 from speaker_correction.runtime_timing import write_timing_reference
 from speaker_correction.runtime_true_peak import write_true_peak_reference
 from speaker_correction.simulation import (
@@ -308,6 +367,46 @@ def main(argv: list[str] | None = None) -> int:
     )
     list_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
 
+    desktop = commands.add_parser(
+        "desktop", help="pause or resume the desktop's job runner and Sandcastle for a session"
+    )
+    desktop_commands = desktop.add_subparsers(dest="desktop_command", required=True)
+    desktop_pause = desktop_commands.add_parser(
+        "pause", help="pause the job runner and Sandcastle and confirm both"
+    )
+    desktop_resume = desktop_commands.add_parser(
+        "resume", help="release what this session holds on the job runner and Sandcastle"
+    )
+    for desktop_parser in (desktop_pause, desktop_resume):
+        desktop_parser.add_argument("--session", required=True, help="the collection session's id")
+        desktop_parser.add_argument(
+            "--runner", type=Path, default=DEFAULT_RUNNER, help=f"default {DEFAULT_RUNNER}"
+        )
+        desktop_parser.add_argument(
+            "--sandcastle",
+            type=Path,
+            default=DEFAULT_SANDCASTLE,
+            help=f"default {DEFAULT_SANDCASTLE}",
+        )
+    desktop_pause.add_argument(
+        "--timeout",
+        type=float,
+        default=CONFIRM_TIMEOUT_SECONDS,
+        help=f"seconds for the runner's job to end (default {CONFIRM_TIMEOUT_SECONDS:g})",
+    )
+    desktop_pause.add_argument(
+        "--wait",
+        type=float,
+        default=SANDCASTLE_WAIT_SECONDS,
+        help="seconds for Sandcastle to finish the work it has started "
+        f"(default {SANDCASTLE_WAIT_SECONDS:g})",
+    )
+    desktop_resume.add_argument(
+        "--state",
+        choices=["-"],
+        help="read the pause's reply on standard input; used where the desktop has no record",
+    )
+
     simulate_parser = commands.add_parser(
         "simulate",
         help="fit a linear corrector to a simulated room and print its held-out error",
@@ -330,6 +429,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     reference_parser.add_argument(
         "--output-dir", type=Path, help=f"default {FOLDER.parent}/ of this checkout"
+    )
+
+    runaway_parser = commands.add_parser(
+        "runaway-evidence",
+        help="run the runaway metric on generated signals and write its evidence (P-22)",
+    )
+    runaway_parser.add_argument(
+        "--output-dir", type=Path, help="default results/runtime-output-check/ of this checkout"
+    )
+    runaway_parser.add_argument(
+        "--policy", type=Path, help="default results/runtime-output-check/policy.toml"
     )
 
     export_parser = commands.add_parser(
@@ -415,6 +525,19 @@ def main(argv: list[str] | None = None) -> int:
         help="go on with a started plan from its first unfinished take",
     )
     collect_parser.add_argument(
+        "--mics-moved",
+        action="store_true",
+        help="William has replied that the mics are at --position (resuming after a move)",
+    )
+    collect_parser.add_argument(
+        "--out-of-room",
+        action="store_true",
+        help="William has replied that he is out of the room (resuming after a move)",
+    )
+    collect_parser.add_argument(
+        "--reply", help="William's reply, in his words, for the plan's status (after a move)"
+    )
+    collect_parser.add_argument(
         "--status", action="store_true", help="print each planned take's status; play nothing"
     )
     collect_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
@@ -448,6 +571,13 @@ def main(argv: list[str] | None = None) -> int:
         if not arguments.status and not arguments.position:
             collect_parser.error("a run needs --position, the mic position the mics are at now")
         return collect_command(arguments)
+
+    if arguments.command == "desktop":
+        for option in ("timeout", "wait"):
+            value = getattr(arguments, option, 0.0)
+            if not 0 <= value < float("inf"):
+                desktop_pause.error(f"--{option} must be 0 or more, not {value}")
+        return desktop_command(arguments)
 
     if arguments.command == "stop":
         if arguments.stop_command == "clear" and not (arguments.reason or "").strip():
@@ -489,8 +619,23 @@ def main(argv: list[str] | None = None) -> int:
             *write_output_check_reference(folder / "output-check" / "nonfinite"),
             *write_export_reference(folder / "export-linear"),
             *write_true_peak_reference(folder / "precheck" / "true-peak"),
+            *write_sustained_reference(folder / "precheck" / "sustained"),
         ]:
             print(f"written: {path}")
+        return 0
+
+    if arguments.command == "runaway-evidence":
+        from speaker_correction.runaway_evidence import RESULTS, write_runaway_evidence
+        from speaker_correction.runtime_runaway import POLICY
+
+        policy = arguments.policy or POLICY
+        if arguments.policy is not None and not policy.exists():
+            runaway_parser.error(f"no policy file {policy}")
+        try:
+            path = write_runaway_evidence(arguments.output_dir or RESULTS, policy)
+        except ValueError as problem:
+            runaway_parser.error(str(problem))
+        print(f"written: {path}")
         return 0
 
     if arguments.command == "simulate":
@@ -586,6 +731,43 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def desktop_command(arguments: argparse.Namespace) -> int:
+    """`desktop pause` and `desktop resume`, run on the desktop over SSH."""
+    # A dropped SSH connection hangs up on the command: it goes on to the end,
+    # so the pause it took is recorded, and nothing is undone.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        root = checkout_root(Path.cwd())
+    except JobFailed as error:
+        emit(f"speaker-correction: run it in the desktop checkout: {error}", sys.stderr)
+        return 1
+    desktop = Desktop(
+        runner=arguments.runner.expanduser().resolve(),
+        sandcastle=arguments.sandcastle.expanduser().resolve(),
+        records=root / RECORDS,
+        runner_timeout=getattr(arguments, "timeout", 0.0),
+        sandcastle_wait=getattr(arguments, "wait", 0.0),
+    )
+
+    def say(text: str) -> None:
+        emit(text, sys.stderr)
+
+    try:
+        if arguments.desktop_command == "pause":
+            reply = pause_desktop(arguments.session, desktop, say)
+            code = pause_exit(reply)
+        else:
+            state = read_state(sys.stdin.read()) if arguments.state == "-" else None
+            reply = resume_desktop(arguments.session, desktop, state, say)
+            code = resume_exit(reply)
+    except DesktopRefused as error:
+        emit(f"speaker-correction: {error}", sys.stderr)
+        return 1
+    emit(summary(reply), sys.stderr)
+    emit(json.dumps(reply))
+    return code
+
+
 def collect_command(arguments: argparse.Namespace) -> int:
     """The collect command: run a take plan, or print its status."""
     data_root = arguments.data_root or DATA_FOLDER
@@ -598,14 +780,40 @@ def collect_command(arguments: argparse.Namespace) -> int:
                 if status.stage:
                     line += f"  ({status.stage}): {status.message}"
                 print(line)
+            waiting = waiting_move(plan, data_folder=data_root)
+            if waiting is not None:
+                print(
+                    f"waiting for William to move the mics to {waiting.position} for "
+                    f"{waiting.take_id}; playback stopped at {waiting.since}"
+                )
             return 0
+        moved = None
+        if arguments.mics_moved or arguments.out_of_room or arguments.reply is not None:
+            moved = MoveConfirmation(
+                position=arguments.position,
+                mics_moved=arguments.mics_moved,
+                out_of_room=arguments.out_of_room,
+                reply=arguments.reply or "",
+            )
+        # A run the plan's state refuses (a mic move not yet confirmed, ...) opens nothing.
+        admit_run(
+            plan,
+            position=arguments.position,
+            resume=arguments.resume,
+            moved=moved,
+            manifest=manifest,
+            data_folder=data_root,
+        )
         guard = collection.command_guard()
+        wake = collection.command_wake()
         report = collect(
             plan,
             position=arguments.position,
             session=collection.open_session(),
             guard=guard,
+            wake=wake,
             resume=arguments.resume,
+            moved=moved,
             manifest=manifest,
             data_folder=data_root,
             progress=print,

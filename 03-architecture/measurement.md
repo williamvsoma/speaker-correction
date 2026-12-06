@@ -82,6 +82,8 @@ If no limiting shows up up to the ceiling, the limiter does not matter. If it do
 
 Both signals must pass the sustained limits (P-27). With the starting values, a burst at full scale may last about 0.1 s below 2.6 kHz. See [level limits](level-limits.md#tones-and-bursts).
 
+`tone_burst.generate_tone_burst` makes one step's burst. The level-check procedure gives the frequency, the burst length and the fixed level, and carries the playback history from step to step. The level is the tone's [RMS level](../GLOSSARY.md#rms-level) while it sounds, so a burst at −3.01 dBFS has its peaks at full scale. A 2 ms fade at each end, inside the burst's length, does not lower it. Only tones from 45 Hz up to below 2.6 kHz are made (P-28). The burst comes back only once the pre-check passes it, from the history given; otherwise it is refused with the limit it failed and by how much. Nothing is added before or after it: the rest between bursts is the caller's.
+
 Loud sound can harm hearing as well as speakers. No measurement plays louder than the ceiling. High-level measurements run with nobody in the room or with hearing protection. Use the UMIK-1's level reading to know how loud each run is (D-24).
 
 For context only, and not medical advice: a common occupational guideline allows 85 dBA for eight hours and halves the time for every 3 dB more. That is about 15 minutes at 100 dBA. dBA is sound level weighted to match the ear's lower sensitivity to bass.

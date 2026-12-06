@@ -102,7 +102,7 @@ def holders(checkout: Path) -> list[str]:
 def test_a_pause_stops_active_work_on_both_and_succeeds_only_once_both_are_quiet(
     checkout, running_job, sandcastle
 ):
-    sandcastle.ticket(1.0)
+    sandcastle.ticket_until_pause(1.0)
     sandcastle.start()
     wait_until(lambda: sandcastle.activity == "working", "a ticket is being worked")
 

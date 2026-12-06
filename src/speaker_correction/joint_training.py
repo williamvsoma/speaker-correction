@@ -142,11 +142,13 @@ class Residual(torch.nn.Module):
     `architecture` names the candidate and its settings, and `context` is how
     many past samples, besides the present one, its settings let a correction
     see (None for unbounded, as a recurrent network's state is). Both are
-    recorded by `candidate_profile.profile_candidate`.
+    recorded by `candidate_profile.profile_candidate`. `settings` is how
+    `build_residual` built it (None for one built otherwise).
     """
 
     architecture: str = "residual"
     context: int | None = None
+    settings: dict | None = None
 
     def zero_correction_(self) -> None:  # pragma: no cover - each candidate defines its own
         raise NotImplementedError
@@ -305,7 +307,11 @@ def build_residual(
     its layers for it; the polynomial's is 0). `model_options` (and any
     further keyword `options`) go to its constructor, such as the TCN's
     `channels` and `kernel`. It starts with a zero correction (P-05);
-    `initialize_corrector` makes sure of it."""
+    `initialize_corrector` makes sure of it.
+
+    The residual's `settings` keep how it was built (its `kind`,
+    `context_samples` and `options`, not the seed), so a freeze bundle can
+    build the same network again for its weights (`frozen_corrector`)."""
     if model not in RESIDUALS:
         raise ValueError(f"no residual candidate {model!r}; the candidates are {sorted(RESIDUALS)}")
     if model_options is None:
@@ -323,7 +329,13 @@ def build_residual(
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
         residual = RESIDUALS[model](**settings)
-    return residual.double()
+    residual = residual.double()
+    residual.settings = {
+        "kind": model,
+        "context_samples": context_samples,
+        "options": {**model_options, **options},
+    }
+    return residual
 
 
 # The corrector: linear filters, then the shared residual between the gains.

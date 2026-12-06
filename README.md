@@ -36,6 +36,7 @@ The correction is learned from recordings. We play audio, record it with a measu
 | [03-architecture/training.md](03-architecture/training.md) | Target, loss, boost cap, and how to get a gradient through the room |
 | [03-architecture/measurement.md](03-architecture/measurement.md) | Rig, mic positions, stimuli, and the repeatability floor |
 | [03-architecture/runtime.md](03-architecture/runtime.md) | Latency, compute, hardware and safety |
+| [03-architecture/freeze-bundle.md](03-architecture/freeze-bundle.md) | The [freeze bundle](GLOSSARY.md#freeze-bundle): the frozen corrector and its linear comparator as files with their checksums, and `load_frozen_corrector`, the one reference inference path for Stage 6 and Stage 7 |
 | [runtime/](runtime/) | The listening-time corrector's Rust workspace ([ADR 0002](docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md)): `core`, the arithmetic on samples, builds and tests anywhere with no audio device or macOS SDK. `install-rust.sh` installs the Rust that `rust-toolchain.toml` names |
 | [runtime/export-format.md](runtime/export-format.md) | The versioned format in which Python hands fitted filters to the Rust corrector, and how to write one (`uv run speaker-correction export-runtime`) |
 | [runtime/reference/linear/](runtime/reference/linear/README.md) | The Python system's output that the Rust linear filters are tested against, sample for sample, and how to regenerate it (`uv run speaker-correction runtime-reference`) |

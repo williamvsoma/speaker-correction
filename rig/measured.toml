@@ -4,7 +4,8 @@
 # repeatability floor, the cube and speaker distances, the sustained limits.
 # Each key lands with the issue that measures it; none is guessed ahead of it.
 # Code reads a key with speaker_correction.rig.read_measured, naming a key in a
-# table with dots (for example "levels.listening_spl_db").
+# table with dots (for example "levels.listening_spl_db"). Every key's name, unit
+# and committing issue is in the key table of rig/README.md.
 #
 # The sustained limits (Q-24) go in one table of all four, in dBFS; until it is
 # here the pre-check uses the agreed starting values (P-28):
@@ -27,6 +28,14 @@
 # until it is here speaker_correction.recorded_takes.load_recorded_takes refuses:
 #   [alignment]
 #   mode = ...
+
+# The wake step before each take (#149, #185) goes in one table of four, from
+# commissioning (rig/policy-wake.md); until it is here unattended collection holds:
+#   [wake]
+#   stimulus = "log-sweep start_hz=... stop_hz=... duration_s=... fade_s=..."
+#   level_dbfs_rms = ...
+#   wait_s = ...
+#   awake_threshold_db_spl = ...
 
 # The UMIK-1's 90° calibration file from miniDSP, as downloaded (P-16). The serial
 # and angle keys land with the sitting that reads the serial off the mic (#42).

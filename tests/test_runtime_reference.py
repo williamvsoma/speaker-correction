@@ -81,6 +81,7 @@ def test_the_command_writes_the_reference(tmp_path, capsys):
         "bypass",
         "export-linear",
         "linear",
+        "output-check",
         "recent-power",
         "speaker-gain",
         "streaming",

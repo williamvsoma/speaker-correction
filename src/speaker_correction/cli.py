@@ -58,18 +58,20 @@ speaker-correction collect <plan.toml> --status
         [--data-root <folder>] [--manifest <rig/takes.toml>]
     Run a take plan's unfinished takes in order at the mic position the mics are
     at now, each through the pre-check, the level guard (D-29) and the one-take
-    path, and report each recorded take by its manifest ID (collection.py). It
-    ends when the plan is complete (exit 0), when the next take needs the mics
-    moved (exit 3), or at a take that failed: refused, guard refused, not saved,
-    a latched stop (exit 1, naming the take and the stage). A started plan runs
-    again only with --resume, from its first unfinished take. At a mic move the
-    device is stopped, the plan is kept waiting for the move, and the report
-    ends with the question the agent asks William. While it waits, every run
-    is refused before a session opens until William's reply is given: the
-    second form, at the awaited position, with --mics-moved and --out-of-room
-    only when he has said both. A latched stop still needs `stop clear`.
-    --status prints every planned take's last status, and the move it waits
-    for, and plays nothing. The command cannot yet
+    path, each after its wake step (the wake signal on both speakers, the wait
+    and an awake check on each, from the wake.* keys in rig/measured.toml), and
+    report each recorded take by its manifest ID (collection.py). It ends when
+    the plan is complete (exit 0), when the next take needs the mics moved
+    (exit 3), or at a take that failed: refused, guard refused, wake settings
+    missing, a speaker asleep, not saved, a latched stop (exit 1, naming the
+    take and the stage). A started plan runs again only with --resume, from its
+    first unfinished take. At a mic move the device is stopped, the plan is
+    kept waiting for the move, and the report ends with the question the agent
+    asks William. While it waits, every run is refused before a session opens
+    until William's reply is given: the second form, at the awaited position,
+    with --mics-moved and --out-of-room only when he has said both. A latched
+    stop still needs `stop clear`. --status prints every planned take's last
+    status, and the move it waits for, and plays nothing. The command cannot yet
     get the UMIK-1 calibration and device latency the level guard needs, and no
     audio device adapter is built, so a run refuses before a session opens and
     plays nothing.
@@ -101,6 +103,10 @@ speaker-correction runtime-reference [--output-dir <folder>]
     recent-power/ holds an input whose channels differ, each speaker's power
     history as the Python corrector passes it to the residual, and the output
     with a stand-in residual that uses it.
+    output-check/nonfinite/ holds an input, a stand-in residual that turns
+    NaN, +inf or -inf on either speaker, the uncorrected and the normal
+    output, and the checked stream of each fault (P-22): each faulted block
+    uncorrected, the corrector rerun from its reset state after it.
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
 
@@ -192,6 +198,7 @@ from speaker_correction.runtime_export import (
     read_runtime_export,
 )
 from speaker_correction.runtime_export_reference import write_export_reference
+from speaker_correction.runtime_output_check import write_output_check_reference
 from speaker_correction.runtime_recent_power import write_recent_power_reference
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
@@ -501,6 +508,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_speaker_gain_reference(folder / "speaker-gain"),
             *write_bypass_reference(folder / "bypass"),
             *write_recent_power_reference(folder / "recent-power"),
+            *write_output_check_reference(folder / "output-check" / "nonfinite"),
             *write_export_reference(folder / "export-linear"),
         ]:
             print(f"written: {path}")
@@ -636,11 +644,13 @@ def collect_command(arguments: argparse.Namespace) -> int:
             data_folder=data_root,
         )
         guard = collection.command_guard()
+        wake = collection.command_wake()
         report = collect(
             plan,
             position=arguments.position,
             session=collection.open_session(),
             guard=guard,
+            wake=wake,
             resume=arguments.resume,
             moved=moved,
             manifest=manifest,

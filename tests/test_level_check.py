@@ -52,7 +52,11 @@ def folders(tmp_path):
     return data, manifest
 
 
-def check(folders, take_ids, *, ceiling=HIGH_CEILING, criterion=CRITERION_DB):
+STEP_DB = 3.0
+"""The planned input change of the next step, as the generated series step."""
+
+
+def check(folders, take_ids, *, ceiling=HIGH_CEILING, criterion=CRITERION_DB, step=STEP_DB):
     data, manifest = folders
     steps = measure_level_steps(
         [calibrated(folders, t) for t in take_ids],
@@ -60,7 +64,9 @@ def check(folders, take_ids, *, ceiling=HIGH_CEILING, criterion=CRITERION_DB):
         manifest=manifest,
         data_folder=data,
     )
-    return steps, check_level_steps(steps, ceiling_spl_db=ceiling, shortfall_db=criterion)
+    return steps, check_level_steps(
+        steps, ceiling_spl_db=ceiling, shortfall_db=criterion, step_db=step
+    )
 
 
 def peaks(steps):
@@ -119,6 +125,45 @@ def test_a_step_above_the_ceiling_never_extends_the_clean_range(folders):
     assert series.outcome == CLEAN_THROUGH_CEILING
     assert "above the ceiling" in series.steps[-1].reason
     assert report.clean_peak_spl_db == peaks(steps)[ids[2]]
+
+
+def test_a_step_above_the_ceiling_before_the_clean_steps_reach_it_is_inconclusive(folders):
+    ids = [
+        burst_take(folders, "b1", 1, -30.0),
+        burst_take(folders, "b2", 2, -27.0),
+        burst_take(folders, "b3", 3, -15.0),
+    ]
+    steps, _ = check(folders, ids)
+    step2, step3 = peaks(steps)["b2"], peaks(steps)["b3"]
+    ceiling = (step2 + 4.0 + step3) / 2
+    assert step2 + 4.0 < ceiling < step3
+
+    _, report = check(folders, ids, ceiling=ceiling)
+
+    [series] = report.series
+    assert [s.verdict for s in series.steps] == [BASELINE, CLEAN, OVER_CEILING]
+    assert series.outcome == INCONCLUSIVE
+    assert series.stop
+    assert report.outcome == INCONCLUSIVE
+    assert not report.complete
+    assert report.measured == {"levels.clean_peak_spl_db": None}
+
+
+def test_a_baseline_whose_next_step_would_pass_the_ceiling_does_not_go_on(folders):
+    ids = burst_series(folders)[:1]
+    steps, _ = check(folders, ids)
+    peak = peaks(steps)[ids[0]]
+
+    _, near = check(folders, ids, ceiling=peak + 0.5, step=3.0)
+    _, far = check(folders, ids, ceiling=HIGH_CEILING, step=3.0)
+
+    assert near.series[0].outcome != BELOW_CEILING
+    assert near.series[0].outcome == INCONCLUSIVE
+    assert near.series[0].stop
+    assert near.series[0].next_peak_spl_db == pytest.approx(peak + 3.0)
+    assert not near.complete
+    assert far.series[0].outcome == BELOW_CEILING
+    assert far.series[0].next_peak_spl_db == pytest.approx(peak + 3.0)
 
 
 def test_a_first_step_above_the_ceiling_is_inconclusive(folders):
@@ -258,10 +303,20 @@ def test_the_check_is_limiting_if_any_series_is_and_its_clean_peak_the_lowest(fo
 
 
 @pytest.mark.parametrize(
-    ("ceiling", "criterion"),
-    [(math.nan, 0.5), (math.inf, 0.5), (90.0, 0.0), (90.0, -1.0), (90.0, math.nan)],
+    ("ceiling", "criterion", "step"),
+    [
+        (math.nan, 0.5, 3.0),
+        (math.inf, 0.5, 3.0),
+        (90.0, 0.0, 3.0),
+        (90.0, -1.0, 3.0),
+        (90.0, math.nan, 3.0),
+        (90.0, 0.5, 0.0),
+        (90.0, 0.5, -3.0),
+        (90.0, 0.5, math.inf),
+        (90.0, 0.5, math.nan),
+    ],
 )
-def test_a_bad_ceiling_or_criterion_is_refused(folders, ceiling, criterion):
+def test_a_bad_ceiling_criterion_or_step_is_refused(folders, ceiling, criterion, step):
     ids = burst_series(folders)[:1]
     with pytest.raises(ValueError):
-        check(folders, ids, ceiling=ceiling, criterion=criterion)
+        check(folders, ids, ceiling=ceiling, criterion=criterion, step=step)

@@ -6,7 +6,7 @@ Rokit's limiter or at the chosen ceiling, whichever comes first (D-22). Every
 measurement stays at or below the ceiling (D-24). The loudest clean peak reached sets
 the headroom for the boost cap (P-40). `level_steps.measure_level_steps` reads each
 step's input change and output change; `check_level_steps(steps, ceiling_spl_db=,
-shortfall_db=)` scores them and says what a planned check does next. It can be run
+shortfall_db=, step_db=)` scores them and says what a planned check does next. It can be run
 after each step on the steps played so far: an ordered prefix of each series.
 
 Each series is walked in playback order and scored against the one-for-one change:
@@ -33,19 +33,25 @@ series' clean peak is the peak SPL of its last `clean` step before the failure (
 when no step was verified clean): a step above the ceiling, or with unusable
 evidence, never extends it.
 
+The series' next peak (`next_peak_spl_db`) is projected from its last counted step,
+the baseline included: its peak plus `step_db`, the planned input change of the next
+step, or plus its own input change when that is larger (a compared step). It is None
+only when no step counts.
+
 The series' outcome:
 
 - `limiting`: the first failure is a shortfall at or below the ceiling. Lower the
   ceiling to at most the clean peak.
-- `clean_through_ceiling`: no shortfall, and the verified steps reach the ceiling:
-  the next step, as large as the last one, would pass it (or a measured step
-  already did).
-  The limiter does not matter up to the ceiling.
-- `below_ceiling`: every step so far is verified (or the baseline) and the next
-  step would still be at or below the ceiling. The check may go on.
-- `inconclusive`: the first failure is a step with no evidence, or a step above the
-  ceiling before the verified steps reached it. Nothing past the last clean step is
-  known.
+- `clean_through_ceiling`: no shortfall, the last counted step is `clean`, and its
+  projected next peak is above the ceiling: the verified steps reach it, whatever
+  any later step shows. The limiter does not matter up to the ceiling.
+- `below_ceiling`: every step so far is verified (or the baseline) and the
+  projected next peak is at or below the ceiling. The check may go on.
+- `inconclusive`: anything else. The first failure is a step with no evidence, or a
+  step above the ceiling before the verified steps reached it (the last clean
+  step's projected next peak is at or below the ceiling); or the baseline alone
+  counts and its projected next peak is above the ceiling, so no step can be
+  compared without passing it. Nothing past the last clean step is known.
 
 Every outcome but `below_ceiling` stops the series. The whole check's outcome is
 `limiting` if any series is, else `inconclusive` if any series is (or a take is
@@ -86,7 +92,11 @@ UNITS = {
     "shortfall_db": "dB (input change less output change)",
     "peak_spl_db": "dB SPL peak",
     "clean_peak_spl_db": "dB SPL peak",
-    "next_peak_spl_db": "dB SPL peak (the last clean peak plus the last input change)",
+    "next_peak_spl_db": (
+        "dB SPL peak (the last counted step's peak plus the planned step or its own "
+        "input change, whichever is larger)"
+    ),
+    "step_db": "dB (the planned input change of the next step)",
     "input_change_db": "dB",
     "output_change_db": "dB",
 }
@@ -212,6 +222,7 @@ class LevelCheck:
 
     ceiling_spl_db: float
     shortfall_db: float
+    step_db: float
     series: tuple[SeriesCheck, ...]
     outside_any_series: tuple[str, ...]
 
@@ -268,7 +279,8 @@ class LevelCheck:
     def describe(self) -> str:
         lines = [
             f"level check against a ceiling of {self.ceiling_spl_db:g} dB SPL peak, "
-            f"shortfall above {self.shortfall_db:g} dB: {self.outcome}"
+            f"shortfall above {self.shortfall_db:g} dB, next step {self.step_db:g} dB: "
+            f"{self.outcome}"
         ]
         lines += [s.describe() for s in self.series]
         lines += [f"take {t}: outside any series" for t in self.outside_any_series]
@@ -285,6 +297,7 @@ class LevelCheck:
             "units": dict(UNITS),
             "ceiling_spl_db": self.ceiling_spl_db,
             "shortfall_db": self.shortfall_db,
+            "step_db": self.step_db,
             "outcome": self.outcome,
             "complete": self.complete,
             "clean_peak_spl_db": self.clean_peak_spl_db,
@@ -295,24 +308,31 @@ class LevelCheck:
 
 
 def check_level_steps(
-    steps: LevelSteps, *, ceiling_spl_db: float, shortfall_db: float
+    steps: LevelSteps, *, ceiling_spl_db: float, shortfall_db: float, step_db: float
 ) -> LevelCheck:
     """The level check's verdict on the steps measured so far (module docstring).
 
     `ceiling_spl_db` is the planned peak SPL ceiling at the mic; `shortfall_db` the
     detectable shortfall, the most a step's output change may fall short of its input
-    change (or exceed it) and still count as one-for-one. ValueError for a ceiling
-    that is not finite or a criterion that is not a positive finite number of dB."""
+    change (or exceed it) and still count as one-for-one; `step_db` the planned input
+    change of the next step, which the projected next peak adds. ValueError for a
+    ceiling that is not finite, or a criterion or step that is not a positive finite
+    number of dB."""
     if not math.isfinite(ceiling_spl_db):
         raise ValueError(f"the ceiling is a finite dB SPL peak, not {ceiling_spl_db!r}")
     if not (math.isfinite(shortfall_db) and shortfall_db > 0):
         raise ValueError(
             f"the shortfall criterion is a positive number of dB, not {shortfall_db!r}"
         )
+    if not (math.isfinite(step_db) and step_db > 0):
+        raise ValueError(f"the planned step is a positive number of dB, not {step_db!r}")
     return LevelCheck(
         ceiling_spl_db=float(ceiling_spl_db),
         shortfall_db=float(shortfall_db),
-        series=tuple(_check_series(s, ceiling_spl_db, shortfall_db) for s in steps.series),
+        step_db=float(step_db),
+        series=tuple(
+            _check_series(s, ceiling_spl_db, shortfall_db, step_db) for s in steps.series
+        ),
         outside_any_series=tuple(s.take_id for s in steps.steps if s.series is None),
     )
 
@@ -326,7 +346,9 @@ def write_level_check(report: LevelCheck, folder: Path = RESULT_FOLDER) -> Path:
     return path
 
 
-def _check_series(series: LevelStepSeries, ceiling: float, criterion: float) -> SeriesCheck:
+def _check_series(
+    series: LevelStepSeries, ceiling: float, criterion: float, step_db: float
+) -> SeriesCheck:
     checked: list[StepCheck] = []
     failed = False
     previous: LevelStep | None = None
@@ -342,15 +364,18 @@ def _check_series(series: LevelStepSeries, ceiling: float, criterion: float) -> 
             failed = True
 
     failure = next((s for s in checked if s.verdict not in (BASELINE, CLEAN)), None)
-    clean = [s for s in checked if s.verdict == CLEAN]
-    last = clean[-1] if clean else None
+    counted = [s for s in checked if s.verdict in (BASELINE, CLEAN)]
+    last = counted[-1] if counted else None
     next_peak = None
     if last is not None:
-        assert last.peak_spl_db is not None and last.input_change_db is not None
-        next_peak = last.peak_spl_db + last.input_change_db
-    reached = last is not None and (
-        (next_peak is not None and next_peak > ceiling)
-        or (failure is not None and failure.verdict == OVER_CEILING)
+        assert last.peak_spl_db is not None
+        rise = max(step_db, last.input_change_db or 0.0) if last.verdict == CLEAN else step_db
+        next_peak = last.peak_spl_db + rise
+    reached = (
+        last is not None
+        and last.verdict == CLEAN
+        and next_peak is not None
+        and next_peak > ceiling
     )
 
     if failure is not None and failure.verdict == SHORT:
@@ -360,12 +385,26 @@ def _check_series(series: LevelStepSeries, ceiling: float, criterion: float) -> 
         assert last is not None
         outcome = CLEAN_THROUGH_CEILING
         reason = f"clean through the ceiling of {ceiling:g} dB SPL up to step {last.step}"
-    elif failure is None:
+    elif failure is None and next_peak is not None and next_peak <= ceiling:
+        assert last is not None
         outcome = BELOW_CEILING
+        reason = f"still below the ceiling: the next step would peak near {next_peak:.2f} dB SPL"
+        if last.verdict == BASELINE:
+            reason += " (no step compared yet)"
+    elif failure is None and next_peak is not None:
+        outcome = INCONCLUSIVE
         reason = (
-            f"still below the ceiling: the next step would peak near {next_peak:.2f} dB SPL"
-            if next_peak is not None
-            else "still below the ceiling: no step compared yet"
+            f"inconclusive: the next step would peak near {next_peak:.2f} dB SPL, above the "
+            f"ceiling of {ceiling:g} dB SPL, before any step was verified clean"
+        )
+    elif failure is None:
+        outcome = INCONCLUSIVE
+        reason = "inconclusive: no step in the series"
+    elif failure.verdict == OVER_CEILING and last is not None and last.verdict == CLEAN:
+        outcome = INCONCLUSIVE
+        reason = (
+            f"inconclusive at step {failure.step} ({failure.take_id}): {failure.reason}, "
+            f"before the clean steps reached the ceiling (verified up to step {last.step})"
         )
     else:
         outcome = INCONCLUSIVE

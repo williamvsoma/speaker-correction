@@ -51,6 +51,9 @@ speaker-correction stop clear --by William|agent --reason <why> [--data-root <fo
 
 speaker-correction collect <plan.toml> --position <position> [--resume]
         [--data-root <folder>] [--manifest <rig/takes.toml>]
+speaker-correction collect <plan.toml> --position <position> --resume
+        --mics-moved --out-of-room --reply <William's reply>
+        [--data-root <folder>] [--manifest <rig/takes.toml>]
 speaker-correction collect <plan.toml> --status
         [--data-root <folder>] [--manifest <rig/takes.toml>]
     Run a take plan's unfinished takes in order at the mic position the mics are
@@ -61,9 +64,14 @@ speaker-correction collect <plan.toml> --status
     the plan is complete (exit 0), when the next take needs the mics moved
     (exit 3), or at a take that failed: refused, guard refused, wake settings
     missing, a speaker asleep, not saved, a latched stop (exit 1, naming the
-    take and the stage). A started plan runs
-    again only with --resume, from its first unfinished take. --status prints
-    every planned take's last status and plays nothing. The command cannot yet
+    take and the stage). A started plan runs again only with --resume, from its
+    first unfinished take. At a mic move the device is stopped, the plan is
+    kept waiting for the move, and the report ends with the question the agent
+    asks William. While it waits, every run is refused before a session opens
+    until William's reply is given: the second form, at the awaited position,
+    with --mics-moved and --out-of-room only when he has said both. A latched
+    stop still needs `stop clear`. --status prints every planned take's last
+    status, and the move it waits for, and plays nothing. The command cannot yet
     get the UMIK-1 calibration and device latency the level guard needs, and no
     audio device adapter is built, so a run refuses before a session opens and
     plays nothing.
@@ -146,12 +154,15 @@ from speaker_correction.collection import (
     MOVE,
     STOPPED,
     CollectionRefused,
+    MoveConfirmation,
     NoAudioDevice,
     NoLevelGuard,
     PlanError,
+    admit_run,
     collect,
     plan_status,
     read_plan,
+    waiting_move,
 )
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
@@ -413,6 +424,19 @@ def main(argv: list[str] | None = None) -> int:
         help="go on with a started plan from its first unfinished take",
     )
     collect_parser.add_argument(
+        "--mics-moved",
+        action="store_true",
+        help="William has replied that the mics are at --position (resuming after a move)",
+    )
+    collect_parser.add_argument(
+        "--out-of-room",
+        action="store_true",
+        help="William has replied that he is out of the room (resuming after a move)",
+    )
+    collect_parser.add_argument(
+        "--reply", help="William's reply, in his words, for the plan's status (after a move)"
+    )
+    collect_parser.add_argument(
         "--status", action="store_true", help="print each planned take's status; play nothing"
     )
     collect_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
@@ -595,7 +619,30 @@ def collect_command(arguments: argparse.Namespace) -> int:
                 if status.stage:
                     line += f"  ({status.stage}): {status.message}"
                 print(line)
+            waiting = waiting_move(plan, data_folder=data_root)
+            if waiting is not None:
+                print(
+                    f"waiting for William to move the mics to {waiting.position} for "
+                    f"{waiting.take_id}; playback stopped at {waiting.since}"
+                )
             return 0
+        moved = None
+        if arguments.mics_moved or arguments.out_of_room or arguments.reply is not None:
+            moved = MoveConfirmation(
+                position=arguments.position,
+                mics_moved=arguments.mics_moved,
+                out_of_room=arguments.out_of_room,
+                reply=arguments.reply or "",
+            )
+        # A run the plan's state refuses (a mic move not yet confirmed, ...) opens nothing.
+        admit_run(
+            plan,
+            position=arguments.position,
+            resume=arguments.resume,
+            moved=moved,
+            manifest=manifest,
+            data_folder=data_root,
+        )
         guard = collection.command_guard()
         wake = collection.command_wake()
         report = collect(
@@ -605,6 +652,7 @@ def collect_command(arguments: argparse.Namespace) -> int:
             guard=guard,
             wake=wake,
             resume=arguments.resume,
+            moved=moved,
             manifest=manifest,
             data_folder=data_root,
             progress=print,

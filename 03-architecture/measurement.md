@@ -84,6 +84,16 @@ Both signals must pass the sustained limits (P-27). With the starting values, a 
 
 `tone_burst.generate_tone_burst` makes one step's burst. The level-check procedure gives the frequency, the burst length and the fixed level, and carries the playback history from step to step. The level is the tone's [RMS level](../GLOSSARY.md#rms-level) while it sounds, so a burst at −3.01 dBFS has its peaks at full scale. A 2 ms fade at each end, inside the burst's length, does not lower it. Only tones from 45 Hz up to below 2.6 kHz are made (P-28). The burst comes back only once the pre-check passes it, from the history given; otherwise it is refused with the limit it failed and by how much. Nothing is added before or after it: the rest between bursts is the caller's.
 
+A take plays a step through `burst_stimulus.burst_train_stimulus`. The approved take plan supplies everything: the burst's frequency, length and fixed level, how many bursts, the rest between them, and the level-check series and the step's number in it. Nothing in the program picks or raises a level. Each burst is checked at its place in the train, from the history that the bursts and rests before it leave. The whole drive, padded and on the 24-bit grid, is then checked again. Power builds up over a train the way the averages carry it, so a train can be refused even though one of its bursts would pass alone. The refusal names the first burst refused. The stimulus gives the take:
+
+- a reference that makes the same drive again;
+- the fixed drive, every burst the same samples;
+- each burst's analysis window, the burst less its fades, where the mic's level is read;
+- each speaker's digital RMS over the windows;
+- the series and the step.
+
+`burst_stimulus.record_burst_train_take` records it. The manifest keeps the reference. The drive's playback table keeps each burst's and each window's frames on the playback clock. Its level table keeps the series, the step, the burst's settings and the windows' levels. Take plans for `collect` do not name burst trains yet.
+
 Loud sound can harm hearing as well as speakers. No measurement plays louder than the ceiling. High-level measurements run with nobody in the room or with hearing protection. Use the UMIK-1's level reading to know how loud each run is (D-24).
 
 For context only, and not medical advice: a common occupational guideline allows 85 dBA for eight hours and halves the time for every 3 dB more. That is about 15 minutes at 100 dBA. dBA is sound level weighted to match the ear's lower sensitivity to bass.

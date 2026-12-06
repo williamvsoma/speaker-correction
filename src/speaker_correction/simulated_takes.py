@@ -126,17 +126,28 @@ class SimulatedTake(Take):
     `x` is the source sent to the two speakers, (2, frames), left then right;
     `y` the simulated mic samples at `position`, (frames,). `passage` is how the
     channels relate (`PASSAGES`); a sweep's passage names the speaker it plays
-    through.
+    through. `speaker_distortion` is the truth the simulator made `y` with: each
+    speaker's known distortion (left, right), None for a linear speaker. It is
+    what `simulated_scoring` scores a corrector's drives with. A take built
+    without it (None) has no known truth and cannot be scored that way.
     """
 
     passage: str
     x: numpy.ndarray
     y: numpy.ndarray
     sample_rate: int
+    speaker_distortion: tuple[SpeakerDistortion | None, ...] | None = None
 
     @property
     def frames(self) -> int:
         return self.x.shape[1]
+
+    @property
+    def purely_linear(self) -> bool:
+        """True when both simulated speakers were linear (P-37)."""
+        return self.speaker_distortion is not None and all(
+            distortion is None for distortion in self.speaker_distortion
+        )
 
 
 def music_like(rng: numpy.random.Generator, frames: int, sample_rate: int) -> numpy.ndarray:
@@ -234,6 +245,7 @@ def generate_simulated_takes(
     kind: str = "music",
     stimulus: Stimulus = music_like,
     day: str | None = None,
+    purely_linear: bool = False,
 ) -> list[SimulatedTake]:
     """Generate a small version of the recording plan through a simulated volume.
 
@@ -250,6 +262,12 @@ def generate_simulated_takes(
     (rng, frames, sample_rate) it returns one channel at unit RMS, and every
     music passage draws its mid (and, for ordinary stereo, its side) from it. It
     defaults to `music_like`. The same `seed` gives the same takes.
+
+    `purely_linear=True` is the control of P-37: the same takes (sources, rooms,
+    positions, levels, IDs) with both speakers' nonlinear terms switched off,
+    whatever `speaker_distortion` says. Each take's `y` is then the linear part
+    of the distorted take's, and its `speaker_distortion` is (None, None), so
+    scoring on the simulator adds no distortion either.
 
     Takes come position by position in the order of `positions.every`: music
     (long or short), then sweeps, each by passage and level.
@@ -279,6 +297,13 @@ def generate_simulated_takes(
         if not math.isfinite(rms) or rms <= 0:
             raise ValueError(f"level {name!r} has RMS {rms}, not a positive finite number")
 
+    if speaker_distortion is None or purely_linear:
+        truth: tuple[SpeakerDistortion | None, ...] = (None, None)
+    elif isinstance(speaker_distortion, SpeakerDistortion) or len(speaker_distortion) != 2:
+        raise ValueError("give two distortions (or None), one per speaker")
+    else:
+        truth = tuple(speaker_distortion)
+
     rng = numpy.random.default_rng(seed)
     takes = []
 
@@ -288,7 +313,7 @@ def generate_simulated_takes(
             raise ValueError(
                 f"level {level!r} (RMS {levels[level]}) takes {excerpt} to full scale"
             )
-        y = simulate_room(x, rooms[position], speaker_distortion)
+        y = simulate_room(x, rooms[position], truth)
         takes.append(
             SimulatedTake(
                 take_id=f"{position}-{size}-{take_kind}-{passage}-{level}",
@@ -302,6 +327,7 @@ def generate_simulated_takes(
                 x=x,
                 y=numpy.asarray(y),
                 sample_rate=sample_rate,
+                speaker_distortion=truth,
             )
         )
 

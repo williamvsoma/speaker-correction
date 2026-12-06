@@ -32,12 +32,62 @@ speaker-correction simulate [--effort-lambda <λ>]
     Fit a linear corrector to a simulated room and print its held-out error.
     --effort-lambda charges the fit for the drive it sends to the simulated
     speaker (the effort penalty, P-01); the default 0 charges nothing.
+
+speaker-correction neighbour-check <take-id> --criteria <file> [--role <role>]
+        [--output-dir <folder>] [--data-root <folder>] [--manifest <file>]
+    The P-17 check on one long take named by its manifest ID: predict each
+    interior marker from its two neighbours, judge the sweep spacing against
+    the acceptance criteria (a TOML file: name, [[band]] low_hz, high_hz,
+    max_discrepancy_db) and write results/neighbour-check/<take-id>.json of
+    this checkout, or into --output-dir. It prints whether a five-minute take is
+    requested (a measured failure at a longer spacing) or the interval that
+    passed. Every long take is checked with it.
+
+speaker-correction runtime-reference [--output-dir <folder>]
+    Write the reference files the Rust corrector is tested against (ADR 0002)
+    into runtime/reference/ of this checkout, or into --output-dir. linear/
+    holds one folder per fixture (left_to_left, right_to_right, left_to_right,
+    right_to_left, combined), each with a fixed generated stereo input, its
+    four-path filter, the Python system's output and their metadata. timing/
+    holds one folder per timing case (zero_lookahead, left_delayed,
+    right_delayed): the same files, with the lookahead and the time alignment
+    applied. streaming/ holds one input with its four unequal paths and
+    the whole-file output of it and its tail, for the core fed in blocks.
+    speaker-gain/ holds the same input and paths, and the output of the
+    corrector with unequal speaker gains around a stand-in residual.
+    bypass/ holds one volume-adjusted input with its corrected and
+    uncorrected output, and a stream switched off and on again.
+    recent-power/ holds an input whose channels differ, each speaker's power
+    history as the Python corrector passes it to the residual, and the output
+    with a stand-in residual that uses it.
+    export-linear/ holds a generated linear fit in the runtime export format
+    (export/), a held-out input and the Python system's output of it.
+
+speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
+        [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
+    Fit the four linear paths to two generated rooms and export them for the
+    Rust corrector in the format of runtime/export-format.md: export.json and
+    one float64 file per path, into .runs/runtime-export/ of this checkout
+    (not tracked) or into --output-dir. It reads the export back and checks
+    that the filters and their apply_linear output are identical.
+
+speaker-correction speaker-timing --left <take> --right <take> [--role <role>]
+        [--data-root <folder>] [--output-dir <folder>]
+    Read the two reference sweeps at the reference position, the left
+    speaker's and the right's, through the take manifest: each speaker's first
+    arrival on the playback clock and the delay that aligns them (D-05). Write
+    results/real-speaker-timing/result.json of this checkout, or into
+    --output-dir, and print the [speaker_timing] table for rig/measured.toml.
+    --role names the mic input on the playback clock to read (default
+    measurement: the XLR mic; timing for the mic beside the UMIK-1).
 """
 
 import argparse
 import signal
 import sys
 from pathlib import Path
+
+import numpy
 
 from speaker_correction.devices import DEVICES, DeviceUnavailable
 from speaker_correction.experiment import ExperimentFailed, run_experiment
@@ -46,20 +96,44 @@ from speaker_correction.queue import INVALID, REFUSED, declared_jobs, required_t
 from speaker_correction.quiet import QuietRefused, QuietReserved, release, reserve
 from speaker_correction.readiness import resolve_data_root
 from speaker_correction.runner import RunnerBusy, runner_status
+from speaker_correction.runtime_bypass import write_bypass_reference
+from speaker_correction.runtime_export import (
+    GENERATED_LOOKAHEAD_MS,
+    GENERATED_LOOKBACK_MS,
+    GENERATED_ROOM_LENGTH_S,
+    GENERATED_SECONDS,
+    MANIFEST,
+    export_linear,
+    fit_generated,
+    read_runtime_export,
+)
+from speaker_correction.runtime_export_reference import write_export_reference
+from speaker_correction.runtime_recent_power import write_recent_power_reference
+from speaker_correction.runtime_reference import FOLDER, write_reference
+from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
+from speaker_correction.runtime_streaming import write_streaming_reference
+from speaker_correction.runtime_timing import write_timing_reference
 from speaker_correction.simulation import (
+    PATHS,
     SAMPLE_RATE,
+    apply_linear,
     fit_linear,
     generate_input,
     generate_room,
+    generate_stereo_input,
     held_out_error,
 )
+from speaker_correction.sweep_spacing import check_long_take_neighbours, read_spacing_criteria
 
+NEIGHBOUR_CHECK = Path("results") / "neighbour-check"
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
 DATA_ROOT_HELP = (
     "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
 )
 
+EXPORT_FOLDER = Path(".runs") / "runtime-export"
+"""Where `export-runtime` writes, relative to the top of the checkout."""
 
 SIMULATE_LOOKAHEAD = 2048
 SIMULATE_LOOKBACK = 2047
@@ -145,7 +219,107 @@ def main(argv: list[str] | None = None) -> int:
         help="weight of the effort penalty on drive; caps boost at 1 / (2 sqrt(λ)) (default 0)",
     )
 
+    reference_parser = commands.add_parser(
+        "runtime-reference",
+        help="write the reference files the Rust corrector is tested against",
+    )
+    reference_parser.add_argument(
+        "--output-dir", type=Path, help=f"default {FOLDER.parent}/ of this checkout"
+    )
+
+    export_parser = commands.add_parser(
+        "export-runtime",
+        help="export a generated linear fit for the Rust corrector (runtime/export-format.md)",
+    )
+    export_parser.add_argument(
+        "--output-dir", type=Path, help=f"default {EXPORT_FOLDER}/ of this checkout"
+    )
+    export_parser.add_argument("--seed", type=int, default=0, help="the rooms' and input's seed")
+    export_parser.add_argument(
+        "--seconds", type=float, default=GENERATED_SECONDS, help="length of the fitting input"
+    )
+    export_parser.add_argument("--lookahead-ms", type=float, default=GENERATED_LOOKAHEAD_MS)
+    export_parser.add_argument("--lookback-ms", type=float, default=GENERATED_LOOKBACK_MS)
+    export_parser.add_argument(
+        "--room-length-s",
+        type=float,
+        default=GENERATED_ROOM_LENGTH_S,
+        help="length of each generated room response",
+    )
+
+    timing_parser = commands.add_parser(
+        "speaker-timing",
+        help="read the two reference sweeps and the delay that aligns the speakers (D-05)",
+    )
+    timing_parser.add_argument("--left", required=True, help="the left speaker's sweep take")
+    timing_parser.add_argument("--right", required=True, help="the right speaker's sweep take")
+    timing_parser.add_argument(
+        "--role",
+        default="measurement",
+        help="the mic input on the playback clock to read (default measurement)",
+    )
+    timing_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    timing_parser.add_argument(
+        "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
+    )
+    timing_parser.add_argument(
+        "--output-dir", type=Path, help="default results/real-speaker-timing/ of this checkout"
+    )
+
+    neighbour_parser = commands.add_parser(
+        "neighbour-check",
+        help="check one long take's sweep spacing from its neighbour predictions (P-17)",
+    )
+    neighbour_parser.add_argument("take_id", help="the long take's ID in the take manifest")
+    neighbour_parser.add_argument(
+        "--criteria", type=Path, required=True, help="the acceptance criteria, a TOML file"
+    )
+    neighbour_parser.add_argument(
+        "--role", default="timing", help="the input the markers are read from (default timing)"
+    )
+    neighbour_parser.add_argument(
+        "--output-dir", type=Path, help=f"default {NEIGHBOUR_CHECK}/ of this checkout"
+    )
+    neighbour_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
+    neighbour_parser.add_argument(
+        "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
+    )
+
     arguments = parser.parse_args(argv)
+
+    if arguments.command == "speaker-timing":
+        return speaker_timing(arguments)
+
+    if arguments.command == "neighbour-check":
+        return neighbour_check(arguments)
+
+    if arguments.command == "export-runtime":
+        try:
+            fit = fit_generated(
+                seed=arguments.seed,
+                seconds=arguments.seconds,
+                lookahead_ms=arguments.lookahead_ms,
+                lookback_ms=arguments.lookback_ms,
+                room_length_s=arguments.room_length_s,
+            )
+        except ValueError as problem:
+            export_parser.error(str(problem))
+        folder = arguments.output_dir or _root() / EXPORT_FOLDER
+        return export_runtime(fit, folder)
+
+    if arguments.command == "runtime-reference":
+        folder = arguments.output_dir or _root() / FOLDER.parent
+        for path in [
+            *write_reference(folder / "linear"),
+            *write_timing_reference(folder / "timing"),
+            *write_streaming_reference(folder / "streaming"),
+            *write_speaker_gain_reference(folder / "speaker-gain"),
+            *write_bypass_reference(folder / "bypass"),
+            *write_recent_power_reference(folder / "recent-power"),
+            *write_export_reference(folder / "export-linear"),
+        ]:
+            print(f"written: {path}")
+        return 0
 
     if arguments.command == "simulate":
         if not 0 < arguments.seconds < float("inf"):
@@ -223,6 +397,108 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("speaker-correction: stopped; no result collected", file=sys.stderr)
         return 130
+    return 0
+
+
+def neighbour_check(arguments: argparse.Namespace) -> int:
+    """Run the neighbour check on one long take and print its verdict."""
+    root = _root()
+    try:
+        criteria = read_spacing_criteria(arguments.criteria)
+        spacing, path = check_long_take_neighbours(
+            arguments.take_id,
+            criteria,
+            role=arguments.role,
+            results_folder=arguments.output_dir or root / NEIGHBOUR_CHECK,
+            manifest=arguments.manifest or root / "rig" / "takes.toml",
+            data_folder=resolve_data_root(arguments.data_root),
+        )
+    except (OSError, ValueError, LookupError) as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    print(
+        f"{spacing.take_id}: {spacing.verdict} at {spacing.interval_s / 60:g}-minute spacing "
+        f"(neighbours {spacing.neighbour_span_s / 60:g} minutes apart), "
+        f"{spacing.checked} of {spacing.interior} interior markers checked, "
+        f"criteria {criteria.name!r}"
+    )
+    for reason in spacing.reasons:
+        print(f"  {reason}")
+    if spacing.follow_up_requested:
+        print("a five-minute take is requested")
+    if spacing.sweep_interval_minutes is not None:
+        print(f"passing interval: {spacing.sweep_interval_minutes:g} minutes")
+    print(f"written: {path}")
+    return 0
+
+
+def export_runtime(fit, folder: Path) -> int:
+    """Export the generated `fit` into `folder`, read it back and check it."""
+    for path in export_linear(fit.filters, folder, configuration=fit.configuration):
+        print(f"written: {path}")
+    exported = read_runtime_export(folder)
+    filters = exported.filters
+    print(f"configuration_id {exported.configuration_id}")
+    print(
+        f"sample_rate {filters.sample_rate} lookahead {filters.lookahead} "
+        f"({filters.lookahead_ms:g} ms) lookback {filters.lookback} ({filters.lookback_ms:g} ms) "
+        f"alignment left {filters.alignment[0]} right {filters.alignment[1]}"
+    )
+    for name in PATHS:
+        taps = getattr(filters, name)
+        peak = int(numpy.argmax(numpy.abs(taps)))
+        print(f"{name}: {taps.size} taps, peak {taps[peak]:+.6f} at tap {peak}")
+    held_out = generate_stereo_input(fit.configuration["seed"] + 3, frames=filters.sample_rate)
+    same_taps = all(
+        numpy.array_equal(getattr(filters, name), getattr(fit.filters, name)) for name in PATHS
+    )
+    difference = float(
+        numpy.abs(apply_linear(held_out, filters) - apply_linear(held_out, fit.filters)).max()
+    )
+    if not same_taps or difference != 0.0:
+        print(
+            f"speaker-correction: the export in {folder / MANIFEST} does not read back to the "
+            f"fit: taps identical {same_taps}, largest drive difference {difference:.3g}",
+            file=sys.stderr,
+        )
+        return 1
+    print("round trip: identical taps and apply_linear output")
+    return 0
+
+
+def speaker_timing(arguments: argparse.Namespace) -> int:
+    """The speaker-timing command: measure, write result.json, print the rig keys."""
+    # Imported here: reading takes pulls in the audio device module.
+    from speaker_correction.speaker_timing import (
+        RESULT_FOLDER,
+        UnusableReference,
+        measure_speaker_timing,
+        write_speaker_timing,
+    )
+
+    root = _root()
+    try:
+        timing = measure_speaker_timing(
+            arguments.left,
+            arguments.right,
+            role=arguments.role,
+            manifest=arguments.manifest or root / "rig" / "takes.toml",
+            data_folder=resolve_data_root(arguments.data_root),
+        )
+    except UnusableReference as error:
+        print(f"speaker-correction: {error}", file=sys.stderr)
+        return 1
+    path = write_speaker_timing(timing, arguments.output_dir or root / RESULT_FOLDER)
+    print(f"result written: {path}")
+    print(
+        f"nearer: {timing.nearer}; arrivals {timing.left_arrival_samples} and "
+        f"{timing.right_arrival_samples} samples after playback "
+        f"({timing.left_arrival_seconds * 1000:.3f} and "
+        f"{timing.right_arrival_seconds * 1000:.3f} ms)"
+    )
+    print("for rig/measured.toml:")
+    for line in timing.measured_lines():
+        print(line)
     return 0
 
 

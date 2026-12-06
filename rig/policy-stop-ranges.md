@@ -12,15 +12,15 @@ Its numbers are a starting point: no pilot has been played. The levels quoted co
 
 | Part | Proposal |
 |---|---|
-| Quiet commissioning bound | One number in dB SPL peak, on the guard's own reading, chosen by William and recorded and committed before the first sound. Claude suggests 88 dB SPL peak. Every pilot is armed with it (`arm_pilot`) and checked against it afterwards. |
+| Quiet commissioning bound | One number in dB SPL peak, on the guard's own reading, chosen by William and recorded and committed before the first sound. Claude suggests 88 dB SPL peak. Every pilot is armed with it alone (`arm_pilot` without the take's stimulus, speakers and position) and checked against it afterwards. |
 | Calibrated reading | The verified 90° file with its sensitivity factor and one `k_pa_per_fs`. Until the 9 dB question is settled, the constant that reads the higher level. |
 | Stop authority | William at the rig for every pilot, able to stop playback himself. During a supervised sitting only William clears a latched stop. |
 | What an entry is for | One kind of stimulus, one route (`left`, `right` or `both`) and a set of positions. The level is not part of the entry: each entry has a verified span of levels, recorded beside it. |
 | Pilots per entry | At the centre: a capture and a repeat a few minutes later at level `L1`, and one more at `L1 − 6 dB`. |
-| Approval | The pilots are clean and under the bound, agree within 1 dB at each end of the range, and sit at least 15 dB above the room's floor. The range is their lowest and highest playback gain, widened by 3 dB each side. William commits each entry. |
+| Approval | The pilots are clean and under the bound, agree within 1 dB at each end of the range, and sit at least 15 dB above the room's floor. The range is their lowest and highest playback gain, widened by 3 dB each side. William commits each entry; later pilots are still armed without their take, so a committed entry never holds or refuses them. |
 | Silence and wake | Silence: 30 s at each position, high bound only. Wake: each part of the wake step, high bound only, from standby and from awake. |
 | No verified range | The take does not play. The agent skips it, tells William, and changes no range. A supervised pilot establishes the missing entry later. |
-| Deliberate stop | On a quiet pilot take, with the guard narrowed below the real bound or the real range: a trial bound for the ceiling path, a trial range for the high and low paths. The real quiet bound stays armed. Missing and clipped capture are shown by #132's generated cases; the missing trial also by unplugging the UMIK-1. |
+| Deliberate stop | On a quiet pilot take, with the guard narrowed below the real bound or the real range: a trial bound for the ceiling path, armed without the take's range; a trial range for the high and low paths, chosen so the admission check still lets the take play. The real quiet bound stays armed. Missing and clipped capture are shown by #132's generated cases; the missing trial also by unplugging the UMIK-1. |
 | Record | Per trial: the cause, the detectable and silence frames, the stop latency against 0.25 s, the latch and the clear. Judged against the stop rule (#131). |
 
 ## Before the first sound: the quiet commissioning bound
@@ -59,7 +59,13 @@ He commits it in the commit that approves this file and the stop rule, or in one
 
 Before the pilot, the agent plans its level so that its expected peak sits at least **6 dB under the bound**. The expected peak is `L + G + C`, where `L` is the drive's loudest second in dBFS RMS (speakers summed), `G` is the playback gain and `C` the crest at the mic. Until a pilot of the same kind and route has been read, `G` comes from the log above and `C` is 11 dB. The first pilot of each route starts 10 dB below that plan. Every drive passes the pre-check first (P-27).
 
-During the pilot, the guard is armed with `arm_pilot(bound, ...)` for the take's stimulus, speakers and position. A sample over the bound stops the take, and the stop holds.
+During the pilot, the guard is armed with `arm_pilot(bound, ...)` **without** the take's stimulus, speakers and position, so the quiet bound is its only bound. A sample over the bound stops the take, and the stop holds. Given them, `arm_pilot` applies the committed entry that matches, once `stop.expected_ranges` holds any, and refuses the take when none does ("has no stop.expected_ranges entry for noise on right at T0"). So once the first entry is committed, every pilot for another kind, route or position would be refused, and a pilot that establishes a lapsed entry again would be held to the old range. Instead:
+
+- the take's kind, route and position go into the result file beside its take ID, and the result file, not the manifest's guard fields, says which entry the pilot is for;
+- before it plays, the agent checks that the drive carries signal only on the route it names, the check `LevelGuard.admit` makes for a guard armed for a take;
+- the 6 dB plan above, not the guard's admission check, keeps the pilot's level under the bound: the guard has no range to check it with.
+
+The deliberate stop trials are the one exception: the high and low trials are armed for their take, through a trial copy of `rig/measured.toml` (below).
 
 After the pilot, it counts as checked against the bound only if:
 
@@ -144,7 +150,7 @@ William approves an entry when all of these hold, and he reads each in the resul
 6. **Nothing has changed since the pilots:** the rear knobs are on their marks (P-18), the AudioBox's output knob and the mic mount are unchanged, and the calibration constant is the one the ranges were read with.
 7. **The ceiling fits,** once it is committed: `L + gain_high_db + crest_db ≤ playback.ceiling_db_spl_peak` at the highest level the plans will use for this kind and route. Until the ceiling is committed, the entry can be committed but no unattended take uses it.
 
-He then commits the entry to `stop.expected_ranges` in `rig/measured.toml`. In the same commit, the result file gets the entry's evidence under `pilot_ranges`: the pilots and their take IDs, each pilot's lowest and highest gain and crest, the repeat and level agreement, the distance from the floor, the verified span of levels, any widening and the ceiling check. An entry he rejects is recorded there with its reason and not committed.
+He then commits the entry to `stop.expected_ranges` in `rig/measured.toml`. Entries can be committed one at a time: the pilots for the next entries are armed without their take, as above, so a committed entry does not refuse them. In the same commit, the result file gets the entry's evidence under `pilot_ranges`: the pilots and their take IDs, each pilot's lowest and highest gain and crest, the repeat and level agreement, the distance from the floor, the verified span of levels, any widening and the ceiling check. An entry he rejects is recorded there with its reason and not committed.
 
 An entry for a left-only noise take, as committed (numbers illustrative, read from no pilot):
 
@@ -204,9 +210,10 @@ A take has no verified range when no entry matches its kind, route and position,
 P-35 asks for a deliberate stop before the first unattended run. The trials run in the sitting that proves the safeguards (#190, step 3), on pilot takes as quiet as any other pilot. The guard is made stricter for the trial, so a quiet take trips it. Nothing is made louder to trip it.
 
 - **The real bound stays armed.** Every trial take is armed with `arm_pilot` and the committed quiet bound, or a trial bound lower than it. A committed ceiling, if lower, applies as always.
+- **Each trial is armed so the guard admits it.** The ceiling trial is armed without its take (no stimulus, speakers or position), so the lowered bound is its only bound. The high and low trials are armed for their take through a trial copy holding the narrowed entry, and the narrowed entry is chosen so the admission check (`L + gain_high_db + crest_db` at most the bound, in `LevelGuard.watch`) passes. The arithmetic is under [the trials](#the-trials).
 - **Narrowing only.** A trial may lower the bound or move a range away from the take's real playback gain. It may not raise the bound, widen a range, or attenuate or replace what the guard reads.
 - **Every drive is checked.** It passes the pre-check (P-27), and its expected peak sits at least 6 dB under the real bound.
-- **A level the latency can be read at.** The take's level over the 100 ms before the stop must be at least 20 dB above the expected-silence level (stop-rule.md). With the log's numbers, left-only noise at −30 dBFS gives about 69 dB SPL RMS, against an expected-silence level likely in the 40s. A trial that falls short still shows the stop path; it just does not count for latency, and it is repeated louder within the bound.
+- **A level the latency can be read at.** The take's level over the 100 ms before the stop must be at least 20 dB above the expected-silence level (stop-rule.md). The trial take is planned as a pilot is, 6 dB under the bound from the entry's own pilots: with the illustrative entry (highest pilot gain 100.0, crest 11.2) and an 88 dB SPL peak bound, its loudest second is `L = 88 − 6 − 100 − 11.2 = −29.2` dBFS. Its level at the mic is then `L` plus the playback gain, 99.0 to 100.0: about 70 to 71 dB SPL RMS, against an expected-silence level likely in the 40s (the illustrative silence entry's loudest second is 44.0). It counts for latency while the expected-silence level is at most about 50 dB SPL. A trial that falls short still shows the stop path; it just does not count for latency, and it is repeated louder within the bound.
 
 ### The trials
 
@@ -214,23 +221,40 @@ Each runs three times on a left-only noise pilot at the centre, at least 12 s lo
 
 | Path | How it is narrowed | Expect |
 |---|---|---|
-| Above the configured limit | `arm_pilot` with a trial bound 6 dB under the take's peak from its last clean pilot. It is approved by William and recorded beside the real bound. | Stop, "above the ceiling", within the first block that holds a sample over the trial bound. The report gives the reading, the trial bound, the `measurement` input and the frame. |
-| Unexpectedly high | A trial range for this kind, route and position: `gain_high_db` 3 dB under the lowest playback gain of the entry's pilots, and `gain_low_db` 10 dB under that. | Stop, "above the expected range", at the first scored window: about 1 s plus the latency after the stimulus starts. |
-| Unexpectedly low | A trial range with `gain_low_db` 3 dB over the highest playback gain of the entry's pilots, and `gain_high_db` 10 dB over that. | Stop, "below the expected range", at the first scored window. |
+| Above the configured limit | `arm_pilot` with a trial bound 6 dB under the take's peak from its last clean pilot, **without** the take's stimulus, speakers and position, so only the lowered bound applies. It is approved by William and recorded beside the real bound. | Stop, "above the ceiling", within the first block that holds a sample over the trial bound. The report gives the reading, the trial bound, the `measurement` input and the frame. |
+| Unexpectedly high | A trial range for this kind, route and position: `gain_high_db` 3 dB under the lowest playback gain of the entry's pilots, and `gain_low_db` 10 dB under that. Its high end is below the real one, so the admission check passes with more room than a pilot. | Stop, "above the expected range", at the first scored window: about 1 s plus the latency after the stimulus starts. |
+| Unexpectedly low | A trial range with `gain_low_db` 3 dB over the highest playback gain of the entry's pilots, and `gain_high_db` 5 dB over it. A higher `gain_high_db` would have the admission check refuse the take before it plays (below). | Stop, "below the expected range", at the first scored window. |
 | Missing | During a quiet pilot, William pulls the UMIK-1's USB cable (stop-rule.md). It makes no sound. | Stop, "missing", naming the `measurement` input. The latency is read off the M7 as the stop rule says. |
 | Missing and clipped, generated | #132's generated cases (below). No sound. | Every case passes on the sitting's checkout. |
 
 **How a trial range reaches the guard.** The trial gets a copy of `rig/measured.toml` outside the repository, in the data folder (`~/data/speaker-correction/trials/<trial id>/measured.toml`). The copy keeps every committed key as it is and replaces the one matching entry with the narrowed one, so exactly one entry matches. It is passed as `measured=` to `arm_pilot`, with the real bound. It is never committed. Its path, its SHA-256 and the narrowed entry go into the trial's record, and the take's manifest entry carries the trial range (`level_guard_gain_low_db`, `level_guard_gain_high_db`). If no entry is committed yet, the copy holds just the trial entry and the committed keys. The guard then holds the take to the trial range and the real bound.
 
-The narrowed entry for the high trial, from the illustrative entry above (lowest pilot gain 99.0):
+**Armed without the range, the ceiling trial plays.** Armed for its take while the entry is committed, the guard would check the trial take's loudest second against the trial bound: the take peaks near `−29.2 + 100 + 11.2 = 82.0` dB SPL peak, so the trial bound is 76.0, and `−29.2 + 103.0 + 11.2 = 85.0` is above it. The take would be refused before it plays. Armed without stimulus, speakers and position, the guard has no range and no admission check, and the sample over 76.0 stops it.
+
+The narrowed entry for the high trial, from the illustrative entry above (lowest pilot gain 99.0). Its admission check: `−29.2 + 96.0 + 11.2 = 78.0`, under 88.
 
 ```toml
+# trial: high
 [[stop.expected_ranges]]
 stimulus = "noise"
 speakers = "left"
 positions = ["T0"]
 gain_low_db = 86.0           # 10 dB under the trial's high bound
 gain_high_db = 96.0          # 3 dB under the lowest pilot gain: every window is above it
+crest_db = 11.2
+takes = ["commission-capture", "commission-repeat", "pilot-noise-left-low"]
+```
+
+The narrowed entry for the low trial (highest pilot gain 100.0). The admission check refuses a take when `L + gain_high_db + crest_db` is above the bound. With the trial take at `L = −29.2` dBFS, that is `−29.2 + 105.0 + 11.2 = 87.0`, under 88 by 1 dB. A `gain_high_db` 10 dB over `gain_low_db` (113.0) would give `95.0` and refuse the take; in general `gain_high_db` may be at most 6 dB over the highest pilot gain, the take's 6 dB margin. Every window of the take, at 99.0 to 100.0, is below the low end of 103.0, so it stops at the first scored window.
+
+```toml
+# trial: low
+[[stop.expected_ranges]]
+stimulus = "noise"
+speakers = "left"
+positions = ["T0"]
+gain_low_db = 103.0          # 3 dB over the highest pilot gain: every window is below it
+gain_high_db = 105.0         # 5 dB over it, so L + 105.0 + 11.2 stays under the bound
 crest_db = 11.2
 takes = ["commission-capture", "commission-repeat", "pilot-noise-left-low"]
 ```

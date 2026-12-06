@@ -504,6 +504,7 @@ def record_take(
     wake: WakeSection | None = None,
     drive_level: Mapping[str, Scalar] | None = None,
     level_check: Mapping[str, Scalar] | None = None,
+    warm_up: str | None = None,
     manifest: Path = MANIFEST_PATH,
     data_folder: Path = DATA_FOLDER,
 ) -> str:
@@ -521,7 +522,10 @@ def record_take(
     and `portion` go to the manifest as `write_take` takes them, and so does
     `sum_test` for a take of a sum test set (`sum_test.record_sum_test_take`), and
     `level_check` for a step of the level check (its series and step,
-    `level_check_noise.record_level_check_take`).
+    `level_check_noise.record_level_check_take`). `warm_up` describes what played
+    before the take to warm the speakers up; the capture table keeps it as
+    `warm_up`, which `sum_test_floor.estimate_sum_test_floor` matches across the
+    repeats of a sum test set.
 
     `stimulus_frames` names parts of the drive, each `(start, end)` frames into it
     (the sweep of a sweep take, `sweep_stimulus`); the drive's playback table holds
@@ -692,6 +696,7 @@ def record_take(
                     "sample_rate": SAMPLE_RATE,
                     "block_frames": block_frames,
                     "frames": frames,
+                    **({"warm_up": warm_up} if warm_up is not None else {}),
                     **(guard.manifest_entries() if guard is not None else {}),
                     **(wake.settings.manifest_entries() if wake is not None else {}),
                     **(awake.manifest_entries() if awake is not None else {}),

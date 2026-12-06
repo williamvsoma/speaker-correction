@@ -95,6 +95,7 @@ import json
 import os
 import tomllib
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -113,6 +114,7 @@ from speaker_correction.measurement import (
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.portions import Portion
 from speaker_correction.rig import MEASURED_PATH
+from speaker_correction.session_end import SessionBusy, collecting
 from speaker_correction.stop_latch import StopLatch
 from speaker_correction.sweep_stimulus import (
     SWEEP,
@@ -557,16 +559,59 @@ def collect(
     whose manifest entry no longer matches the plan, or a plan waiting for a mic
     move without `moved`, William's confirmation of it (`admit_run`), and for a
     session `admission` does not admit (`admission.admit`: the MacBook's quiet
-    reservation held and both desktop pauses confirmed, ADR 0004) or that no
-    longer holds its reservation. Ctrl-C (`KeyboardInterrupt`) marks the take it
+    reservation held and both desktop pauses confirmed, ADR 0004), that no
+    longer holds its reservation, or of which another run is running. While it
+    runs it holds the session's lock, so the session is not ended under a take
+    (`session_end`). Ctrl-C (`KeyboardInterrupt`) marks the take it
     interrupted `interrupted` and is raised again; playback is stopped and the
     inputs released by `record_take` first.
     """
-    tell = progress or (lambda line: None)
     try:
         check_admitted(admission)
     except NotAdmitted as error:
         raise CollectionRefused(str(error)) from error
+    # The session is not ended under a take: its end waits for this run.
+    with ExitStack() as running:
+        try:
+            running.enter_context(collecting(admission.session, data_folder))
+        except SessionBusy as error:
+            raise CollectionRefused(
+                f"another collect run of session {admission.session} is running; nothing played"
+            ) from error
+        return _collect(
+            plan,
+            position=position,
+            session=session,
+            guard=guard,
+            wake=wake,
+            resume=resume,
+            moved=moved,
+            stop_latch=stop_latch,
+            block_frames=block_frames,
+            manifest=manifest,
+            data_folder=data_folder,
+            progress=progress,
+            now=now,
+        )
+
+
+def _collect(
+    plan: TakePlan,
+    *,
+    position: str,
+    session: PlaybackSession,
+    guard: GuardFactory,
+    wake: WakeFactory,
+    resume: bool,
+    moved: MoveConfirmation | None,
+    stop_latch: StopLatch | None,
+    block_frames: int | None,
+    manifest: Path,
+    data_folder: Path,
+    progress: Callable[[str], None] | None,
+    now: Callable[[], str],
+) -> CollectionReport:
+    tell = progress or (lambda line: None)
     admit_run(
         plan,
         position=position,

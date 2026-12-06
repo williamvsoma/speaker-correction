@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from conftest import make_checkout
 from fake_sandcastle import FakeSandcastle, wait_until
+from fake_ssh import FakeSsh, fake_desktop_ssh
 
 from speaker_correction import admission, collection
 from speaker_correction.admission import (
@@ -61,34 +62,6 @@ SANDCASTLE_PENDING = reply(
         reason="not confirmed after 600 s: pause pending: ticket #77 still building",
     ),
 )
-
-
-class FakeSsh:
-    """A stand-in `ssh`: logs its arguments and answers `stdout`, `stderr` and
-    `code`, after `sleep` seconds."""
-
-    def __init__(self, folder: Path):
-        self.folder = folder
-        folder.mkdir(parents=True, exist_ok=True)
-        self.path = folder / "ssh"
-        self.log = folder / "ssh.log"
-        self.answer("", 0)
-
-    def answer(self, stdout: str, code: int, stderr: str = "", sleep: float = 0) -> None:
-        (self.folder / "stdout").write_text(stdout + ("\n" if stdout else ""))
-        (self.folder / "stderr").write_text(stderr)
-        self.path.write_text(
-            "#!/bin/sh\n"
-            f"printf '%s\\n' \"$*\" >> '{self.log}'\n"
-            f"sleep {sleep}\n"
-            f"cat '{self.folder / 'stderr'}' >&2\n"
-            f"cat '{self.folder / 'stdout'}'\n"
-            f"exit {code}\n"
-        )
-        self.path.chmod(0o755)
-
-    def calls(self) -> list[str]:
-        return self.log.read_text().splitlines() if self.log.exists() else []
 
 
 @pytest.fixture
@@ -172,7 +145,7 @@ def test_a_pending_pause_blocks_and_asks_william_naming_the_service(ssh, macbook
     assert "job runner" not in waiting.question
     assert "desktop quiet verified: sandcastle" in waiting.question
     # The partial pause is recorded: the runner this session paused, Sandcastle
-    # requested and held, so the cleanup resumes both.
+    # requested and held, so the session's end resumes both.
     workers = record(data)["desktop"]["workers"]
     assert (workers["runner"]["state"], workers["runner"]["held"]) == ("acquired", True)
     assert workers["sandcastle"]["state"] == "failed"
@@ -197,7 +170,7 @@ def test_an_unreachable_host_blocks_and_names_both_services(ssh, macbook, data):
     assert record(data)["desktop"]["exit"] == 255
     assert {w["state"] for w in record(data)["desktop"]["workers"].values()} == {"unknown"}
     # The reply gives no held, so the record says the session may hold both,
-    # for the cleanup (#153) to resume.
+    # for the session's end to resume.
     assert {w["held"] for w in record(data)["desktop"]["workers"].values()} == {True}
 
 
@@ -264,7 +237,7 @@ def test_the_request_is_recorded_as_held_before_the_desktop_answers(ssh, macbook
     seen = ssh.folder / "seen.json"
     ssh.answer(BOTH_PAUSED, 0)
     script = ssh.path.read_text().replace(
-        "sleep 0\n", f"cp '{data / 'sessions' / (SESSION + '.json')}' '{seen}'\n"
+        "esac\nsleep 0\n", f"esac\ncp '{data / 'sessions' / (SESSION + '.json')}' '{seen}'\n"
     )
     ssh.path.write_text(script)
 
@@ -405,7 +378,7 @@ def test_a_running_experiment_refuses_the_reservation_and_the_desktop_is_not_ask
     assert again.admitted and holder(macbook) == SESSION
 
 
-def test_another_session_holding_the_reservation_asks_for_its_cleanup(ssh, macbook, data):
+def test_another_session_holding_the_reservation_asks_for_its_end(ssh, macbook, data):
     ssh.answer(BOTH_PAUSED.replace(SESSION, "other"), 0)
     assert admit("other", checkout=macbook, data_folder=data, link=link(ssh)).admitted
 
@@ -413,7 +386,7 @@ def test_another_session_holding_the_reservation_asks_for_its_cleanup(ssh, macbo
 
     assert not waiting.admitted and not waiting.quiet_reserved
     assert "collection session 'other'" in waiting.question
-    assert "cleanup" in waiting.question
+    assert "speaker-correction session end --session other" in waiting.question
     assert "speaker-correction experiment release-quiet --session other" in waiting.question
     assert "Ctrl-C" not in waiting.question
     assert "experiment running" not in waiting.question
@@ -448,7 +421,7 @@ def test_a_manual_experiment_is_refused_while_the_admitted_session_holds_quiet(
     assert SESSION in refused.stderr and "quiet reservation" in refused.stderr
     assert not (checkout / "results/tiny").exists()
 
-    # The session's cleanup (#153) releases it; this stands in for it.
+    # The session's end releases it (test_session_end); this stands in for it.
     assert release(checkout, SESSION)
 
     started = command(checkout, "experiment", "tiny", "--device", "cpu")
@@ -586,9 +559,15 @@ def test_the_command_waits_with_a_question_and_plays_nothing(
     assert main([*run, "--desktop-verified", "ok"]) == 4
     assert fake.played == ()
 
+    # The one take completes the plan, which ends the session (#153).
+    ssh.answer_resume(
+        json.dumps({"session": SESSION, "command": "resume", "ok": True, "workers": {
+            "runner": {"state": "resumed"}, "sandcastle": {"state": "resumed"}}}),
+        0,
+    )
     assert main([*run, "--desktop-verified", "desktop quiet verified: sandcastle"]) == 0
     assert len(fake.played) == 1
-    assert holder(checkout) == SESSION
+    assert holder(checkout) is None
     assert "recorded s0001" in capsys.readouterr().out
 
 
@@ -600,33 +579,11 @@ def test_a_run_needs_a_session(tmp_path, data, manifest):
 
 # --- Through the real desktop command ----------------------------------------
 
-# A stand-in ssh that runs, here, the remote command's `desktop pause` against a
-# test runner checkout and a fake Sandcastle, as the desktop would.
-SSH_TO_FAKE_DESKTOP = """\
-#!{python}
-import shlex, subprocess, sys
-remote = shlex.split(sys.argv[-1])
-session = remote[remote.index("--session") + 1]
-done = subprocess.run(
-    [{python!r}, "-m", "speaker_correction.cli", "desktop", "pause", "--session", session,
-     "--runner", {runner!r}, "--sandcastle", {sandcastle!r}, "--wait", "0.5"],
-    cwd={sandcastle!r},
-)
-sys.exit(done.returncode)
-"""
-
-
 @pytest.fixture
 def fake_desktop(tmp_path):
     runner = make_checkout(tmp_path / "runner")
     sandcastle = FakeSandcastle(tmp_path / "sandcastle")
-    ssh = tmp_path / "ssh-to-fake-desktop"
-    ssh.write_text(
-        SSH_TO_FAKE_DESKTOP.format(
-            python=sys.executable, runner=str(runner), sandcastle=str(sandcastle.root)
-        )
-    )
-    ssh.chmod(0o755)
+    ssh = fake_desktop_ssh(tmp_path / "ssh-to-fake-desktop", runner, sandcastle.root)
     yield DesktopLink(ssh=str(ssh)), runner, sandcastle
     sandcastle.stop()
 

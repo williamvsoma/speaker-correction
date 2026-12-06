@@ -21,6 +21,7 @@ from speaker_correction.loss import (
     waveform_error,
     waveform_error_by_position,
 )
+from speaker_correction.multitone import Multitone, generate_multitone
 from speaker_correction.pink_noise import PinkNoise, generate_pink_noise
 from speaker_correction.processed_output import check_processed_output
 from speaker_correction.repeat_difference import measure_repeat_difference
@@ -58,6 +59,7 @@ __all__ = [
     "BoostResponse",
     "LinearFilters",
     "LogSweep",
+    "Multitone",
     "PinkNoise",
     "SpeakerDistortion",
     "align_speakers",
@@ -78,6 +80,7 @@ __all__ = [
     "fit_linear_baseline",
     "generate_listening_volume",
     "generate_log_sweep",
+    "generate_multitone",
     "generate_pink_noise",
     "generate_simulated_takes",
     "generate_room",

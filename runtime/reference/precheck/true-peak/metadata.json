@@ -56,13 +56,13 @@
       "file": "safe.f32",
       "channels": [
         {
-          "true_peak": 0.8698556859975946,
+          "true_peak": 0.869855685998,
           "sample_peak": 0.5766717791557312,
           "verdict": "plays",
           "first_refused_frame": null
         },
         {
-          "true_peak": 0.8649526929462023,
+          "true_peak": 0.864952692946,
           "sample_peak": 0.5663480162620544,
           "verdict": "plays",
           "first_refused_frame": null
@@ -75,13 +75,13 @@
       "file": "sample-overshoot.f32",
       "channels": [
         {
-          "true_peak": 0.8698556859975946,
+          "true_peak": 0.869855685998,
           "sample_peak": 0.5766717791557312,
           "verdict": "plays",
           "first_refused_frame": null
         },
         {
-          "true_peak": 1.059999942779541,
+          "true_peak": 1.05999994278,
           "sample_peak": 1.059999942779541,
           "verdict": "refused",
           "first_refused_frame": 1699
@@ -94,13 +94,13 @@
       "file": "intersample-overshoot.f32",
       "channels": [
         {
-          "true_peak": 1.2610804316570123,
+          "true_peak": 1.261080431657,
           "sample_peak": 0.8311663269996643,
           "verdict": "refused",
           "first_refused_frame": 1199
         },
         {
-          "true_peak": 0.8649526929462023,
+          "true_peak": 0.864952692946,
           "sample_peak": 0.5663480162620544,
           "verdict": "plays",
           "first_refused_frame": null
@@ -119,7 +119,7 @@
           "first_refused_frame": 791
         },
         {
-          "true_peak": 0.8649526929462023,
+          "true_peak": 0.864952692946,
           "sample_peak": 0.5663480162620544,
           "verdict": "plays",
           "first_refused_frame": null

@@ -25,13 +25,20 @@ The collection agent asks it through Remote Control (Q-23). William can answer
 that he has verified desktop quiet himself, but only in so many words: the
 answer must be `desktop quiet verified: <services>`, naming every unconfirmed
 service (`runner`, `sandcastle`). A generic acknowledgement ("ok", "go on")
-leaves the session waiting. Nothing stands in for the MacBook's reservation.
+leaves the session waiting. The answer counts once, and only for the services
+the outstanding question named (kept as `outstanding` in the session's record):
+a run it does not admit asks again about every unconfirmed service, and once
+the session is admitted no question is outstanding, so the same answer passed
+on a later run does not cover a failure William never saw. Nothing stands in
+for the MacBook's reservation; where another collection session holds it, the
+question names that session and its release.
 
 What admission found is recorded on every outcome, a partial failure included,
 in `sessions/<id>.json` in the data folder: the reservation, the desktop's exit
 status and reply, and each worker's state as the reply gives it (`acquired`,
-`already_paused`, `failed`) with whether the session holds it, before the
-desktop is asked (`requested`) and again once it has answered. The session's
+`already_paused`, `failed`) with whether the session holds it (True, "may hold",
+where the reply gives no usable answer: the desktop's pause carries on after a
+hangup), before the desktop is asked (`requested`) and again once it has answered. The session's
 cleanup (#153) reads it to resume exactly what the session paused.
 """
 
@@ -113,8 +120,10 @@ class DesktopLink:
 @dataclass(frozen=True)
 class WorkerPause:
     """One desktop worker as admission read it: the state and `held` the reply
-    gives (`unknown`/None where it gives none), whether it counts as confirmed,
-    and if not, why: `pending`, `failed`, `unreachable` or `ambiguous`."""
+    gives (`unknown` where it gives no state; `held` True, "may hold", where the
+    reply gives no usable `held` or cannot be trusted; None where the desktop was
+    not asked), whether it counts as confirmed, and if not, why: `pending`,
+    `failed`, `unreachable` or `ambiguous`."""
 
     name: str
     state: str
@@ -137,6 +146,9 @@ class Admission:
     workers: tuple[WorkerPause, ...]
     record: Path
     quiet_problem: str = ""
+    quiet_holder: str | None = None
+    """The other collection session holding the reservation, when that is why
+    it could not be taken."""
     verified: tuple[str, ...] = ()
     question: str | None = None
 
@@ -173,27 +185,46 @@ def admit(
     each answered in `sessions/<session>.json` under `data_folder`.
 
     `verification` is William's answer to an earlier question, if any: it counts
-    only as `desktop quiet verified: <services>`, and only for the services it
-    names. Raises `DesktopRefused` for a session id that cannot name a record."""
+    only as `desktop quiet verified: <services>`, only for the services it names
+    that the outstanding question in the record named, and once. Raises
+    `DesktopRefused` for a session id that cannot name a record."""
     session = check_session(session)
     link = link or DesktopLink()
     checkout = Path(checkout).resolve()
     path = record_path(session, data_folder)
     record = _load(path) or {"session": session, "attempts": []}
+    # The services the question William was last asked names: an answer counts
+    # for these only, and once.
+    outstanding = [name for name in record.get("outstanding") or [] if name in WORKERS]
 
+    other = None
     try:
         reserve(checkout, session)
         reserved, quiet_problem = True, ""
     except (QuietRefused, OSError) as error:
         reserved, quiet_problem = False, str(error)
-    record["quiet"] = {"checkout": str(checkout), "reserved": reserved, "problem": quiet_problem}
+        try:
+            other = holder(checkout)
+        except (QuietRefused, OSError):
+            other = None
+        if other == session:
+            other = None
+    record["quiet"] = {
+        "checkout": str(checkout),
+        "reserved": reserved,
+        "problem": quiet_problem,
+        **({"held_by": other} if other else {}),
+    }
 
     if not reserved:
         workers = tuple(
             WorkerPause(name, UNKNOWN, None, False, "", "not asked") for name in WORKERS
         )
         record.setdefault("desktop", None)
-        return _finish(path, record, session, checkout, False, quiet_problem, workers, (), None)
+        return _finish(
+            path, record, session, checkout, False, quiet_problem, workers, (), verification,
+            quiet_holder=other,
+        )
 
     previous = record.get("desktop")
     if previous:
@@ -232,7 +263,9 @@ def admit(
             for w in workers
         },
     }
-    verified = read_verification(verification, [w.name for w in workers if not w.confirmed])
+    verified = read_verification(
+        verification, [w.name for w in workers if not w.confirmed and w.name in outstanding]
+    )
     return _finish(path, record, session, checkout, True, "", workers, verified, verification)
 
 
@@ -268,8 +301,10 @@ def read_reply(
     and the exit status agrees; where the two disagree, or the reply cannot be
     read, it is `ambiguous`."""
 
+    # Where the reply gives no usable `held`, the session may hold the worker:
+    # the desktop's pause carries on after a hangup, so the cleanup resumes it.
     def every(problem: str, reason: str) -> tuple[WorkerPause, ...]:
-        return tuple(WorkerPause(name, UNKNOWN, None, False, problem, reason) for name in WORKERS)
+        return tuple(WorkerPause(name, UNKNOWN, True, False, problem, reason) for name in WORKERS)
 
     if error:
         return every(UNREACHABLE, f"ssh could not be run: {error}")
@@ -304,7 +339,7 @@ def read_reply(
             read[name] = WorkerPause(
                 name,
                 str(state) if state is not None else UNKNOWN,
-                held if isinstance(held, bool) else None,
+                held if isinstance(held, bool) else True,
                 False,
                 AMBIGUOUS,
                 f"the reply gives no usable state for it: {worker!r}",
@@ -339,7 +374,7 @@ def read_reply(
             f"({', '.join(f'{w.name} {w.state}' for w in read.values())})"
         )
         return tuple(
-            WorkerPause(w.name, w.state, w.held, False, AMBIGUOUS, reason) for w in read.values()
+            WorkerPause(w.name, w.state, True, False, AMBIGUOUS, reason) for w in read.values()
         )
     return tuple(read[name] for name in WORKERS)
 
@@ -349,17 +384,25 @@ def question(admission: Admission) -> str | None:
     if admission.admitted:
         return None
     parts = []
-    if not admission.quiet_reserved:
+    if not admission.quiet_reserved and admission.quiet_holder:
+        other = admission.quiet_holder
+        parts.append(
+            f"The MacBook's quiet reservation for session {admission.session} could not be "
+            f"taken: {admission.quiet_problem}. If collection session {other!r} is over, run "
+            f"its cleanup, or release its reservation with 'speaker-correction experiment "
+            f"release-quiet --session {other}' in the MacBook's checkout, then tell me to "
+            f"try again."
+        )
+    elif not admission.quiet_reserved:
         parts.append(
             f"The MacBook's quiet reservation for session {admission.session} could not be "
             f"taken: {admission.quiet_problem}. Stop the experiment running on the MacBook "
             f"(Ctrl-C in its terminal), then tell me to try again."
         )
     else:
-        unconfirmed = [
-            w for w in admission.workers
-            if not w.confirmed and w.name not in admission.verified
-        ]
+        # An answer counts for one run's question only, so a run it did not
+        # admit asks about every service the desktop left unconfirmed.
+        unconfirmed = asked_about(admission)
         lines = "; ".join(
             f"{SERVICES[w.name]} ({w.name}) is not confirmed paused, {w.problem}: "
             f"{w.reason.rstrip('.')}"
@@ -377,6 +420,12 @@ def question(admission: Admission) -> str | None:
         + " ".join(parts)
         + " Nothing has played, and nothing plays until this is answered."
     )
+
+
+def asked_about(admission: Admission) -> list[WorkerPause]:
+    """The desktop workers a question about `admission` names: each one the
+    desktop left unconfirmed on this run, verified or not."""
+    return [w for w in admission.workers if not w.confirmed]
 
 
 def record_path(session: str, data_folder: Path) -> Path:
@@ -417,6 +466,7 @@ def _finish(
     workers: tuple[WorkerPause, ...],
     verified: tuple[str, ...],
     answer: str | None,
+    quiet_holder: str | None = None,
 ) -> Admission:
     confirmed = all(w.confirmed or w.name in verified for w in workers)
     admission = Admission(
@@ -427,6 +477,7 @@ def _finish(
         workers=workers,
         record=path,
         quiet_problem=quiet_problem,
+        quiet_holder=quiet_holder,
         verified=verified,
     )
     asked = question(admission)
@@ -440,6 +491,11 @@ def _finish(
     else:
         record.pop("answer_not_taken", None)
     record["question"] = asked
+    # What the question just asked names replaces what an earlier one named, so
+    # an answer is used once; an admitted session has none outstanding.
+    record["outstanding"] = (
+        [w.name for w in asked_about(admission)] if reserved and asked else []
+    )
     record["updated_at"] = _now()
     _save(path, record)
     return admission

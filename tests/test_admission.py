@@ -196,6 +196,9 @@ def test_an_unreachable_host_blocks_and_names_both_services(ssh, macbook, data):
     assert "desktop quiet verified: runner, sandcastle" in waiting.question
     assert record(data)["desktop"]["exit"] == 255
     assert {w["state"] for w in record(data)["desktop"]["workers"].values()} == {"unknown"}
+    # The reply gives no held, so the record says the session may hold both,
+    # for the cleanup (#153) to resume.
+    assert {w["held"] for w in record(data)["desktop"]["workers"].values()} == {True}
 
 
 @pytest.mark.parametrize(
@@ -251,6 +254,9 @@ def test_no_reply_in_time_blocks_and_the_request_is_recorded_first(ssh, macbook,
     kept = record(data)
     assert kept["desktop"]["exit"] is None
     assert kept["desktop"]["asked_at"]
+    # The desktop's pause carries on after the hangup and may hold both workers.
+    assert {w.held for w in waiting.workers} == {True}
+    assert {w["held"] for w in kept["desktop"]["workers"].values()} == {True}
 
 
 def test_the_request_is_recorded_as_held_before_the_desktop_answers(ssh, macbook, data):
@@ -292,6 +298,8 @@ def test_a_generic_acknowledgement_leaves_the_session_waiting(ssh, macbook, data
 
 def test_william_verifying_the_unconfirmed_service_admits(ssh, macbook, data):
     ssh.answer(SANDCASTLE_PENDING, 3)
+    assert not admit_with(ssh, macbook, data).admitted
+    assert record(data)["outstanding"] == ["sandcastle"]
 
     admitted = admit_with(ssh, macbook, data, answer="Desktop quiet verified:  Sandcastle")
 
@@ -306,22 +314,61 @@ def test_william_verifying_the_unconfirmed_service_admits(ssh, macbook, data):
     # What the desktop said is kept as it said it.
     assert kept["desktop"]["workers"]["sandcastle"]["problem"] == PENDING
     # A verification never skips asking the desktop.
-    assert len(ssh.calls()) == 1
+    assert len(ssh.calls()) == 2
+    # The answer is used: the question it answered is no longer outstanding.
+    assert kept["outstanding"] == []
 
 
 def test_verifying_one_service_leaves_the_other_waiting(ssh, macbook, data):
     ssh.answer("", 255, stderr="ssh: Could not resolve hostname desktop\n")
+    assert not admit_with(ssh, macbook, data).admitted
 
     waiting = admit_with(ssh, macbook, data, answer="desktop quiet verified: runner")
 
     assert not waiting.admitted
     assert waiting.unconfirmed() == ("sandcastle",)
+    # The answer was for the last run's question; this run asks again about
+    # every service the desktop left unconfirmed.
     assert "Sandcastle (sandcastle)" in waiting.question
-    assert "job runner (runner) is not" not in waiting.question
+    assert "desktop quiet verified: runner, sandcastle" in waiting.question
+    assert record(data)["outstanding"] == ["runner", "sandcastle"]
 
     both = admit_with(ssh, macbook, data, answer="desktop quiet verified: runner and sandcastle")
     assert both.admitted
-    assert len(record(data)["attempts"]) == 1
+    assert len(record(data)["attempts"]) == 2
+
+
+def test_an_answer_with_no_question_outstanding_is_not_taken(ssh, macbook, data):
+    ssh.answer(SANDCASTLE_PENDING, 3)
+
+    unasked = admit_with(ssh, macbook, data, answer="desktop quiet verified: sandcastle")
+
+    assert not unasked.admitted
+    assert unasked.verified == ()
+    assert record(data)["outstanding"] == ["sandcastle"]
+
+
+def test_an_answer_passed_again_on_a_later_run_does_not_admit_a_new_failure(
+    ssh, macbook, data
+):
+    answer = "desktop quiet verified: runner, sandcastle"
+    ssh.answer(SANDCASTLE_PENDING, 3)
+    assert not admit_with(ssh, macbook, data).admitted
+    assert admit_with(ssh, macbook, data, answer=answer).admitted
+
+    # The next collect run, at the next mic position, with the same answer,
+    # while the desktop is unreachable: William never saw this failure.
+    ssh.answer("", 255, stderr="ssh: connect to host desktop port 22: Connection refused\n")
+    later = admit_with(ssh, macbook, data, answer=answer)
+
+    assert not later.admitted
+    assert later.verified == ()
+    assert later.question.startswith("Question for William:")
+    assert "Connection refused" in later.question
+    kept = record(data)
+    assert kept["admitted"] is False
+    assert kept["answer_not_taken"] == answer
+    assert kept["outstanding"] == ["runner", "sandcastle"]
 
 
 def test_read_verification_takes_only_named_services():
@@ -356,6 +403,22 @@ def test_a_running_experiment_refuses_the_reservation_and_the_desktop_is_not_ask
 
     again = admit_with(ssh, macbook, data)
     assert again.admitted and holder(macbook) == SESSION
+
+
+def test_another_session_holding_the_reservation_asks_for_its_cleanup(ssh, macbook, data):
+    ssh.answer(BOTH_PAUSED.replace(SESSION, "other"), 0)
+    assert admit("other", checkout=macbook, data_folder=data, link=link(ssh)).admitted
+
+    waiting = admit_with(ssh, macbook, data)
+
+    assert not waiting.admitted and not waiting.quiet_reserved
+    assert "collection session 'other'" in waiting.question
+    assert "cleanup" in waiting.question
+    assert "speaker-correction experiment release-quiet --session other" in waiting.question
+    assert "Ctrl-C" not in waiting.question
+    assert "experiment running" not in waiting.question
+    assert holder(macbook) == "other"
+    assert len(ssh.calls()) == 1
 
 
 def test_the_reservation_is_held_on_a_partial_failure(ssh, macbook, data):

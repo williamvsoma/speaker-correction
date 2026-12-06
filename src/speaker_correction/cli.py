@@ -80,7 +80,8 @@ speaker-correction collect <plan.toml> --status
     reservation and the desktop pause over SSH. Unless both desktop workers are
     confirmed paused, or --desktop-verified gives William's answer
     'desktop quiet verified: <services>' naming each unconfirmed one, it prints
-    a question for William and exits 4, playing nothing. --status prints
+    a question for William and exits 4, playing nothing. An answer counts once,
+    for the question it answers. --status prints
     every planned take's last status and plays nothing. The command cannot yet
     get the UMIK-1 calibration and device latency the level guard needs, and no
     audio device adapter is built, so a run refuses before a session opens and

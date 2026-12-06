@@ -4,7 +4,8 @@
 # repeatability floor, the cube and speaker distances, the sustained limits.
 # Each key lands with the issue that measures it; none is guessed ahead of it.
 # Code reads a key with speaker_correction.rig.read_measured, naming a key in a
-# table with dots (for example "levels.listening_spl_db").
+# table with dots (for example "levels.listening_spl_db"). Every key's name, unit
+# and committing issue is in the key table of rig/README.md.
 #
 # The sustained limits (Q-24) go in one table of all four, in dBFS; until it is
 # here the pre-check uses the agreed starting values (P-28):

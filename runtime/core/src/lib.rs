@@ -20,7 +20,7 @@ mod residual;
 mod sha256;
 mod stereo;
 
-pub use corrector::Corrector;
+pub use corrector::{Corrector, OutputFault};
 pub use export::{
     ExportRefused, ExportedPath, FORMAT_VERSION, LinearExport, MANIFEST, PATHS, Refusal,
 };

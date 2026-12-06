@@ -28,6 +28,7 @@ from speaker_correction.audio_device import (
     Opened,
     Played,
     ScriptedInput,
+    Stopped,
 )
 from speaker_correction.cli import main
 from speaker_correction.collection import (
@@ -39,17 +40,22 @@ from speaker_correction.collection import (
     RECORDED,
     STOPPED,
     CollectionRefused,
+    MoveConfirmation,
     PlanError,
     collect,
     plan_status,
     read_plan,
     unattended_guard,
+    unattended_wake,
 )
-from speaker_correction.level_guard import GuardRefused
+from speaker_correction.fixed_level import rms_level_dbfs
+from speaker_correction.level_guard import GuardRefused, LevelGuard, Sensitivity
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS, cold_state, played, precheck
 from speaker_correction.stop_latch import STOP_FILE, StopLatch
+from speaker_correction.sweep_stimulus import sweep_from_reference, sweep_stimulus
 from speaker_correction.takes import manifest_entry, take_listed
+from speaker_correction.wake import WakeSettings, wake_section
 
 BLOCK = 2400
 UMIK = InputIdentity(role="umik", device=UMIK_1, channel=0, mic="", clock=UMIK_1)
@@ -121,16 +127,38 @@ def unguarded(take):
     return None
 
 
+def confirmed(position):
+    return MoveConfirmation(position, True, True, f"mics at {position}, out of the room")
+
+
+def no_wake(take):
+    """A wake factory that gives no wake step: the takes here are about the plan."""
+    return None
+
+
 def run(
-    folders, plan, device, clock, *, position="T0", resume=False, lines=None, guard=unguarded
+    folders,
+    plan,
+    device,
+    clock,
+    *,
+    position="T0",
+    resume=False,
+    lines=None,
+    guard=unguarded,
+    moved=None,
+    wake=no_wake,
+    session=None,
 ):
     data, manifest = folders
     return collect(
         read_plan(plan),
         position=position,
-        session=PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
+        session=session or PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
         resume=resume,
+        moved=moved,
         guard=guard,
+        wake=wake,
         block_frames=BLOCK,
         manifest=manifest,
         data_folder=data,
@@ -229,9 +257,180 @@ def test_the_run_stops_where_the_mics_must_move(tmp_path, folders):
     assert states(plan, folders)["s0003"] == PLANNED
 
     moved = rig(clock)
-    after = run(folders, plan, moved, clock, position="T1", resume=True)
+    after = run(folders, plan, moved, clock, position="T1", resume=True, moved=confirmed("T1"))
     assert after.recorded == ("s0003",)
     assert after.outcome == MOVE and after.next_position == "T0"
+
+
+# --- A mic move waits for William (P-25, Q-23) --------------------------------
+
+
+def two_positions(tmp_path):
+    return write_plan(
+        tmp_path,
+        [{"id": "s0001"}, {"id": "s0002", "position": "T1"}, {"id": "s0003", "position": "T1"}],
+    )
+
+
+def test_output_is_stopped_before_the_stopped_status_names_the_next_position(tmp_path, folders):
+    plan = two_positions(tmp_path)
+    data, manifest = folders
+    clock = FakeClock(0.0)
+    device = rig(clock)
+    seen = []
+
+    def watch(line):
+        if "T1" in line:
+            kept = json.loads((data / "collections" / "day1.json").read_text(encoding="utf-8"))
+            seen.append((line, device.playing, device.log[-1], kept["waiting"]))
+
+    report = collect(
+        read_plan(plan),
+        position="T0",
+        session=PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
+        guard=unguarded,
+        wake=no_wake,
+        block_frames=BLOCK,
+        manifest=manifest,
+        data_folder=data,
+        progress=watch,
+    )
+
+    assert report.outcome == MOVE and report.next_position == "T1"
+    line, playing, last, waiting = seen[0]
+    assert "playback has stopped" in line and "T1" in line
+    assert not playing
+    assert isinstance(last, Stopped)  # the device was told to stop before the line
+    assert (waiting["position"], waiting["take"]) == ("T1", "s0002")
+    # The stopped report comes before the question William is asked.
+    summary = report.summary()
+    assert summary.index("Playback has stopped") < summary.index(report.question)
+    assert "T1" in report.question and "out of the room" in report.question
+    assert collection.waiting_move(read_plan(plan), data_folder=data).position == "T1"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "none",  # a resume request with no confirmation at all
+        "unrelated",
+        "moved only",
+        "out only",
+        "other position",
+        "not William",
+        "no words",
+    ],
+)
+def test_the_sequence_keeps_waiting_without_williams_explicit_confirmation(
+    tmp_path, folders, reply
+):
+    plan = two_positions(tmp_path)
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+    clock.advance(3 * 3600.0)  # time passing does not move the sequence on
+    moved = {
+        "none": None,
+        "unrelated": MoveConfirmation("T1", False, False, "is dinner ready?"),
+        "moved only": MoveConfirmation("T1", True, False, "moved them"),
+        "out only": MoveConfirmation("T1", False, True, "I'm out"),
+        "other position": MoveConfirmation("T2", True, True, "moved, I'm out"),
+        "not William": MoveConfirmation("T1", True, True, "moved, out", by="agent"),
+        "no words": MoveConfirmation("T1", True, True, " "),
+    }[reply]
+
+    device = rig(clock)
+    with pytest.raises(CollectionRefused, match="waiting"):
+        run(folders, plan, device, clock, position="T1", resume=True, moved=moved)
+
+    assert device.log == []  # nothing opened, played or scheduled
+    data, _ = folders
+    assert collection.waiting_move(read_plan(plan), data_folder=data).position == "T1"
+    assert states(plan, folders) == {"s0001": RECORDED, "s0002": PLANNED, "s0003": PLANNED}
+
+
+def test_a_waiting_sequence_does_not_play_at_the_old_position_either(tmp_path, folders):
+    plan = write_plan(
+        tmp_path, [{"id": "s0001"}, {"id": "s0002", "position": "T1"}, {"id": "s0003"}]
+    )
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+    device = rig(clock)
+    with pytest.raises(CollectionRefused, match="waiting"):
+        run(folders, plan, device, clock, position="T0", resume=True)
+    assert device.log == []
+
+
+def test_a_confirmed_move_resumes_at_the_next_planned_take_through_the_pre_check(tmp_path, folders):
+    plan = two_positions(tmp_path)
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+
+    device = rig(clock)
+    reply = "Mics at T1, I'm out of the room"
+    report = run(
+        folders,
+        plan,
+        device,
+        clock,
+        position="T1",
+        resume=True,
+        moved=MoveConfirmation("T1", True, True, reply),
+    )
+
+    assert report.outcome == COMPLETE
+    assert report.recorded == ("s0002", "s0003")
+    data, _ = folders
+    assert collection.waiting_move(read_plan(plan), data_folder=data) is None
+    kept = json.loads((data / "collections" / "day1.json").read_text(encoding="utf-8"))
+    assert [(m["position"], m["by"], m["reply"]) for m in kept["moves"]] == [
+        ("T1", "William", reply)
+    ]
+    # Every signal after the resume passed the pre-check from the session's history.
+    assert len(device.played) == 2
+    history = cold_state(48000, 2)
+    for drive in device.played:
+        assert precheck(drive, 48000, STARTING_SUSTAINED_LIMITS, history).plays
+        history = played(history, drive, 48000)
+
+
+def test_a_loud_take_after_the_resume_is_refused_by_the_pre_check(tmp_path, folders):
+    plan = write_plan(
+        tmp_path, [{"id": "s0001"}, {"id": "s0002", "position": "T1", "stimulus": LOUD}]
+    )
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+    device = rig(clock)
+    report = run(folders, plan, device, clock, position="T1", resume=True, moved=confirmed("T1"))
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0002", "refused")
+    assert device.played == ()
+
+
+def test_a_confirmed_move_does_not_clear_a_latched_stop(tmp_path, folders):
+    plan = two_positions(tmp_path)
+    clock = FakeClock(0.0)
+    run(folders, plan, rig(clock), clock)
+    data, _ = folders
+    StopLatch(data / STOP_FILE).latch("s0001", "clipped", None)
+
+    device = rig(clock)
+    report = run(folders, plan, device, clock, position="T1", resume=True, moved=confirmed("T1"))
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0002", "latched")
+    assert device.played == ()
+    assert StopLatch(data / STOP_FILE).latched
+    # The move itself is confirmed: once the stop is cleared, a resume goes on.
+    assert collection.waiting_move(read_plan(plan), data_folder=data) is None
+    StopLatch(data / STOP_FILE).clear(by="agent", reason="UMIK-1 gain checked")
+    after = run(folders, plan, rig(clock), clock, position="T1", resume=True)
+    assert after.outcome == COMPLETE and after.recorded == ("s0002", "s0003")
+
+
+def test_a_confirmation_when_no_move_is_awaited_is_refused(tmp_path, folders):
+    plan = three(tmp_path)
+    clock = FakeClock(0.0)
+    device = rig(clock)
+    with pytest.raises(CollectionRefused, match="no mic move"):
+        run(folders, plan, device, clock, moved=confirmed("T0"))
+    assert device.log == []
 
 
 # --- A failure ends the run and says where -----------------------------------
@@ -335,6 +534,7 @@ def test_the_guard_factory_is_required(tmp_path, folders):
             read_plan(three(tmp_path)),
             position="T0",
             session=PlaybackSession(rig(clock), limits=STARTING_SUSTAINED_LIMITS, clock=clock),
+            wake=no_wake,
             manifest=manifest,
             data_folder=data,
         )
@@ -400,6 +600,7 @@ def test_the_unattended_guard_is_armed_for_each_take_as_planned(tmp_path, monkey
         ("sweep", "both", "T0"),
     ]
     assert {(a["calibration"], a["latency_frames"]) for a in armed} == {("cal", 7)}
+    assert all(a["wake"] for a in armed)  # every unattended take has its wake step
 
 
 # --- Completed takes stay, and only an explicit resume goes on ---------------
@@ -544,6 +745,246 @@ def test_a_plan_take_missing_a_field_is_refused(tmp_path):
         read_plan(path)
 
 
+# --- Each take begins with its wake step (P-25, P-27, D-29) -------------------
+
+K_PA_PER_FS = 20e-6 * 10 ** (115 / 20)
+WAKE_SWEEP = "log-sweep start_hz=200.0 stop_hz=2000.0 duration_s=0.25 fade_s=0.02"
+WAKE = WakeSettings(WAKE_SWEEP, -40.0, 0.5, 30.0)
+"""A short quiet wake. The fake's UMIK-1 noise (2000 codes RMS) reads 42.5 dB SPL,
+above the 30 dB SPL threshold, so both speakers read awake."""
+
+
+def armed(take):
+    """A guard with the calibration the awake check reads, a ceiling far above the
+    fake's noise and no range: the fake's capture is noise whatever plays."""
+    return LevelGuard(
+        mode="pilot",
+        ceiling_db_spl_peak=100.0,
+        expected=None,
+        sensitivity=Sensitivity(K_PA_PER_FS, "argument", "7012345", "0" * 64, -1.378),
+        latency_frames=0,
+    )
+
+
+def waking(settings=WAKE):
+    return lambda take: settings
+
+
+def measured_wake(tmp_path, **values):
+    path = tmp_path / "measured.toml"
+    lines = ["[wake]"] + [
+        f'{key} = "{value}"' if isinstance(value, str) else f"{key} = {value!r}"
+        for key, value in values.items()
+    ]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_each_take_wakes_both_speakers_waits_then_starts(tmp_path, folders):
+    plan = three(tmp_path)
+    clock = FakeClock(0.0)
+    device = rig(clock)
+    session = PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock)
+
+    report = run(folders, plan, device, clock, guard=armed, wake=waking(), session=session)
+
+    assert report.outcome == COMPLETE
+    data, manifest = folders
+    history = cold_state(48000, 2)
+    for drive, take in zip(device.played, read_plan(plan).takes, strict=True):
+        # The drive the fake was sent: this take's wake step, then its sweep, made
+        # from the history the wake step leaves.
+        wake = wake_section(WAKE, 48000, limits=STARTING_SUSTAINED_LIMITS, history=history)
+        sweep, options = sweep_from_reference(take.stimulus)
+        options.pop("sample_rate")
+        made = sweep_stimulus(
+            sweep,
+            48000,
+            limits=STARTING_SUSTAINED_LIMITS,
+            history=wake.verdict.projected,
+            **options,
+        )
+        np.testing.assert_array_equal(drive, np.concatenate([wake.drive, made.drive]))
+        start, end = wake.parts["wake"]
+        for channel in (0, 1):  # the wake signal at its level on both speakers
+            assert rms_level_dbfs(drive[start:end, channel]) == pytest.approx(-40.0, abs=1e-3)
+        assert not np.any(drive[slice(*wake.parts["settle"])])
+        assert wake.parts["settle"][1] - wake.parts["settle"][0] == 24000  # wake.wait_s
+        entry = manifest_entry(take.take_id, manifest=manifest)
+        playback = entry["drive"]["playback"]
+        origin = playback["start_frame"]
+        assert playback["wake_start_frame"] == origin
+        assert playback["settle_start_frame"] == origin + wake.parts["wake"][1]
+        assert playback["analysis_start_frame"] == origin + wake.frames
+        assert playback["sweep_start_frame"] == origin + wake.frames + made.sweep_frames[0]
+        assert entry["capture"]["wake_left_db_spl"] > 30.0
+        assert entry["capture"]["wake_right_db_spl"] > 30.0
+        history = played(history, drive, 48000)
+    assert len(device.played) == 3
+    kinds = [type(entry).__name__ for entry in device.log]
+    assert kinds.count("Played") == 3
+    # Each take opens its inputs before its first wake sample plays.
+    played_at = [i for i, kind in enumerate(kinds) if kind == "Played"]
+    opened_at = [i for i, kind in enumerate(kinds) if kind == "Opened"]
+    assert all(o < p for o, p in zip(opened_at, played_at, strict=True))
+
+
+def test_missing_wake_settings_hold_unattended_collection(tmp_path, folders):
+    plan = three(tmp_path)
+    measured = measured_wake(tmp_path, stimulus=WAKE_SWEEP, level_dbfs_rms=-40.0, wait_s=0.5)
+    clock = FakeClock(0.0)
+    device = rig(clock)
+
+    report = run(folders, plan, device, clock, guard=armed, wake=unattended_wake(measured=measured))
+
+    assert report.outcome == STOPPED
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0001", "wake")
+    assert "wake.awake_threshold_db_spl" in report.stopped.message
+    assert device.log == []
+    assert states(plan, folders)["s0001"] == FAILED
+
+
+@pytest.mark.parametrize("stimulus", ["", "   "])
+def test_an_empty_wake_stimulus_holds_unattended_collection(tmp_path, folders, stimulus):
+    plan = three(tmp_path)
+    measured = measured_wake(
+        tmp_path,
+        stimulus=stimulus,
+        level_dbfs_rms=-40.0,
+        wait_s=0.5,
+        awake_threshold_db_spl=30.0,
+    )
+    clock = FakeClock(0.0)
+    device = rig(clock)
+
+    report = run(folders, plan, device, clock, guard=armed, wake=unattended_wake(measured=measured))
+
+    assert report.outcome == STOPPED
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0001", "wake")
+    assert "empty" in report.stopped.message
+    assert device.log == []
+    assert states(plan, folders)["s0001"] == FAILED
+
+
+def test_the_committed_wake_settings_are_read_for_unattended_collection(tmp_path, folders):
+    plan = three(tmp_path)
+    measured = measured_wake(
+        tmp_path,
+        stimulus=WAKE_SWEEP,
+        level_dbfs_rms=-40.0,
+        wait_s=0.5,
+        awake_threshold_db_spl=30.0,
+    )
+    clock = FakeClock(0.0)
+    report = run(
+        folders, plan, rig(clock), clock, guard=armed, wake=unattended_wake(measured=measured)
+    )
+    assert report.outcome == COMPLETE
+    data, manifest = folders
+    capture = manifest_entry("s0001", manifest=manifest)["capture"]
+    assert capture["wake_stimulus"] == WAKE_SWEEP
+    assert capture["wake_awake_threshold_db_spl"] == 30.0
+
+
+def test_a_wake_signal_the_pre_check_refuses_halts_the_run_before_it_plays(tmp_path, folders):
+    plan = three(tmp_path)
+    clock = FakeClock(0.0)
+    device = rig(clock)
+
+    report = run(
+        folders,
+        plan,
+        device,
+        clock,
+        guard=armed,
+        wake=waking(WakeSettings(WAKE_SWEEP, 0.0, 0.5, 30.0)),
+    )
+
+    assert report.outcome == STOPPED
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0001", "refused")
+    assert "wake signal" in report.stopped.message
+    assert device.played == ()
+
+
+def test_a_speaker_that_does_not_wake_halts_the_run_and_is_named(tmp_path, folders):
+    plan = three(tmp_path)
+    clock = FakeClock(0.0)
+    device = rig(clock)
+
+    report = run(
+        folders,
+        plan,
+        device,
+        clock,
+        guard=armed,
+        wake=waking(WakeSettings(WAKE_SWEEP, -40.0, 0.5, 50.0)),  # above the 42.5 dB noise
+    )
+
+    assert report.outcome == STOPPED
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0001", "asleep")
+    assert "left speaker and the right speaker did not wake" in report.stopped.message
+    data, manifest = folders
+    assert not take_listed("s0001", manifest=manifest)
+    assert StopLatch(data / STOP_FILE).latched
+
+
+def test_the_pre_check_state_carries_through_the_wake_wait_and_take(tmp_path, folders):
+    # A 15 s tweeter-band sweep at -25 dBFS plays from cold (up to -24.0), but not
+    # after a 10 s tweeter-band wake at -26 dBFS (then up to -25.5).
+    take = "log-sweep start_hz=4000 stop_hz=8000 duration_s=15 level_dbfs=-25 fade_s=0.05 "
+    take += "speakers=left+right lead_s=0.0 tail_s=0.0 sample_rate=48000"
+    plan = write_plan(tmp_path, [{"id": "s0001", "stimulus": take}])
+    sweep, options = sweep_from_reference(take)
+    options.pop("sample_rate")
+    sweep_stimulus(sweep, 48000, limits=STARTING_SUSTAINED_LIMITS, history=cold_state(48000, 2))
+    wake = WakeSettings(
+        "log-sweep start_hz=4000 stop_hz=8000 duration_s=10 fade_s=0.05", -26.0, 1.0, 30.0
+    )
+    clock = FakeClock(0.0)
+    device = rig(clock)
+
+    report = run(folders, plan, device, clock, guard=armed, wake=waking(wake))
+
+    assert (report.stopped.take_id, report.stopped.stage) == ("s0001", "refused")
+    assert "tweeter" in report.stopped.message
+    assert device.played == ()
+
+
+def test_the_wake_factory_is_required(tmp_path, folders):
+    data, manifest = folders
+    clock = FakeClock(0.0)
+    with pytest.raises(TypeError, match="wake"):
+        collect(  # type: ignore[call-arg]
+            read_plan(three(tmp_path)),
+            position="T0",
+            session=PlaybackSession(rig(clock), limits=STARTING_SUSTAINED_LIMITS, clock=clock),
+            guard=unguarded,
+            manifest=manifest,
+            data_folder=data,
+        )
+
+
+def test_the_command_holds_a_run_while_the_rig_has_no_wake_settings(
+    tmp_path, folders, capsys, monkeypatch
+):
+    plan = three(tmp_path)
+    data, manifest = folders
+    clock = FakeClock(0.0)
+    device = rig(clock)
+    monkeypatch.setattr(
+        collection,
+        "open_session",
+        lambda: PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
+    )
+    monkeypatch.setattr(collection, "command_guard", lambda: armed)
+    common = ["--data-root", str(data), "--manifest", str(manifest)]
+
+    assert main(["collect", str(plan), "--position", "T0", *common]) == 1
+    out = capsys.readouterr().out
+    assert "stopped at s0001 (wake)" in out and "wake.stimulus" in out
+    assert device.log == []
+
+
 # --- The command ------------------------------------------------------------
 
 
@@ -560,6 +1001,7 @@ def test_the_command_runs_the_plan_on_the_device_it_is_given(
         lambda: PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
     )
     monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
+    monkeypatch.setattr(collection, "command_wake", lambda: no_wake)
     common = ["--data-root", str(data), "--manifest", str(manifest)]
 
     assert main(["collect", str(plan), "--position", "T0", *common]) == 1
@@ -572,6 +1014,50 @@ def test_the_command_runs_the_plan_on_the_device_it_is_given(
     assert main(["collect", str(plan), "--status", *common]) == 0
     shown = capsys.readouterr().out
     assert "s0001  recorded" in shown and "s0002  failed" in shown and "s0003  planned" in shown
+
+
+def test_the_command_waits_at_a_mic_move_and_resumes_on_williams_confirmation(
+    tmp_path, folders, capsys, monkeypatch
+):
+    plan = two_positions(tmp_path)
+    data, manifest = folders
+    clock = FakeClock(0.0)
+    devices = []
+
+    def session():
+        devices.append(rig(clock))
+        return PlaybackSession(devices[-1], limits=STARTING_SUSTAINED_LIMITS, clock=clock)
+
+    monkeypatch.setattr(collection, "open_session", session)
+    monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
+    monkeypatch.setattr(collection, "command_wake", lambda: no_wake)
+    common = ["--data-root", str(data), "--manifest", str(manifest)]
+
+    assert main(["collect", str(plan), "--position", "T0", *common]) == 3
+    out = capsys.readouterr().out
+    stopped = out.index("playback has stopped")
+    assert stopped < out.index("Playback has stopped: move the mics to T1") < out.index("Are they?")
+
+    assert main(["collect", str(plan), "--status", *common]) == 0
+    assert "waiting for William to move the mics to T1" in capsys.readouterr().out
+
+    # A resume without the confirmation, or with half of it, keeps waiting.
+    for partial in ([], ["--mics-moved", "--reply", "moved"], ["--out-of-room", "--reply", "x"]):
+        resume = ["collect", str(plan), "--position", "T1", "--resume", *partial, *common]
+        assert main(resume) == 1
+        assert "waiting for William" in capsys.readouterr().err
+    assert len(devices) == 1  # no session was opened for them
+
+    # Time passing changes nothing either.
+    clock.advance(6 * 3600.0)
+    assert main(["collect", str(plan), "--position", "T1", "--resume", *common]) == 1
+    assert "waiting for William" in capsys.readouterr().err
+    assert len(devices) == 1
+
+    confirm = ["--mics-moved", "--out-of-room", "--reply", "moved to T1, I'm out"]
+    assert main(["collect", str(plan), "--position", "T1", "--resume", *confirm, *common]) == 0
+    out = capsys.readouterr().out
+    assert "recorded s0002" in out and "recorded s0003" in out and "complete" in out
 
 
 def test_the_command_refuses_a_run_it_cannot_guard_before_opening_a_session(
@@ -591,10 +1077,9 @@ def test_the_command_refuses_a_run_it_cannot_guard_before_opening_a_session(
     assert not (data / "collections" / "day1.json").exists()
 
 
-def test_the_command_without_a_device_adapter_plays_nothing(
-    tmp_path, folders, capsys, monkeypatch
-):
+def test_the_command_without_a_device_adapter_plays_nothing(tmp_path, folders, capsys, monkeypatch):
     monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
+    monkeypatch.setattr(collection, "command_wake", lambda: no_wake)
     plan = three(tmp_path)
     data, manifest = folders
     assert (

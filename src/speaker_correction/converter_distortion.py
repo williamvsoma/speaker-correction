@@ -61,11 +61,23 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import scipy.signal
 
 from speaker_correction.audio_device import LOOPBACK
 from speaker_correction.measurement import SPEAKERS
 from speaker_correction.multitone import Multitone, multitone_waveform
+from speaker_correction.multitone_distortion import (
+    DEFAULT_MAX_HARMONIC,
+    DETECTION_MARGIN_DB,
+    KAISER_BETA,
+    Reader,
+    _band_index,
+    _db,
+    _finite,
+    _power_sum_db,
+    band_floors,
+    candidate_products,
+    unresolvable,
+)
 from speaker_correction.multitone_stimulus import TONES, WINDOW, multitone_from_reference
 from speaker_correction.repeat_difference import octave_bands
 from speaker_correction.sweep_response import _one_channel, _segment
@@ -90,21 +102,6 @@ STIMULUS_UNITS = "dBFS RMS of the drive"
 
 DISTORTION_UNITS = "dB re the driven components"
 """Relative levels: re the power sum of every driven tone as the loopback reads it."""
-
-KAISER_BETA = 20.0
-"""The analysis window. Past its first null, at sqrt(1 + (beta / pi)**2) frames'
-worth of frequency (6.4 bins), a component leaks less than -170 dB into a reading."""
-
-DETECTION_MARGIN_DB = 10.0
-"""A product is resolved when it reads this far above its band's floor. Noise
-alone reads that high at a given frequency about once in 20,000 (exp(-10))."""
-
-FLOOR_CLEARANCE = 1.5
-"""The floor is read only at frequencies this many `resolution_hz` from every
-component, 0 Hz and the Nyquist frequency."""
-
-DEFAULT_MAX_HARMONIC = 5
-"""Harmonics looked for: the second up to this one."""
 
 RESOLVED = "resolved"
 BELOW_FLOOR = "below_floor"
@@ -506,7 +503,7 @@ def measure_loopback_take(
     loopback, _, _ = _segment(signal, scale, starts + into, length)
     channel = SPEAKERS.index(options["speakers"][0])
     played = drive.as_played()[into : into + length, channel]
-    reader = _Reader(length, rate)
+    reader = Reader(length, rate)
     resolution = reader.resolution_hz
     frequencies = known["frequencies_hz"]
     known.update(window_frames=window, resolution_hz=resolution)
@@ -521,9 +518,9 @@ def measure_loopback_take(
         )
 
     loopback = loopback - loopback.mean()
-    candidates = _candidate_products(frequencies, max_harmonic)
+    candidates = candidate_products(frequencies, max_harmonic)
     components = [*frequencies, *candidates]
-    floors_dbfs = _band_floors(reader, loopback, components, bands)
+    floors_dbfs = band_floors(reader, loopback, components, bands)
     driven = tuple(
         Driven(f, _db(reader.read(played, f)), _db(reader.read(loopback, f))) for f in frequencies
     )
@@ -546,7 +543,7 @@ def measure_loopback_take(
     for frequency, (kinds, order, sources) in candidates.items():
         index = _band_index(frequency, bands)
         band = None if index is None else bands[index]
-        reason = _unresolvable(frequency, frequencies, candidates, resolution, rate, band)
+        reason = unresolvable(frequency, frequencies, candidates, resolution, rate, band)
         if reason is not None:
             products.append(
                 Product(frequency, kinds, order, sources, UNRESOLVABLE, band_hz=band, reason=reason)
@@ -602,33 +599,6 @@ def measure_loopback_take(
     )
 
 
-class _Reader:
-    """Reads a component's RMS from `frames` samples under the Kaiser window."""
-
-    def __init__(self, frames: int, rate: int):
-        self.frames = frames
-        self.rate = rate
-        self.window = scipy.signal.windows.kaiser(frames, KAISER_BETA, sym=False)
-        self.gain = float(self.window.sum())
-        self._n = np.arange(frames)
-
-    @property
-    def resolution_hz(self) -> float:
-        """The window's first null: components this far apart are read apart."""
-        return math.sqrt(1 + (KAISER_BETA / math.pi) ** 2) * self.rate / self.frames
-
-    def read(self, samples: np.ndarray, frequency: float) -> float:
-        """The RMS of a cosine at `frequency` in `samples`."""
-        phasor = np.exp(-2j * np.pi * (frequency / self.rate) * self._n)
-        amplitude = 2 * abs(np.dot(self.window * samples, phasor)) / self.gain
-        return amplitude / math.sqrt(2)
-
-    def spectrum(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Each Fourier bin's frequency and its reading as a cosine's RMS."""
-        values = np.abs(np.fft.rfft(self.window * samples)) * 2 / self.gain / math.sqrt(2)
-        return np.fft.rfftfreq(self.frames, 1 / self.rate), values
-
-
 def _check_stimulus(
     take: Take, tones: Multitone, options: Mapping[str, Any]
 ) -> tuple[tuple[int, int], tuple[int, int]]:
@@ -679,120 +649,3 @@ def _check_stimulus(
     if want[3] - want[2] < 2:
         raise ValueError("the reference leaves no steady window")
     return (frames[0], frames[1]), (frames[2], frames[3])
-
-
-def _candidate_products(
-    frequencies: Sequence[float], max_harmonic: int
-) -> dict[float, tuple[tuple[str, ...], int, tuple[str, ...]]]:
-    """Every product frequency above 0 Hz: (kinds, lowest order, sources), in order
-    of frequency. Products that fall on the same frequency are one."""
-    found: dict[float, tuple[set[str], int, list[str]]] = {}
-
-    def add(frequency: float, kind: str, order: int, source: str) -> None:
-        frequency = abs(frequency)
-        if frequency <= 0:
-            return
-        key = _key(frequency)
-        kinds, lowest, sources = found.setdefault(key, (set(), order, []))
-        kinds.add(kind)
-        sources.append(source)
-        found[key] = (kinds, min(lowest, order), sources)
-
-    for f in frequencies:
-        for n in range(2, max_harmonic + 1):
-            add(n * f, "harmonic", n, f"H{n}({_hz(f)})")
-    for i, a in enumerate(frequencies):
-        for b in frequencies[i + 1 :]:
-            add(a + b, "intermodulation", 2, f"{_hz(a)} + {_hz(b)}")
-            add(a - b, "intermodulation", 2, f"{_hz(a)} - {_hz(b)}")
-            for x, y in ((a, b), (b, a)):
-                add(2 * x + y, "intermodulation", 3, f"2 x {_hz(x)} + {_hz(y)}")
-                add(2 * x - y, "intermodulation", 3, f"2 x {_hz(x)} - {_hz(y)}")
-    return {
-        f: (tuple(sorted(kinds)), order, tuple(sources))
-        for f, (kinds, order, sources) in sorted(found.items())
-    }
-
-
-def _unresolvable(
-    frequency: float,
-    driven: Sequence[float],
-    products: Mapping[float, Any],
-    resolution: float,
-    rate: int,
-    band: tuple[float, float] | None,
-) -> str | None:
-    """Why a product cannot be read apart, or None."""
-    for f in driven:
-        if abs(frequency - f) < resolution:
-            if _key(frequency) == _key(f):
-                return f"it falls on driven tone {_hz(f)}"
-            return f"it is within {resolution:.3g} Hz of driven tone {_hz(f)}"
-    if frequency >= rate / 2 - resolution:
-        return f"it is within {resolution:.3g} Hz of the Nyquist frequency or above it"
-    if frequency < resolution:
-        return f"it is within {resolution:.3g} Hz of 0 Hz"
-    for f in products:
-        if f != frequency and abs(frequency - f) < resolution:
-            return f"it is within {resolution:.3g} Hz of the product at {_hz(f)}"
-    if band is None:
-        return "it falls in no octave band"
-    return None
-
-
-def _band_floors(
-    reader: _Reader,
-    loopback: np.ndarray,
-    components: Sequence[float],
-    bands: Sequence[tuple[float, float]],
-) -> list[float | None]:
-    """Each band's floor in dBFS: the power mean of the loopback's reading at the
-    bins far from every component, 0 Hz and the Nyquist frequency; None for a band
-    with no such bin."""
-    bins, values = reader.spectrum(loopback)
-    clear = FLOOR_CLEARANCE * reader.resolution_hz
-    free = (bins >= clear) & (bins <= reader.rate / 2 - clear)
-    marks = np.sort(np.asarray(components, dtype=float))
-    if marks.size:
-        nearest = np.searchsorted(marks, bins)
-        below = np.abs(bins - marks[np.clip(nearest - 1, 0, marks.size - 1)])
-        above = np.abs(marks[np.clip(nearest, 0, marks.size - 1)] - bins)
-        free &= np.minimum(below, above) >= clear
-    floors: list[float | None] = []
-    for low, high in bands:
-        inside = free & (bins >= low) & (bins < high)
-        if not inside.any():
-            floors.append(None)
-            continue
-        floors.append(_db(math.sqrt(float(np.mean(values[inside] ** 2)))))
-    return floors
-
-
-def _band_index(frequency: float, bands: Sequence[tuple[float, float]]) -> int | None:
-    for index, (low, high) in enumerate(bands):
-        if low <= frequency < high:
-            return index
-    return None
-
-
-def _power_sum_db(levels_db: Iterable[float | None]) -> float | None:
-    found = [level for level in levels_db if level is not None]
-    if not found:
-        return None
-    return 10 * math.log10(math.fsum(10 ** (level / 10) for level in found))
-
-
-def _db(rms: float) -> float:
-    return 20 * math.log10(rms) if rms > 0 else -math.inf
-
-
-def _finite(value: float | None) -> float | None:
-    return value if value is not None and math.isfinite(value) else None
-
-
-def _key(frequency: float) -> float:
-    return round(frequency, 6)
-
-
-def _hz(frequency: float) -> str:
-    return f"{frequency:g} Hz"

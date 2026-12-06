@@ -7,8 +7,8 @@ nothing for a session that is not admitted. Admission does two things:
 
 1. It takes the MacBook's quiet reservation for the session in this checkout
    (`quiet.reserve`). That fails while a manual experiment is running here; once
-   taken, no experiment starts here until the session's cleanup releases it
-   (#153). A reservation that cannot be taken is not asked of the desktop.
+   taken, no experiment starts here until the session's end releases it
+   (`session_end`). A reservation that cannot be taken is not asked of the desktop.
 2. It asks the desktop over SSH to pause both its workers, the job runner and
    Sandcastle, with the one command that does so (`speaker-correction desktop
    pause --session <id>`, `speaker_correction.desktop`), and reads its reply.
@@ -39,7 +39,8 @@ status and reply, and each worker's state as the reply gives it (`acquired`,
 `already_paused`, `failed`) with whether the session holds it (True, "may hold",
 where the reply gives no usable answer: the desktop's pause carries on after a
 hangup), before the desktop is asked (`requested`) and again once it has answered. The session's
-cleanup (#153) reads it to resume exactly what the session paused.
+end (`session_end.end_session`) reads it to resume exactly what the session
+paused. An ended session is not admitted again: a new session takes a new id.
 """
 
 import json
@@ -100,11 +101,17 @@ class DesktopLink:
     timeout: float = 900.0
     """Longer than the desktop's own waits (60 s for the runner, 600 s for
     Sandcastle): a reply later than this is no reply."""
+    resume_timeout: float = 300.0
+    """How long the session's end waits for `desktop resume`'s reply: it waits on
+    nothing but the two releases (and a pause of the session it ends)."""
 
-    def command(self, session: str) -> list[str]:
+    def command(self, session: str, verb: str = "pause", state: bool = False) -> list[str]:
+        """The ssh command running `desktop <verb>` for `session`; with `state`,
+        `--state -`, the pause's reply given on standard input."""
         remote = (
             f"cd {shlex.quote(self.checkout)} && {self.uv} run --locked "
-            f"speaker-correction desktop pause --session {shlex.quote(session)}"
+            f"speaker-correction desktop {verb} --session {shlex.quote(session)}"
+            + (" --state -" if state else "")
         )
         return [
             self.ssh,
@@ -187,12 +194,18 @@ def admit(
     `verification` is William's answer to an earlier question, if any: it counts
     only as `desktop quiet verified: <services>`, only for the services it names
     that the outstanding question in the record named, and once. Raises
-    `DesktopRefused` for a session id that cannot name a record."""
+    `DesktopRefused` for a session id that cannot name a record, and for a
+    session that has ended."""
     session = check_session(session)
     link = link or DesktopLink()
     checkout = Path(checkout).resolve()
     path = record_path(session, data_folder)
     record = _load(path) or {"session": session, "attempts": []}
+    if record.get("ended"):
+        raise DesktopRefused(
+            f"collection session {session} has ended ({record['ended'].get('outcome')}); "
+            f"nothing is reserved or paused for it again. A new session takes a new id"
+        )
     # The services the question William was last asked names: an answer counts
     # for these only, and once.
     outstanding = [name for name in record.get("outstanding") or [] if name in WORKERS]
@@ -230,7 +243,7 @@ def admit(
     if previous:
         record["attempts"].append(previous)
     # Before the desktop is asked, the session may come to hold either worker:
-    # the cleanup resumes them if the answer never arrives.
+    # the session's end resumes them if the answer never arrives.
     record["desktop"] = {
         "host": link.host,
         "asked_at": _now(),
@@ -302,7 +315,7 @@ def read_reply(
     read, it is `ambiguous`."""
 
     # Where the reply gives no usable `held`, the session may hold the worker:
-    # the desktop's pause carries on after a hangup, so the cleanup resumes it.
+    # the desktop's pause carries on after a hangup, so the session's end resumes it.
     def every(problem: str, reason: str) -> tuple[WorkerPause, ...]:
         return tuple(WorkerPause(name, UNKNOWN, True, False, problem, reason) for name in WORKERS)
 
@@ -389,7 +402,9 @@ def question(admission: Admission) -> str | None:
         parts.append(
             f"The MacBook's quiet reservation for session {admission.session} could not be "
             f"taken: {admission.quiet_problem}. If collection session {other!r} is over, run "
-            f"its cleanup, or release its reservation with 'speaker-correction experiment "
+            f"its end ('speaker-correction session end --session {other} "
+            f"--outcome cancelled'), "
+            f"or release its reservation with 'speaker-correction experiment "
             f"release-quiet --session {other}' in the MacBook's checkout, then tell me to "
             f"try again."
         )
@@ -501,19 +516,36 @@ def _finish(
     return admission
 
 
-def _ask(link: DesktopLink, session: str, say: Say) -> _Reply:
-    """Run the desktop pause over SSH, passing on what the desktop says as it
-    says it, and return its exit status and output."""
+def _ask(
+    link: DesktopLink,
+    session: str,
+    say: Say,
+    *,
+    verb: str = "pause",
+    state: str | None = None,
+    timeout: float | None = None,
+) -> _Reply:
+    """Run `desktop <verb>` over SSH, passing on what the desktop says as it
+    says it, and return its exit status and output. `state` is given on its
+    standard input as `--state -`."""
+    timeout = link.timeout if timeout is None else timeout
     try:
         process = subprocess.Popen(
-            link.command(session),
-            stdin=subprocess.DEVNULL,
+            link.command(session, verb, state is not None),
+            stdin=subprocess.DEVNULL if state is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
     except OSError as error:
         return _Reply(None, "", "", error=str(error))
+    if state is not None:
+        assert process.stdin is not None
+        try:
+            process.stdin.write(state)
+            process.stdin.close()
+        except OSError:  # the command ended without reading it
+            pass
     out: list[str] = []
     reader = threading.Thread(target=lambda: out.append(process.stdout.read()), daemon=True)
     reader.start()
@@ -523,7 +555,7 @@ def _ask(link: DesktopLink, session: str, say: Say) -> _Reply:
         timed_out.set()
         process.kill()
 
-    timer = threading.Timer(link.timeout, expire)
+    timer = threading.Timer(timeout, expire)
     timer.start()
     lines: list[str] = []
     try:

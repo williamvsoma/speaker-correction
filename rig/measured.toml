@@ -38,8 +38,10 @@
 
 # How the measurement mic is put on the playback grid for the fits (D-19, P-34):
 # "two-mic" (the UMIK-1 resampled by each take's clock map) or "shared-clock" (the
-# XLR mic through the interface). It lands with the long alignment check (Q-14);
-# until it is here speaker_correction.recorded_takes.load_recorded_takes refuses:
+# XLR mic through the interface). It lands with the long alignment check (Q-14):
+# results/rig-alignment/result.json's alignment_mode.proposed, committed once the
+# sitting has verified the route chosen. Until it is here
+# speaker_correction.recorded_takes.load_recorded_takes refuses:
 #   [alignment]
 #   mode = ...
 

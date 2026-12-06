@@ -102,8 +102,11 @@ Every track at full scale is above the starting limits, by 3 to 10 dB. Four of t
 In every recording longer than about 75 s, 13 or 14 samples go missing from the UMIK-1's stream every 77 to 81 s of stream time. PortAudio raises no flag. The capture timestamp jumps by about 50 samples (1 ms) at the same moments.
 
 - It happens with the UMIK-1 recording alone and nothing playing, at two buffer sizes (jumps at 80 s and 161 s, and at 80 s and 158 s).
+- It is not PortAudio. A recorder that reads the UMIK-1 straight from the Core Audio HAL (an IOProc on the device) lost 16 samples between 74 s and 79 s and 13 between 144 s and 149 s. So the loss is in macOS's USB audio driver or in the mic.
+- The HAL does not report it: the callback's sample time runs on without a gap and no flag changes. The callback's host time does show it. Host time falls behind sample time by about 0.25 sample a second, then steps forward by 50 samples at each loss (at 77.2 s and 147.7 s in that recording).
+- The first loss has never come before 70 s of a stream. Takes under a minute, each on a newly opened stream, have shown none.
 - Markers 5 s or 10 s apart locate each loss. Markers ten minutes apart would not.
-- Whether macOS or PortAudio loses them is not known. The Core Audio capture of [#121](https://github.com/williamvsoma/speaker-correction/issues/121) should check timestamp continuity and treat a jump as lost frames.
+- The Core Audio capture of [#121](https://github.com/williamvsoma/speaker-correction/issues/121) should watch the host time against the sample time and treat a step as lost frames. How many frames each step loses (13 to 16 so far) is only known from the markers.
 
 ## Repeating one take
 
@@ -133,5 +136,5 @@ The same 45 s take (an 8 s sweep on each speaker at −30 dBFS RMS, then 20 s of
 - Check the Sens Factor reading against REW or a sound level meter.
 - Decide whether the knobs stay where they are. The full-scale estimate and every level here are void if they move.
 - Raise the level check above −18 dBFS to find the clean ceiling.
-- Find the cause of the UMIK-1 sample loss before any take longer than a minute counts.
+- Decide how long takes deal with the UMIK-1 sample loss: detect and repair each one, keep takes under a minute, or use the shared-clock XLR route.
 - Measure the repeatability floor with the project's own takes, and decide how often a reference sweep is needed for the stretch.

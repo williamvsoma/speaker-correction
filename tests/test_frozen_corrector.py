@@ -486,9 +486,10 @@ def test_the_writer_refuses_a_residual_it_could_not_build_again(baseline, tmp_pa
 # The cross-feed cap.
 
 
-def test_filters_within_the_cap_load_and_filters_beyond_it_are_refused(baseline, tmp_path):
-    cap = cross_feed_cap("strict")
-    capped = fit_linear(
+@pytest.fixture(scope="module")
+def capped() -> LinearFilters:
+    """A fit within the strict cross-feed cap."""
+    return fit_linear(
         (_room(2, (5, 0.5), (11, 0.2)), _room(4, (7, -0.4))),
         generate_stereo_input(1, 2_000),
         lookback_ms=4.0,
@@ -496,10 +497,21 @@ def test_filters_within_the_cap_load_and_filters_beyond_it_are_refused(baseline,
         sample_rate_hz=SAMPLE_RATE,
         linear_regularization=1e-4,
         alignment=(0, 3),
-        cross_feed_cap=cap,
+        cross_feed_cap=cross_feed_cap("strict"),
     )
+
+
+@pytest.fixture
+def capped_bundle(capped, tmp_path):
     corrector = initialize_corrector(capped, residual=build_residual("polynomial"))
-    folder = _write(corrector, capped, tmp_path / "capped", cross_feed=cap)
+    return _write(corrector, capped, tmp_path / "capped", cross_feed=cross_feed_cap("strict"))
+
+
+def test_filters_within_the_cap_load_and_filters_beyond_it_are_refused(
+    baseline, capped_bundle, tmp_path
+):
+    cap = cross_feed_cap("strict")
+    folder = capped_bundle
     frozen = load_frozen_corrector(folder)
     assert frozen.configuration["caps"]["cross_feed"]["mode"] == "strict"
     assert frozen.configuration["caps"]["cross_feed"]["tolerance"] == 1e-4
@@ -515,6 +527,36 @@ def test_filters_within_the_cap_load_and_filters_beyond_it_are_refused(baseline,
     _rewrite(folder, configuration)
     with pytest.raises(FreezeRefused, match="exceed the strict cross-feed cap"):
         load_frozen_corrector(folder)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("mode", ["strict"]),
+        ("mode", {"strict": 1}),
+        ("mode", "tight"),
+        ("bass_cap_db", "3"),
+        ("bass_cap_db", []),
+        ("bass_edge_hz", None),
+        ("distance_m", None),
+        ("distance_m", "1.0"),
+        ("distance_m", []),
+        ("distance_m", {}),
+        ("distance_m", True),
+        ("distance_m", 1e300),
+        ("cube_m", None),
+        ("speaker_angle_deg", {}),
+        ("speed_of_sound_m_s", []),
+        ("tolerance", None),
+        ("tolerance", "1e-4"),
+    ],
+)
+def test_a_malformed_cross_feed_cap_is_refused(capped_bundle, field, value):
+    configuration = _configuration(capped_bundle)
+    configuration["caps"]["cross_feed"][field] = value
+    _rewrite(capped_bundle, configuration)
+    with pytest.raises(FreezeRefused, match="cross-feed cap"):
+        load_frozen_corrector(capped_bundle)
 
 
 # What this path supplies for playback passes the pre-check first.

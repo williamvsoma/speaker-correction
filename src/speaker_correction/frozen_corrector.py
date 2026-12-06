@@ -57,7 +57,7 @@ from speaker_correction.baseline_bundle import (
     filters_from_npz,
     filters_npz,
 )
-from speaker_correction.cross_feed_cap import CrossFeedCap, cross_feed_cap
+from speaker_correction.cross_feed_cap import MODES, CrossFeedCap, cross_feed_cap
 from speaker_correction.cross_feed_constraint import (
     CROSS_FEED_TOLERANCE,
     check_cross_feed_tolerance,
@@ -497,7 +497,7 @@ def load_frozen_corrector(path: str | os.PathLike) -> FrozenCorrector:
     if cap is not None:
         try:
             cap, tolerance = _cap_from(cap)
-        except ValueError as problem:
+        except (TypeError, ValueError, ArithmeticError) as problem:
             raise _refuse(
                 where, f"the cross-feed cap is not one this reader can build: {problem}"
             ) from None
@@ -637,6 +637,23 @@ def _check_configuration(configuration: dict, where: str) -> None:
     keys = sorted(CROSS_FEED_FIELDS)
     if cross is not None and not (isinstance(cross, dict) and sorted(cross) == keys):
         raise _refuse(where, f"the cross-feed cap must be null or give {keys}, not {cross!r}")
+    if cross is not None:
+        if not (isinstance(cross["mode"], str) and cross["mode"] in MODES):
+            raise _refuse(
+                where, f"the cross-feed cap's mode must be one of {MODES}, not {cross['mode']!r}"
+            )
+        if not (cross["bass_cap_db"] is None or _number(cross["bass_cap_db"])):
+            raise _refuse(
+                where,
+                "the cross-feed cap's bass_cap_db must be null or a finite number, not "
+                f"{cross['bass_cap_db']!r}",
+            )
+        for field in CROSS_FEED_FIELDS:
+            if field not in ("mode", "bass_cap_db") and not _number(cross[field]):
+                raise _refuse(
+                    where,
+                    f"the cross-feed cap's {field} must be a finite number, not {cross[field]!r}",
+                )
     boost = caps["boost"]
     try:
         if not (isinstance(boost, dict) and sorted(boost) == ["effort_filter", "effort_lambda"]):

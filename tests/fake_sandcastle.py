@@ -8,7 +8,8 @@ Files in `.sandcastle/`:
 - activity: what the run says it does, "working" or "held"; run.pid its process;
 - ticket-seconds: how long a ticket takes ("inf": it never ends);
 - tickets-done: how many tickets the run has finished;
-- broken / resume-broken: `pause` and `status` / `resume` fail with exit 1.
+- broken / resume-broken: `pause` and `status` / `resume` fail with exit 1;
+- resume-seconds: how long `resume` takes, having written `resuming` first.
 The run checks the request and says what it does under state.lock, and the
 control script requests the pause under it, so a request is never missed."""
 
@@ -66,6 +67,9 @@ if command == "pause":
 if command == "resume":
     if (state / "resume-broken").exists():
         finish(1, "failed: pause.json could not be removed")
+    if (state / "resume-seconds").exists():
+        (state / "resuming").write_text("")
+        time.sleep(float((state / "resume-seconds").read_text()))
     there = (state / "pause.json").exists()
     (state / "pause.json").unlink(missing_ok=True)
     finish(0, "resumed: " + ("the pause is cleared." if there else "no pause was requested."))

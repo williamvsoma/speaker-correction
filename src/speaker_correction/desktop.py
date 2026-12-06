@@ -230,6 +230,12 @@ def resume_desktop(
             record = _new_record(session)
             if state is not None:
                 record["workers"] = _given_workers(session, state)
+        elif "pausing" in record:
+            # Holding the lock, no pause of the session runs: one that still
+            # names itself was killed outright. Its id goes before any worker
+            # is asked, so a resume run meanwhile never signals whoever has it.
+            record.pop("pausing")
+            _save(desktop.records, record)
         results = {
             RUNNER: _resume_runner(session, desktop, record, say),
             SANDCASTLE: _resume_sandcastle(desktop, record, say),

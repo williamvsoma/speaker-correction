@@ -445,3 +445,38 @@ def test_a_resume_while_the_runner_is_being_stopped_keeps_sandcastle_unasked(
     assert holders(checkout) == []
     assert not sandcastle.requested
     assert sandcastle.activity == "working"
+
+
+def test_a_resume_signals_no_process_left_named_by_a_pause_gone(checkout, sandcastle):
+    sandcastle.start()
+    assert desktop("pause", "s1", checkout, sandcastle)[0] == 0
+    # A pause killed outright leaves its process id in the record; since, an
+    # unrelated process has it, which SIGUSR1 would end.
+    other = subprocess.Popen(["sleep", "60"])
+    path = sandcastle.root / RECORDS / "s1.json"
+    record = json.loads(path.read_text())
+    record["pausing"] = other.pid
+    path.write_text(json.dumps(record))
+    (sandcastle.state / "resume-seconds").write_text("1.5")
+    try:
+        first = subprocess.Popen(
+            [sys.executable, "-m", "speaker_correction.cli", "desktop", "resume",
+             "--session", "s1", *options(checkout, sandcastle)],
+            cwd=sandcastle.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        # The first resume holds the session's lock while Sandcastle resumes;
+        # the collection program, its connection dropped, runs the resume again.
+        wait_until(lambda: (sandcastle.state / "resuming").exists(), "the resume holds the lock")
+        code, reply, done = desktop("resume", "s1", checkout, sandcastle)
+        _, first_err = first.communicate(timeout=60)
+
+        assert first.returncode == 0, first_err
+        assert code == 0, done.stderr
+        assert other.poll() is None, "the second resume signalled a process not the pause"
+        assert "pausing" not in json.loads(path.read_text())
+    finally:
+        other.kill()
+        other.wait()

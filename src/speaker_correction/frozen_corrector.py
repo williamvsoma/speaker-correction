@@ -581,6 +581,7 @@ def _check_configuration(configuration: dict, where: str) -> None:
     if not (
         isinstance(model, dict)
         and sorted(model) == ["architecture", "context_samples", "kind", "options"]
+        and isinstance(model["kind"], str)
         and isinstance(model["architecture"], str)
         and isinstance(model["options"], dict)
         and (model["context_samples"] is None or _whole(model["context_samples"], 0))
@@ -641,7 +642,7 @@ def _check_configuration(configuration: dict, where: str) -> None:
         if not (isinstance(boost, dict) and sorted(boost) == ["effort_filter", "effort_lambda"]):
             raise ValueError("give effort_lambda and effort_filter")
         Objective(effort_lambda=boost["effort_lambda"], effort_filter=boost["effort_filter"])
-    except ValueError as problem:
+    except (TypeError, ValueError) as problem:
         raise _refuse(where, f"the boost cap is not one this reader takes: {problem}") from None
     comparator = configuration.get("linear_comparator")
     if comparator not in COMPARATORS:

@@ -86,7 +86,7 @@ ratio ≥ allowed boost + margin for peak growth + the residual's own correction
 
 30 dB is the +20 dB allowed boost plus a 10 dB margin for all three. The uncapped large-boost fit's +25.5 dB clears it by 4.5 dB. Two consequences follow:
 
-- If William's cap is smaller, a lower ratio would catch more. With a +10 dB cap, 20 dB would catch the +20 dB and +30 dB runaways that 30 dB misses. On the capped fit, nothing fired falsely at any ratio from 9 dB. The proposal keeps 30 dB until the cap is set, and lowering it then is William's choice.
+- If William's cap is smaller, a lower ratio would catch more. With a +10 dB cap, a 20 dB ratio would catch the +30 dB runaway on the capped fit, which settles at +27.5 dB and which 30 dB misses, but not the +20 dB one, which settles at +17.5 dB. The grid has no 20 dB point: this is read from the settled ratios in `result.json`. On the capped fit, nothing fired falsely at any ratio from 9 dB. The proposal keeps 30 dB until the cap is set, and lowering it then is William's choice.
 - If the cap is set above +20 dB, the ratio must rise with it, or nominal boost fires the check. A large-boost corrector is for looking at, not for listening. Even so, nothing fires on it at 30 dB.
 
 ### Duration

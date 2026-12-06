@@ -268,10 +268,6 @@ def write(tmp_path, text):
     return path
 
 
-def test_an_approved_policy_reads_back():
-    pass
-
-
 def test_policy_files_are_read_and_checked(tmp_path):
     approved = write(tmp_path, GOOD.format(status="approved", approved='approved_by = "William"'))
     read = read_runaway_policy(approved)

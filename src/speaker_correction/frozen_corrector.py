@@ -658,6 +658,9 @@ def _check_configuration(configuration: dict, where: str) -> None:
     try:
         if not (isinstance(boost, dict) and sorted(boost) == ["effort_filter", "effort_lambda"]):
             raise ValueError("give effort_lambda and effort_filter")
+        if not _number(boost["effort_lambda"]):
+            lam = boost["effort_lambda"]
+            raise ValueError(f"effort_lambda must be a finite number, not {lam!r}")
         Objective(effort_lambda=boost["effort_lambda"], effort_filter=boost["effort_filter"])
     except (TypeError, ValueError) as problem:
         raise _refuse(where, f"the boost cap is not one this reader takes: {problem}") from None
@@ -700,7 +703,9 @@ def _corrector_from(raw: bytes, configuration: dict, where: str) -> Corrector:
         residual = build_residual(
             model["kind"], context_samples=model["context_samples"], model_options=model["options"]
         )
-    except (TypeError, ValueError) as problem:
+    except (TypeError, ValueError, RuntimeError, MemoryError) as problem:
+        # torch raises RuntimeError (and Python MemoryError) for a model too
+        # large to allocate, such as channels = 10**12.
         raise _refuse(where, f"the model cannot be built from its settings: {problem}") from None
     if residual.architecture != model["architecture"]:
         raise _refuse(

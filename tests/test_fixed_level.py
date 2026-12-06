@@ -174,3 +174,35 @@ def test_a_silent_or_non_finite_signal_or_level_is_an_error(waveform, level):
         prepare_test_signal(
             waveform, level, SAMPLE_RATE, limits=LIMITS, history=cold_state(SAMPLE_RATE, 1)
         )
+
+
+def test_a_generator_may_say_what_rms_its_level_refers_to():
+    # A faded tone burst's level is its tone's: the fades do not raise the tone.
+    waveform = faded(tone(1000, 0.1, amplitude=math.sqrt(2)), 480)
+    checked = prepare_test_signal(
+        numpy.column_stack([waveform, numpy.zeros_like(waveform)]),
+        -20.0,
+        SAMPLE_RATE,
+        limits=LIMITS,
+        history=cold_state(SAMPLE_RATE),
+        reference_rms=1.0,
+    )
+    assert numpy.max(numpy.abs(checked.samples[:, 0])) == pytest.approx(
+        math.sqrt(2) * 10 ** (-20 / 20), rel=1e-12
+    )
+    assert numpy.all(checked.samples[:, 1] == 0)
+    assert rms_level_dbfs(checked.samples[:, 0]) < -20.0
+    assert rms_level_dbfs(checked.samples[480:-480, 0]) == pytest.approx(-20.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("reference_rms", [0.0, -1.0, math.nan, math.inf])
+def test_a_reference_rms_that_is_not_a_positive_number_is_an_error(reference_rms):
+    with pytest.raises(ValueError):
+        prepare_test_signal(
+            tone(1000, 0.1),
+            -30.0,
+            SAMPLE_RATE,
+            limits=LIMITS,
+            history=cold_state(SAMPLE_RATE, 1),
+            reference_rms=reference_rms,
+        )

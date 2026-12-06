@@ -18,7 +18,8 @@ import json
 import numpy as np
 import pytest
 
-from speaker_correction import collection
+from speaker_correction import admission, collection
+from speaker_correction.admission import Admission, WorkerPause
 from speaker_correction.audio_device import (
     AUDIOBOX,
     UMIK_1,
@@ -52,6 +53,7 @@ from speaker_correction.fixed_level import rms_level_dbfs
 from speaker_correction.level_guard import GuardRefused, LevelGuard, Sensitivity
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.precheck import STARTING_SUSTAINED_LIMITS, cold_state, played, precheck
+from speaker_correction.quiet import reserve
 from speaker_correction.stop_latch import STOP_FILE, StopLatch
 from speaker_correction.sweep_stimulus import sweep_from_reference, sweep_stimulus
 from speaker_correction.takes import manifest_entry, take_listed
@@ -127,6 +129,25 @@ def unguarded(take):
     return None
 
 
+def admitted(data, session="test-session"):
+    """An admitted session: its quiet reservation taken in a stand-in MacBook
+    checkout beside the data folder, both desktop workers confirmed paused."""
+    checkout = data.parent / "macbook"
+    checkout.mkdir(exist_ok=True)
+    reserve(checkout, session)
+    return Admission(
+        session=session,
+        admitted=True,
+        checkout=checkout.resolve(),
+        quiet_reserved=True,
+        workers=(
+            WorkerPause("runner", "acquired", True, True),
+            WorkerPause("sandcastle", "acquired", True, True),
+        ),
+        record=data / "sessions" / f"{session}.json",
+    )
+
+
 def confirmed(position):
     return MoveConfirmation(position, True, True, f"mics at {position}, out of the room")
 
@@ -158,6 +179,7 @@ def run(
         resume=resume,
         moved=moved,
         guard=guard,
+        admission=admitted(data),
         wake=wake,
         block_frames=BLOCK,
         manifest=manifest,
@@ -289,6 +311,7 @@ def test_output_is_stopped_before_the_stopped_status_names_the_next_position(tmp
         position="T0",
         session=PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
         guard=unguarded,
+        admission=admitted(data),
         wake=no_wake,
         block_frames=BLOCK,
         manifest=manifest,
@@ -977,7 +1000,8 @@ def test_the_command_holds_a_run_while_the_rig_has_no_wake_settings(
         lambda: PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
     )
     monkeypatch.setattr(collection, "command_guard", lambda: armed)
-    common = ["--data-root", str(data), "--manifest", str(manifest)]
+    monkeypatch.setattr(admission, "admit", lambda session, **_: admitted(data, session))
+    common = ["--data-root", str(data), "--manifest", str(manifest), "--session", "s1"]
 
     assert main(["collect", str(plan), "--position", "T0", *common]) == 1
     out = capsys.readouterr().out
@@ -1001,8 +1025,9 @@ def test_the_command_runs_the_plan_on_the_device_it_is_given(
         lambda: PlaybackSession(device, limits=STARTING_SUSTAINED_LIMITS, clock=clock),
     )
     monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
+    monkeypatch.setattr(admission, "admit", lambda session, **_: admitted(data, session))
     monkeypatch.setattr(collection, "command_wake", lambda: no_wake)
-    common = ["--data-root", str(data), "--manifest", str(manifest)]
+    common = ["--data-root", str(data), "--manifest", str(manifest), "--session", "s1"]
 
     assert main(["collect", str(plan), "--position", "T0", *common]) == 1
     out = capsys.readouterr().out
@@ -1031,7 +1056,8 @@ def test_the_command_waits_at_a_mic_move_and_resumes_on_williams_confirmation(
     monkeypatch.setattr(collection, "open_session", session)
     monkeypatch.setattr(collection, "command_guard", lambda: unguarded)
     monkeypatch.setattr(collection, "command_wake", lambda: no_wake)
-    common = ["--data-root", str(data), "--manifest", str(manifest)]
+    monkeypatch.setattr(admission, "admit", lambda session, **_: admitted(data, session))
+    common = ["--data-root", str(data), "--manifest", str(manifest), "--session", "s1"]
 
     assert main(["collect", str(plan), "--position", "T0", *common]) == 3
     out = capsys.readouterr().out
@@ -1067,7 +1093,7 @@ def test_the_command_refuses_a_run_it_cannot_guard_before_opening_a_session(
     data, manifest = folders
     opened = []
     monkeypatch.setattr(collection, "open_session", lambda: opened.append(1))
-    common = ["--data-root", str(data), "--manifest", str(manifest)]
+    common = ["--data-root", str(data), "--manifest", str(manifest), "--session", "s1"]
 
     assert main(["collect", str(plan), "--position", "T0", *common]) == 1
     err = capsys.readouterr().err
@@ -1089,6 +1115,8 @@ def test_the_command_without_a_device_adapter_plays_nothing(tmp_path, folders, c
                 str(plan),
                 "--position",
                 "T0",
+                "--session",
+                "s1",
                 "--data-root",
                 str(data),
                 "--manifest",

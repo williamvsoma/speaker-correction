@@ -76,7 +76,9 @@ William and Claude have examined these items and agree.
 
 ### Waiting for discussion
 
-Nothing at present.
+| ID | Idea | Raised by | Where it stands |
+|---|---|---|---|
+| P-42 | Apply the true-peak pre-check (P-35, P-27) to the corrector's output on the live path. It holds the stream back 64 frames (`TRUE_PEAK_DELAY`, 1.3 ms at 48 kHz), which adds to latency. A refusal latches silence on both channels until the check is reset. A frame passes only if a cut to silence right after it stays at or below full scale, so the refusal itself does not overshoot; a loud signal whose own true peak passes can be refused. The sustained limits are not checked live. | Claude, issue #349 | ADR 0002 puts only the output check (P-22) on the live path; the coding standard asks every signal produced for playback to be checked against the level limits. The Rust core's `TruePeakCheck` is built pending William's confirmation at plan approval. See [runtime.md](../../03-architecture/runtime.md#latency) and [level-limits.md](../../03-architecture/level-limits.md#the-check). |
 
 ### Waiting for an experiment or the rig
 
@@ -119,6 +121,10 @@ The check in each row settles what remains.
 | R-22 | Rescale the corrector's input and output using the volume knob's gain ratio (formerly P-13). | Retired, not rejected on its merits. This only matters with variable analog gain. Gain is fixed for the proof of concept (D-21). Revisit if variable gain returns. See A-11. |
 
 ## Changes
+
+**Issue #349, 2026-12-06**
+
+- Put P-42 on the table: the live path applies the true-peak pre-check and holds the stream back 64 frames. Amended [ADR 0002](0002-rust-corrector-with-a-menu-bar-toggle.md#decision) to note it. William confirms at plan approval.
 
 **Twenty-first round, 2026-12-04**
 

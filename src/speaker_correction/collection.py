@@ -76,6 +76,12 @@ first unfinished take; without it `collect` refuses before anything opens. A
 recorded take whose plan entry no longer matches its manifest entry refuses the
 resume as well.
 
+No take plays for a session that is not admitted (`admission.admit`, ADR 0004):
+`collect` requires the session's `Admission` and refuses, before anything opens,
+unless it holds the MacBook's quiet reservation and both desktop workers are
+confirmed paused, over SSH or by William's explicit verification. A supervised
+one-take session is a plan of one take, admitted the same way.
+
 Nothing here opens a device: the session (and its device) comes from the caller.
 The command (`speaker-correction collect`) gets its guard factory from
 `command_guard`, its wake factory from `command_wake` and its session from
@@ -89,11 +95,13 @@ import json
 import os
 import tomllib
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from speaker_correction.admission import Admission, NotAdmitted, check_admitted
 from speaker_correction.fixed_level import SignalRefused
 from speaker_correction.level_guard import POLICY_PATH, GuardRefused, LevelGuard, arm_unattended
 from speaker_correction.measurement import (
@@ -106,6 +114,7 @@ from speaker_correction.measurement import (
 from speaker_correction.playback import PlaybackSession
 from speaker_correction.portions import Portion
 from speaker_correction.rig import MEASURED_PATH
+from speaker_correction.session_end import SessionBusy, collecting
 from speaker_correction.stop_latch import StopLatch
 from speaker_correction.sweep_stimulus import (
     SWEEP,
@@ -522,6 +531,7 @@ def collect(
     position: str,
     session: PlaybackSession,
     guard: GuardFactory,
+    admission: Admission,
     wake: WakeFactory,
     resume: bool = False,
     moved: MoveConfirmation | None = None,
@@ -547,10 +557,62 @@ def collect(
     the run as `stopped` rather than raising. Raises `CollectionRefused`, with
     nothing opened, for a plan already started without `resume`, a recorded take
     whose manifest entry no longer matches the plan, or a plan waiting for a mic
-    move without `moved`, William's confirmation of it (`admit_run`). Ctrl-C (`KeyboardInterrupt`)
-    marks the take it interrupted `interrupted` and is raised again; playback is
-    stopped and the inputs released by `record_take` first.
+    move without `moved`, William's confirmation of it (`admit_run`), and for a
+    session `admission` does not admit (`admission.admit`: the MacBook's quiet
+    reservation held and both desktop pauses confirmed, ADR 0004), that no
+    longer holds its reservation, or of which another run is running. While it
+    runs it holds the session's lock, so the session is not ended under a take
+    (`session_end`). Ctrl-C (`KeyboardInterrupt`) marks the take it
+    interrupted `interrupted` and is raised again; playback is stopped and the
+    inputs released by `record_take` first.
     """
+    # The session is not ended under a take: its end waits for this run. An
+    # end that ran before the lock was taken has released the reservation,
+    # which the check under the lock finds.
+    with ExitStack() as running:
+        try:
+            running.enter_context(collecting(admission.session, data_folder))
+        except SessionBusy as error:
+            raise CollectionRefused(
+                f"another collect run of session {admission.session} is running; nothing played"
+            ) from error
+        try:
+            check_admitted(admission)
+        except NotAdmitted as error:
+            raise CollectionRefused(str(error)) from error
+        return _collect(
+            plan,
+            position=position,
+            session=session,
+            guard=guard,
+            wake=wake,
+            resume=resume,
+            moved=moved,
+            stop_latch=stop_latch,
+            block_frames=block_frames,
+            manifest=manifest,
+            data_folder=data_folder,
+            progress=progress,
+            now=now,
+        )
+
+
+def _collect(
+    plan: TakePlan,
+    *,
+    position: str,
+    session: PlaybackSession,
+    guard: GuardFactory,
+    wake: WakeFactory,
+    resume: bool,
+    moved: MoveConfirmation | None,
+    stop_latch: StopLatch | None,
+    block_frames: int | None,
+    manifest: Path,
+    data_folder: Path,
+    progress: Callable[[str], None] | None,
+    now: Callable[[], str],
+) -> CollectionReport:
     tell = progress or (lambda line: None)
     admit_run(
         plan,

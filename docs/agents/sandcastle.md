@@ -65,7 +65,7 @@ ssh desktop selfhost/sandcastle/speaker-correction/.sandcastle/collection-contro
 
 ### Pausing the whole desktop
 
-The collection program does not call the two pauses itself. One pair of commands, run in this checkout over SSH, pauses the [job runner](job-runner.md#pausing-the-runner-for-a-collection-session) in its checkout and then Sandcastle here, and resumes them (`src/speaker_correction/desktop.py`):
+The collection program does not call the two pauses itself; `speaker-correction collect --session <id>` runs `desktop pause` over SSH before its first take ([session admission](../../GLOSSARY.md#session-admission)). One pair of commands, run in this checkout over SSH, pauses the [job runner](job-runner.md#pausing-the-runner-for-a-collection-session) in its checkout and then Sandcastle here, and resumes them (`src/speaker_correction/desktop.py`):
 
 ```sh
 ssh desktop 'cd selfhost/sandcastle/speaker-correction && uv run --locked speaker-correction desktop pause --session <id>'

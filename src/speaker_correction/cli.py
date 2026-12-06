@@ -64,7 +64,8 @@ speaker-correction stop clear --by William|agent --reason <why> [--data-root <fo
     collection agent, with a reason for the log and the next take's manifest.
     A clear plays nothing; the next take is asked for separately.
 
-speaker-correction collect <plan.toml> --position <position> [--resume]
+speaker-correction collect <plan.toml> --position <position> --session <id> [--resume]
+        [--desktop-host <host>] [--desktop-verified <answer>]
         [--data-root <folder>] [--manifest <rig/takes.toml>]
 speaker-correction collect <plan.toml> --status
         [--data-root <folder>] [--manifest <rig/takes.toml>]
@@ -74,7 +75,12 @@ speaker-correction collect <plan.toml> --status
     ends when the plan is complete (exit 0), when the next take needs the mics
     moved (exit 3), or at a take that failed: refused, guard refused, not saved,
     a latched stop (exit 1, naming the take and the stage). A started plan runs
-    again only with --resume, from its first unfinished take. --status prints
+    again only with --resume, from its first unfinished take. Before the first
+    take the session is admitted (admission.py, ADR 0004): the MacBook's quiet
+    reservation and the desktop pause over SSH. Unless both desktop workers are
+    confirmed paused, or --desktop-verified gives William's answer
+    'desktop quiet verified: <services>' naming each unconfirmed one, it prints
+    a question for William and exits 4, playing nothing. --status prints
     every planned take's last status and plays nothing. The command cannot yet
     get the UMIK-1 calibration and device latency the level guard needs, and no
     audio device adapter is built, so a run refuses before a session opens and
@@ -149,7 +155,7 @@ from pathlib import Path
 
 import numpy
 
-from speaker_correction import collection
+from speaker_correction import admission, collection
 from speaker_correction.bass_rolloff import (
     MissingCloseUpPath,
     estimate_bass_rolloff,
@@ -244,6 +250,8 @@ from speaker_correction.takes import DATA_FOLDER, MANIFEST_PATH, TakeError
 BASS_ROLLOFF_FOLDER = Path("results") / "real-bass-rolloff"
 """Where `bass-rolloff` writes result.json and target.npz, under the checkout."""
 NEIGHBOUR_CHECK = Path("results") / "neighbour-check"
+WAITING_FOR_WILLIAM = 4
+"""collect's exit status when the session is not admitted: it waits on William's answer."""
 RESERVE_QUIET = "reserve-quiet"
 RELEASE_QUIET = "release-quiet"
 DATA_ROOT_HELP = "the data folder holding the recorded takes (default ~/data/speaker-correction/)"
@@ -483,6 +491,17 @@ def main(argv: list[str] | None = None) -> int:
     collect_parser.add_argument(
         "--status", action="store_true", help="print each planned take's status; play nothing"
     )
+    collect_parser.add_argument(
+        "--session", help="the collection session's id: its quiet reservation and desktop pause"
+    )
+    collect_parser.add_argument(
+        "--desktop-host", default="desktop", help="the desktop's SSH host (default desktop)"
+    )
+    collect_parser.add_argument(
+        "--desktop-verified",
+        metavar="ANSWER",
+        help="William's answer to the admission question, given word for word",
+    )
     collect_parser.add_argument("--data-root", type=Path, help=DATA_ROOT_HELP)
     collect_parser.add_argument(
         "--manifest", type=Path, help="the take manifest (default rig/takes.toml of this checkout)"
@@ -513,6 +532,8 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.command == "collect":
         if not arguments.status and not arguments.position:
             collect_parser.error("a run needs --position, the mic position the mics are at now")
+        if not arguments.status and not arguments.session:
+            collect_parser.error("a run needs --session, the collection session's id")
         return collect_command(arguments)
 
     if arguments.command == "desktop":
@@ -709,17 +730,32 @@ def collect_command(arguments: argparse.Namespace) -> int:
                 print(line)
             return 0
         guard = collection.command_guard()
+        session = collection.open_session()
+        admitted = admission.admit(
+            arguments.session,
+            checkout=_root(),
+            data_folder=data_root,
+            link=admission.DesktopLink(host=arguments.desktop_host, ssh=admission.SSH),
+            verification=arguments.desktop_verified,
+            say=lambda line: print(line, file=sys.stderr),
+        )
+        if not admitted.admitted:
+            print(admitted.question)
+            return WAITING_FOR_WILLIAM
         report = collect(
             plan,
             position=arguments.position,
-            session=collection.open_session(),
+            session=session,
             guard=guard,
+            admission=admitted,
             resume=arguments.resume,
             manifest=manifest,
             data_folder=data_root,
             progress=print,
         )
-    except (PlanError, CollectionRefused, NoLevelGuard, NoAudioDevice) as error:
+    except (
+        PlanError, CollectionRefused, NoLevelGuard, NoAudioDevice, DesktopRefused
+    ) as error:
         print(f"speaker-correction: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

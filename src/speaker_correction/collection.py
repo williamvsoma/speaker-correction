@@ -54,6 +54,12 @@ first unfinished take; without it `collect` refuses before anything opens. A
 recorded take whose plan entry no longer matches its manifest entry refuses the
 resume as well.
 
+No take plays for a session that is not admitted (`admission.admit`, ADR 0004):
+`collect` requires the session's `Admission` and refuses, before anything opens,
+unless it holds the MacBook's quiet reservation and both desktop workers are
+confirmed paused, over SSH or by William's explicit verification. A supervised
+one-take session is a plan of one take, admitted the same way.
+
 Nothing here opens a device: the session (and its device) comes from the caller.
 The command (`speaker-correction collect`) gets its guard factory from
 `command_guard` and its session from `open_session`. It has no verified UMIK-1
@@ -71,6 +77,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from speaker_correction.admission import Admission, NotAdmitted, check_admitted
 from speaker_correction.fixed_level import SignalRefused
 from speaker_correction.level_guard import POLICY_PATH, GuardRefused, LevelGuard, arm_unattended
 from speaker_correction.measurement import (
@@ -375,6 +382,7 @@ def collect(
     position: str,
     session: PlaybackSession,
     guard: GuardFactory,
+    admission: Admission,
     resume: bool = False,
     stop_latch: StopLatch | None = None,
     block_frames: int | None = None,
@@ -394,11 +402,18 @@ def collect(
     starts, completes or fails. Returns the `CollectionReport`; a failed take ends
     the run as `stopped` rather than raising. Raises `CollectionRefused`, with
     nothing opened, for a plan already started without `resume`, or a recorded take
-    whose manifest entry no longer matches the plan. Ctrl-C (`KeyboardInterrupt`)
-    marks the take it interrupted `interrupted` and is raised again; playback is
-    stopped and the inputs released by `record_take` first.
+    whose manifest entry no longer matches the plan, and for a session `admission`
+    does not admit (`admission.admit`: the MacBook's quiet reservation held and
+    both desktop pauses confirmed, ADR 0004) or that no longer holds its
+    reservation. Ctrl-C (`KeyboardInterrupt`) marks the take it interrupted
+    `interrupted` and is raised again; playback is stopped and the inputs
+    released by `record_take` first.
     """
     tell = progress or (lambda line: None)
+    try:
+        check_admitted(admission)
+    except NotAdmitted as error:
+        raise CollectionRefused(str(error)) from error
     statuses = list(plan_status(plan, manifest=manifest, data_folder=data_folder))
     started = [status for status in statuses if status.state != PLANNED]
     if started and not resume:

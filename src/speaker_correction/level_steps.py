@@ -250,12 +250,14 @@ class LevelStepSeries:
 
     @property
     def in_step_throughout(self) -> bool:
-        """Every step after the first usable one was measured, compared and in
-        step: only then is the series clean up to its top step."""
+        """No step number skipped, and every step after the first usable one was
+        measured, compared and in step: only then is the series clean up to its
+        top step."""
         return (
             self.first_shortfall is None
             and self.in_step_through is not None
             and not self.not_read
+            and not self.missing_steps
         )
 
     def verdict(self) -> str:
@@ -268,7 +270,10 @@ class LevelStepSeries:
         through = self.in_step_through
         if through is None:
             return "no step compared"
-        skipped = [str(s.step) if s.step is not None else s.take_id for s in self.not_read]
+        numbered = sorted(
+            {s.step for s in self.not_read if s.step is not None} | set(self.missing_steps)
+        )
+        skipped = [str(n) for n in numbered] + [s.take_id for s in self.not_read if s.step is None]
         return (
             f"in step up to step {through.step} ({through.take_id}); "
             f"step{'s' if len(skipped) > 1 else ''} {', '.join(skipped)} not read"
@@ -323,6 +328,7 @@ class LevelStepSeries:
             "in_step_through": None if through is None else through.take_id,
             "in_step_throughout": self.in_step_throughout,
             "not_read": [s.take_id for s in self.not_read],
+            "not_recorded": list(self.missing_steps),
             "verdict": self.verdict(),
             "steps": [s.result() for s in self.steps],
         }

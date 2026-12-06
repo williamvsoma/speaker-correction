@@ -556,6 +556,29 @@ def test_a_series_whose_last_step_is_clipped_is_in_step_only_up_to_the_step_befo
     assert result["in_step_throughout"] is False
 
 
+def test_a_series_that_skips_a_step_number_is_not_in_step_throughout(folders):
+    ids = [
+        burst_take(folders, "b1", 1, -30.0),
+        burst_take(folders, "b2", 2, -27.0),
+        burst_take(folders, "b4", 4, -21.0),
+    ]
+
+    report = measure(folders, ids)
+
+    [series] = report.series
+    assert series.missing_steps == (3,)
+    assert series.first_shortfall is None
+    assert series.in_step_through is series.steps[2]
+    assert not series.in_step_throughout
+    text = series.describe()
+    assert "in step throughout" not in text
+    assert text.endswith("  in step up to step 4 (b4); step 3 not read")
+    [result] = report.result()["series"]
+    assert result["in_step_throughout"] is False
+    assert result["not_read"] == []
+    assert result["not_recorded"] == [3]
+
+
 def test_a_series_with_no_usable_step_compares_no_step(folders):
     data, manifest = folders
     ids = burst_series(folders)[:3]

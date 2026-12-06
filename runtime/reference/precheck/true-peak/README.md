@@ -1,6 +1,6 @@
 # Reference files: the true-peak pre-check on the block path
 
-The Rust core's `TruePeakCheck` is tested against these files ([ADR 0002](../../../../docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md#decision)). They hold Python's [true peak](../../../../GLOSSARY.md#true-peak) and verdict for each channel of three signals, so the check that runs on the live stream, block by block, gives the answer the [pre-check](../../../../03-architecture/level-limits.md#the-check) gives a whole file (P-27, P-35). The Python system wrote the files and stays the reference (`speaker_correction.runtime_true_peak`, `speaker_correction.true_peak`). They are for tests and are never played: two of the three fail the pre-check on purpose.
+The Rust core's `TruePeakCheck` is tested against these files ([ADR 0002](../../../../docs/adr/0002-rust-corrector-with-a-menu-bar-toggle.md#decision)). They hold Python's [true peak](../../../../GLOSSARY.md#true-peak) and verdict for each channel of three signals, so the check that runs on the live stream, block by block, gives the answer the [pre-check](../../../../03-architecture/level-limits.md#the-check) gives a whole file (P-27, P-35). Applying it on the live path is proposed as P-42 ([decisions](../../../../docs/adr/decisions.md#waiting-for-discussion)). The Python system wrote the files and stays the reference (`speaker_correction.runtime_true_peak`, `speaker_correction.true_peak`). They are for tests and are never played: two of the three fail the pre-check on purpose.
 
 ## Why the stream is held back
 

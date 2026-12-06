@@ -71,6 +71,9 @@ speaker-correction runtime-reference [--output-dir <folder>]
     with a stand-in residual that uses it.
     export-linear/ holds a generated linear fit in the runtime export format
     (export/), a held-out input and the Python system's output of it.
+    precheck/sustained/ holds candidate spans and rests with the Python
+    playback check's verdict, each speaker's four maxima and the playback
+    history after each, against fixture limits.
 
 speaker-correction export-runtime [--output-dir <folder>] [--seed <n>] [--seconds <s>]
         [--lookahead-ms <ms>] [--lookback-ms <ms>] [--room-length-s <s>]
@@ -149,6 +152,7 @@ from speaker_correction.runtime_recent_power import write_recent_power_reference
 from speaker_correction.runtime_reference import FOLDER, write_reference
 from speaker_correction.runtime_speaker_gain import write_speaker_gain_reference
 from speaker_correction.runtime_streaming import write_streaming_reference
+from speaker_correction.runtime_sustained import write_sustained_reference
 from speaker_correction.runtime_timing import write_timing_reference
 from speaker_correction.simulation import (
     PATHS,
@@ -395,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
             *write_bypass_reference(folder / "bypass"),
             *write_recent_power_reference(folder / "recent-power"),
             *write_export_reference(folder / "export-linear"),
+            *write_sustained_reference(folder / "precheck" / "sustained"),
         ]:
             print(f"written: {path}")
         return 0

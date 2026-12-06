@@ -111,6 +111,7 @@ class Rig:
         self.manifest.write_text("# test manifest\n", encoding="utf-8")
         self.started = {}
         self.differences = []
+        self.takes = []
         self.clock = START
 
     def pair(self, name, *, level, gap_s, low_db, high_db, mount="mount 1", repeat_level=None):
@@ -125,12 +126,9 @@ class Rig:
         residual = sine(300.0, REFERENCE_PEAK * 10 ** (low_db / 20)) + sine(
             2400.0, REFERENCE_PEAK * 10 ** (high_db / 20)
         )
-        difference = measure_repeat_difference(
-            pressure(a, REFERENCE),
-            pressure(b, REFERENCE + residual),
-            bands=BANDS,
-            manifest=self.manifest,
-        )
+        takes = (pressure(a, REFERENCE), pressure(b, REFERENCE + residual))
+        difference = measure_repeat_difference(*takes, bands=BANDS, manifest=self.manifest)
+        self.takes.append(takes)
         self.differences.append(difference)
         return a, b
 
@@ -365,8 +363,34 @@ def test_a_pair_given_twice_is_counted_once(rig):
     assert [(p.reference, p.repeat) for p in result.pairs].count(key) == 1
     assert result.row(LOW, first.reference.level, "minutes").count == 2
     assert [(e.reference, e.repeat, e.reasons) for e in result.excluded] == [
-        (*key, ("pair already given",))
+        (*key, (f"pair already given (as {key[0]} -> {key[1]})",))
     ]
+
+
+def test_a_pair_given_again_swapped_is_counted_once(rig):
+    reference, repeat = rig.takes[0]
+    swapped = measure_repeat_difference(repeat, reference, bands=BANDS, manifest=rig.manifest)
+    result = report_repeatability_floor(
+        rig.differences + [swapped],
+        started=rig.started,
+        remount=rig.remount,
+        allowances=ALLOWANCES,
+    )
+    first = rig.differences[0]
+    a, b = first.reference.take_id, first.repeat.take_id
+    assert len(result.pairs) == 11
+    assert result.row(LOW, first.reference.level, "minutes").count == 2
+    assert result.row(HIGH, first.reference.level, "minutes").count == 2
+    assert [(e.reference, e.repeat, e.reasons) for e in result.excluded] == [
+        (b, a, (f"pair already given (as {a} -> {b})",))
+    ]
+
+
+def test_the_remount_designated_swapped_is_found(rig):
+    a, b = rig.remount
+    result = report(rig, remount=(b, a))
+    assert result.remount_missing is None
+    assert (result.remount.pair.reference, result.remount.pair.repeat) == (a, b)
 
 
 def test_a_start_time_off_its_recorded_day_is_excluded(rig):

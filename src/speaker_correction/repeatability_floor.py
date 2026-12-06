@@ -340,24 +340,26 @@ def report_repeatability_floor(
     """Group matched repeat pairs into the repeatability floor (module
     docstring). `started` gives each take's start time by take ID (a datetime or
     an ISO 8601 string; all aware or all naive). `remount` designates the single
-    remount comparison as (reference, repeat) take IDs.
+    remount comparison by its two take IDs, in either order.
 
     A pair that is mismatched or unusable, lacks a start time or a mounting,
     has a start time off its take's recorded day, whose gap is in no interval,
-    or that was already given is kept out of the rows and listed with its
-    reasons. Raises ValueError when the pairs that remain are in different
-    units or pascals of full scale."""
+    or whose two takes were already given, in either order, is kept out of
+    the rows and listed with its reasons. Raises ValueError when the pairs
+    that remain are in different units or pascals of full scale."""
     pairs: list[FloorPair] = []
     excluded: list[ExcludedPair] = []
     units: str | None = None
     scale: float | None = None
-    given: set[tuple[str, str]] = set()
+    given: dict[frozenset[str], tuple[str, str]] = {}
     for difference in differences:
         key = (difference.reference.take_id, difference.repeat.take_id)
-        if key in given:
-            excluded.append(ExcludedPair(*key, ("pair already given",)))
+        earlier = given.get(frozenset(key))
+        if earlier is not None:
+            reason = f"pair already given (as {earlier[0]} -> {earlier[1]})"
+            excluded.append(ExcludedPair(*key, (reason,)))
             continue
-        given.add(key)
+        given[frozenset(key)] = key
         pair, reasons = _floor_pair(difference, started)
         if pair is None:
             ref, rep = difference.reference.take_id, difference.repeat.take_id
@@ -541,13 +543,14 @@ def _remount(
     if designated is None:
         return None, "no remount comparison was designated (P-34)"
     ref, rep = designated
-    for e in excluded:
-        if (e.reference, e.repeat) == (ref, rep):
-            return None, f"the designated remount {ref!r} -> {rep!r} was excluded: " + "; ".join(
-                e.reasons
-            )
-    found = [p for p in pairs if (p.reference, p.repeat) == (ref, rep)]
+    wanted = frozenset(designated)
+    found = [p for p in pairs if frozenset((p.reference, p.repeat)) == wanted]
     if not found:
+        # A placed pair wins over a later copy of it excluded as already given.
+        for e in excluded:
+            if frozenset((e.reference, e.repeat)) == wanted:
+                reasons = "; ".join(e.reasons)
+                return None, f"the designated remount {ref!r} -> {rep!r} was excluded: {reasons}"
         return None, f"the designated remount {ref!r} -> {rep!r} is not among the pairs"
     pair = found[0]
     if not pair.remount:

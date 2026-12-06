@@ -23,6 +23,7 @@ from speaker_correction.loss import (
 )
 from speaker_correction.pink_noise import PinkNoise, generate_pink_noise
 from speaker_correction.processed_output import check_processed_output
+from speaker_correction.repeat_difference import measure_repeat_difference
 from speaker_correction.room_stretch import estimate_room_stretch
 from speaker_correction.shared_target import (
     score_predictions,
@@ -84,6 +85,7 @@ __all__ = [
     "iso226_weighting",
     "load_accepted_stretches",
     "measure_cross_feed",
+    "measure_repeat_difference",
     "predict_mics",
     "predict_neighbour_sweeps",
     "read_umik_90_calibration",

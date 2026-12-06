@@ -7,11 +7,12 @@ refused instead of launching a second job, and the lock goes with the process
 however it ends.
 
 The owner describes itself in `.runs/runner.json` (its process, command,
-device and the job it is running), which `jobs list` shows. A job whose run
-failed is recorded in `.runs/failed/<name>.json`, against the committed
-version of its experiment folder: it is shown as failed and not launched
-again by `serve` until the folder changes or the record is removed. All of
-this lives under `.runs/`, which Git ignores.
+device, the job it is running and that job's process group), which `jobs
+list` shows and a pause reads to stop the job. A job whose run failed is
+recorded in `.runs/failed/<name>.json`, against the committed version of its
+experiment folder: it is shown as failed and not launched again by `serve`
+until the folder changes or the record is removed. All of this lives
+under `.runs/`, which Git ignores.
 """
 
 import fcntl
@@ -42,6 +43,9 @@ class RunnerStatus:
     started_at: str
     job: str | None = None
     """The job running now; None between jobs."""
+    group: int | None = None
+    """The process group of the job's experiment once it is dispatched, so a
+    pause can stop it; None before and after."""
 
 
 class Owner:
@@ -52,9 +56,16 @@ class Owner:
         self.status = status
         self._write()
 
-    def running(self, job: str | None) -> None:
+    def running(self, job: str | None, group: int | None = None) -> None:
+        """Record the job running now (None between jobs) and, once its
+        experiment is dispatched, the experiment's process group."""
         self.status = RunnerStatus(
-            self.status.pid, self.status.command, self.status.device, self.status.started_at, job
+            self.status.pid,
+            self.status.command,
+            self.status.device,
+            self.status.started_at,
+            job,
+            group,
         )
         self._write()
 

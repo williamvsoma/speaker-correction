@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from serving import Serving
 
 SUCCEEDS = """\
 import argparse, json, pathlib, tomllib
@@ -150,3 +151,33 @@ def repository(tmp_path: Path) -> Path:
 def git():
     """Run git in a checkout and return what it prints."""
     return run_git
+
+
+@pytest.fixture
+def origin(tmp_path: Path) -> Path:
+    remote = tmp_path / "origin.git"
+    run_git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(remote))
+    return remote
+
+
+@pytest.fixture
+def host(checkout: Path, origin: Path) -> Path:
+    """The runner's checkout: `checkout` with its main pushed to and tracking `origin`."""
+    (checkout / ".runs").mkdir()
+    run_git(checkout, "remote", "add", "origin", str(origin))
+    run_git(checkout, "push", "--quiet", "--set-upstream", "origin", "main")
+    return checkout
+
+
+@pytest.fixture
+def serving():
+    started: list[Serving] = []
+
+    def start(root: Path, data_root: Path | None = None) -> Serving:
+        started.append(Serving(root, data_root))
+        return started[-1]
+
+    yield start
+    for running in started:
+        running.stop.set()
+        running.thread.join(timeout=60)
